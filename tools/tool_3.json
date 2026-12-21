@@ -1,0 +1,18 @@
+{
+  "id": 3,
+  "name": "New Tool",
+  "shape": {
+    "type": "ThreadMill",
+    "diameter": 6.6,
+    "pitch": 1.5,
+    "num_teeth": 1,
+    "flute_length": 8.8
+  },
+  "overall_length": 63.0,
+  "shank_diameter": 6.0,
+  "holder": null,
+  "flutes": 12,
+  "presets": [],
+  "default_preset": null,
+  "tool_change_gcode": null
+}

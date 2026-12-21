@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="20mm" viewBox="0 0 10 20">
+  <g id="logo" transform="translate(1 2)">
+    <path id="O" fill-rule="evenodd" d="M0 0H8V7H0Z M1.5 1.5H6.5V5.5H1.5Z"/>
+    <path id="curved-slot" d="M0 12 C0 9 8 9 8 12 Q4 15 0 12 Z"/>
+  </g>
+</svg>

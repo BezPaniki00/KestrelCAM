@@ -1,0 +1,1754 @@
+//! Native 2D vector editor and bitmap tracing. Geometry belongs to Job; only
+//! selection, canvas position and unfinished input are transient UI state.
+use super::{theme::{tr, UiMode}, *};
+mod bitmap_trace;
+mod envelope;
+mod drawing;
+mod objects;
+mod trim;
+mod transform;
+mod lettering;
+mod plates;
+mod measure;
+mod nodes;
+mod annotations;
+#[cfg(test)]
+mod interaction_tests;
+mod snap;
+use openmill_core::geometry2d::{
+    align_entities, apply_polygon_corner_relief, array_circular_group, array_rectangular,
+    distribute_entities, mirror_entity,
+    trace::TraceOptions,
+    Affine2, AlignMode, BooleanOp, CornerReliefKind, Curve2, DistributeAxis, MirrorAxis, Path2,
+    Point2, VectorLayer,
+};
+use openmill_core::{
+    apply_nesting_to_entities, nest_entities_on_sheets, CombineMode, NestingSettings,
+    ReliefComponent, ReliefProfile, ReliefSource,
+};
+use openmill_core::import::vectors::{import_vector_file, VectorImportOptions};
+
+pub(super) struct DesignState {
+    pub(super) selected: Vec<String>,
+    layer: String,
+    pan: egui::Vec2,
+    box_start: Option<egui::Pos2>,
+    zoom: f64,
+    fit: bool,
+    edit_nodes: bool,
+    node_drag: nodes::NodeDrag,
+    inspection: Option<(String, Option<Point2>)>,
+    snap_nodes: bool,
+    snap_edges: bool,
+    snap_grid: bool,
+    show_guides: bool,
+    guide_vertical: bool,
+    guide_mm: f64,
+    show_dimensions: bool,
+    measure: Option<measure::Measure>,
+    measure_inches: bool,
+    size: [f64; 2],
+    envelope: [Point2;4],
+    offset: f64,
+    strokes: trim::StrokeTools,
+    transform_input: transform::TransformInput,
+    simplify_tolerance: f64,
+    drawing: Option<Vec<Point2>>,
+    draft: drawing::DrawingTools,
+    clipboard: objects::ObjectClipboard,
+    source_image: Option<String>,
+    picture_underlay: bool,
+    pub(super) loaded_trace_entity: Option<String>,
+    trace: TraceOptions,
+    error: Option<String>,
+    import_options: VectorImportOptions,
+    relief_kind: CornerReliefKind,
+    relief_radius: f64,
+    array_cols: usize,
+    array_rows: usize,
+    array_dx: f64,
+    array_dy: f64,
+    circ_count: usize,
+    circ_center: [f64; 2],
+    circ_angle_deg: f64,
+    circ_rotate: bool,
+    lettering: lettering::Lettering,
+    plates: plates::Plates,
+    relief_kind_idx: usize,
+    relief_height_mm: f64,
+    relief_base_mm: f64,
+    relief_angle_deg: f64,
+    inlay_male: bool,
+    nest_sheet_w: f64,
+    nest_sheet_h: f64,
+    nest_margin: f64,
+    nest_clearance: f64,
+    nest_allow_rotate: bool,
+    trace_preview: bitmap_trace::TracePreview,
+}
+impl Default for DesignState {
+    fn default() -> Self {
+        Self {
+            selected: vec![],
+            layer: "default".into(),
+            pan: egui::Vec2::ZERO,
+            box_start: None,
+            zoom: 10.,
+            fit: true,
+            edit_nodes: false,
+            node_drag: Default::default(),
+            inspection: None,
+            snap_nodes: true,
+            snap_edges: false,
+            snap_grid: false,
+            show_guides: true,
+            guide_vertical: true,
+            guide_mm: 0.,
+            show_dimensions: true,
+            measure: None,
+            measure_inches: false,
+            size: [20., 10.],
+            envelope: [[0.;2];4],
+            offset: 1.,
+            strokes: Default::default(),
+            transform_input: Default::default(),
+            simplify_tolerance: 0.02,
+            drawing: None,
+            draft: Default::default(),
+            clipboard: Default::default(),
+            source_image: None,
+            picture_underlay: false,
+            loaded_trace_entity: None,
+            trace: TraceOptions::default(),
+            error: None,
+            import_options: Default::default(),
+            relief_kind: CornerReliefKind::Fillet,
+            relief_radius: 1.5,
+            array_cols: 2,
+            array_rows: 2,
+            array_dx: 25.0,
+            array_dy: 25.0,
+            circ_count: 4,
+            circ_center: [0.0, 0.0],
+            circ_angle_deg: 360.0,
+            circ_rotate: true,
+            lettering: Default::default(),
+            plates: Default::default(),
+            relief_kind_idx: 1,
+            relief_height_mm: 6.0,
+            relief_base_mm: 2.0,
+            relief_angle_deg: 60.0,
+            inlay_male: false,
+            nest_sheet_w: 600.0,
+            nest_sheet_h: 400.0,
+            nest_margin: 5.0,
+            nest_clearance: 4.0,
+            nest_allow_rotate: true,
+            trace_preview: Default::default(),
+        }
+    }
+}
+impl OpenMillApp {
+    pub(super) fn show_design_tab(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed:true, .. }))) {
+            self.design.inspection = None;
+        }
+        if self.design.selected.len() == 1
+            && self.design.loaded_trace_entity.as_ref() != self.design.selected.first()
+        {
+            if let Some(entity) = self
+                .job
+                .vectors
+                .entities
+                .iter()
+                .find(|e| e.id == self.design.selected[0])
+            {
+                if let Some(source) = &entity.source_image_id {
+                    self.design.source_image = Some(source.clone());
+                    self.design.trace = entity.source_trace.clone().unwrap_or_default();
+                    self.design.loaded_trace_entity = Some(entity.id.clone());
+                }
+            }
+        }
+        if !self
+            .job
+            .vectors
+            .layers
+            .iter()
+            .any(|layer| layer.id == self.design.layer)
+        {
+            self.design.layer = self
+                .job
+                .vectors
+                .layers
+                .first()
+                .map(|l| l.id.clone())
+                .unwrap_or_else(|| "default".into());
+        }
+        self.design
+            .selected
+            .retain(|id| self.job.vectors.entities.iter().any(|e| &e.id == id));
+        egui::SidePanel::left("design_controls")
+            .default_width(290.)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.design_controls(ui));
+            });
+        let lang = self.lang;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(tr(lang, "Dopasuj rysunek", "Fit drawing")).clicked() {
+                    self.design.fit = true;
+                }
+                if ui.button(tr(lang, "Zaznacz wszystko", "Select all")).clicked() {
+                    self.design.selected = self
+                        .job
+                        .vectors
+                        .entities
+                        .iter()
+                        .filter(|entity| {
+                            self.job
+                                .vectors
+                                .layers
+                                .iter()
+                                .any(|layer| layer.id == entity.layer_id && layer.visible)
+                        })
+                        .map(|e| e.id.clone())
+                        .collect();
+                }
+                ui.menu_button(tr(lang,"Wybierz","Select"),|ui| {
+                    for (mode,pl,en) in [(0,"Z otwartymi konturami","With open paths"),(1,"Tylko zamknięte","Closed only"),(2,"Bieżąca warstwa","Current layer")] {
+                        if ui.button(tr(lang,pl,en)).clicked() {
+                            let vectors = &self.job.vectors;
+                            self.design.selected = vectors.entities.iter().filter(|e| {
+                                vectors.layers.iter().any(|l| l.id == e.layer_id && l.visible)
+                                    && match mode {
+                                        0 => e.paths.iter().any(|p| !p.closed),
+                                        1 => e.paths.iter().all(|p| p.closed),
+                                        _ => e.layer_id == self.design.layer,
+                                    }
+                            }).map(|e|e.id.clone()).collect();
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if ui.button(tr(lang, "Wyczyść zaznaczenie", "Clear selection")).clicked() {
+                    self.design.selected.clear();
+                }
+                if !self.design.selected.is_empty() {
+                    ui.toggle_value(&mut self.design.edit_nodes, tr(lang, "Edytuj węzły", "Edit nodes"))
+                        .on_hover_text(tr(lang,"Przeciągnij węzeł lub uchwyt. Prawy przycisk otwiera operacje na węźle.", "Drag a node or handle. Right-click a node for more actions."));
+                }
+                let mut measuring = self.design.measure.is_some();
+                if ui.toggle_value(&mut measuring, tr(lang, "Zmierz", "Measure"))
+                    .on_hover_text(tr(lang, "Wskaż dwa punkty. Esc kończy pomiar.", "Pick two points. Escape exits.")).changed() {
+                    self.design.measure = measuring.then(measure::Measure::default);
+                }
+                if measuring {
+                    ui.selectable_value(&mut self.design.measure_inches, false, "mm");
+                    ui.selectable_value(&mut self.design.measure_inches, true, "in");
+                    self.pin_dimension(ui);
+                }
+                ui.menu_button(tr(lang, "Prowadnice i wymiary", "Guides and dimensions"), |ui| self.annotation_controls(ui));
+                ui.menu_button(tr(lang, "Przyciąganie", "Snapping"), |ui| {
+                    ui.checkbox(&mut self.design.snap_nodes, tr(lang, "Węzły i końce krzywych", "Nodes and curve endpoints"));
+                    ui.checkbox(&mut self.design.snap_edges, tr(lang, "Krawędzie konturów", "Contour edges"))
+                        .on_hover_text(tr(lang, "Na łukach obowiązuje tolerancja rysunku.", "Curve accuracy follows the drawing tolerance."));
+                    ui.checkbox(&mut self.design.snap_grid, tr(lang, "Siatka widoku", "View grid"));
+                    ui.weak(tr(lang, "Przytrzymaj Alt, aby rysować swobodnie.", "Hold Alt to move freely."));
+                });
+                ui.menu_button(tr(lang, "Sterowanie", "Controls"), |ui| {
+                    ui.label(tr(lang,"Przeciągnij ramkę wokół obiektów poza trybem edycji węzłów.", "Drag a box around objects with node editing off."));
+                    ui.label(tr(lang, "Kółko myszy powiększa widok", "Scroll to zoom"));
+                    ui.label(tr(lang, "Środkowy przycisk przesuwa widok", "Drag with the middle button to pan"));
+                    ui.label(tr(lang, "Ctrl + klik wybiera wiele obiektów", "Ctrl-click to extend the selection"));
+                });
+            });
+            if let Some(error) = &self.design.error {
+                ui.colored_label(egui::Color32::RED, error);
+            }
+            if let Some((text,point)) = &self.design.inspection {
+                ui.colored_label(if point.is_some() {theme::ACCENT_DANGER} else {theme::TEXT_PRIMARY},text);
+            }
+            if self.design.strokes.trimming {
+                ui.weak(tr(lang,"Kliknij fragment pierwszego obiektu między przecięciami z pozostałymi zaznaczonymi. Wynik będzie polilinią. Esc anuluje.",
+                    "Click a section of the first object between crossings with other selected objects. The result is a polyline. Escape cancels."));
+            }
+            self.design_canvas(ui);
+        });
+    }
+    pub(super) fn reset_bitmap_trace(&mut self) {
+        self.design.loaded_trace_entity = None;
+        self.design.source_image = None;
+        self.design.trace_preview = Default::default();
+    }
+    fn design_result(&mut self, result: anyhow::Result<()>) {
+        self.design.error = result.err().map(|e| format!("{e:#}"));
+    }
+    fn active_layer_editable(&self) -> bool {
+        self.job.vectors.layers.iter().any(|l| l.id == self.design.layer && l.visible && !l.locked)
+    }
+
+    fn add_design_paths(&mut self, name: &str, paths: Vec<Path2>) -> anyhow::Result<String> {
+        anyhow::ensure!(self.active_layer_editable(), tr(self.lang, "Wybierz widoczną, odblokowaną warstwę.", "Choose a visible, unlocked layer."));
+        anyhow::ensure!(!paths.is_empty() && self.job.vectors.entities.len()<10_000, tr(self.lang,"Brak geometrii lub osiągnięto limit obiektów.","No geometry or object limit reached."));
+        let id = self.job.vectors.add(name, paths);
+        if let Some(entity) = self.job.vectors.entities.last_mut() {
+            entity.layer_id = self.design.layer.clone();
+        }
+        self.design.selected = vec![id.clone()];
+        self.design.fit = true;
+        Ok(id)
+    }
+    fn design_controls(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        self.show_bitmap_trace(ui);
+        ui.separator();
+        ui.heading(tr(lang, "Rysunek wektorowy", "Vector drawing"));
+        let editable = self.active_layer_editable();
+        if !editable {
+            ui.weak(tr(lang, "Wybierz widoczną, odblokowaną warstwę.", "Choose a visible, unlocked layer."));
+        }
+        ui.horizontal(|ui| {
+            ui.label(tr(lang, "Szerokość / wysokość", "Width / height"));
+            ui.add(
+                egui::DragValue::new(&mut self.design.size[0])
+                    .speed(0.5)
+                    .range(0.001..=100000.)
+                    .suffix(" mm"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.design.size[1])
+                    .speed(0.5)
+                    .range(0.001..=100000.)
+                    .suffix(" mm"),
+            );
+        });
+        ui.add_enabled_ui(editable, |ui| self.drawing_controls(ui));
+        self.lettering_controls(ui);
+        self.plate_controls(ui);
+        ui.separator();
+        ui.label(tr(lang, "Warstwy", "Layers"));
+        for layer in &mut self.job.vectors.layers {
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut self.design.layer, layer.id.clone(), "");
+                ui.checkbox(&mut layer.visible, "");
+                ui.add(egui::TextEdit::singleline(&mut layer.name).desired_width(140.));
+                ui.checkbox(&mut layer.locked, tr(lang, "Zablokuj", "Lock"));
+            });
+        }
+        if ui.button(tr(lang, "Dodaj warstwę", "Add layer")).clicked() {
+            let id = openmill_core::job::new_entity_id();
+            self.job.vectors.layers.push(VectorLayer {
+                id: id.clone(),
+                name: format!("Layer {}", self.job.vectors.layers.len() + 1),
+                visible: true,
+                locked: false,
+            });
+            self.design.layer = id;
+        }
+        ui.separator();
+        ui.collapsing(tr(lang, "Import SVG / DXF", "SVG / DXF import"), |ui| {
+            if self.ui_mode >= UiMode::Advanced {
+                let label = match self.design.import_options.unitless_dxf_mm_per_unit {
+                    None => "Require file units",
+                    Some(v) if (v - 25.4).abs() < 1e-10 => "Unitless DXF: inches",
+                    _ => "Unitless DXF: mm",
+                };
+                egui::ComboBox::from_id_salt("dxf-units")
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.design.import_options.unitless_dxf_mm_per_unit,
+                            None,
+                            "Require file units",
+                        );
+                        ui.selectable_value(
+                            &mut self.design.import_options.unitless_dxf_mm_per_unit,
+                            Some(1.),
+                            "Unitless DXF: mm",
+                        );
+                        ui.selectable_value(
+                            &mut self.design.import_options.unitless_dxf_mm_per_unit,
+                            Some(25.4),
+                            "Unitless DXF: inches",
+                        );
+                    });
+            }
+            if self.ui_mode == UiMode::Expert {
+                ui.checkbox(
+                    &mut self.design.import_options.allow_partial,
+                    "Partial import: omit unsupported objects",
+                );
+                ui.checkbox(
+                    &mut self.design.import_options.allow_flatten_elevation,
+                    "Flatten nonzero DXF elevation to XY",
+                );
+            }
+            if ui.button("Import SVG / DXF outlines").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Vectors", &["svg", "dxf"])
+                    .pick_file()
+                {
+                    let result = self.import_design_vectors(&path);
+                    self.design_result(result);
+                }
+            }
+            ui.weak("SVG text must be converted to outlines. DXF units are never guessed.");
+        });
+        ui.separator();
+        ui.label(tr(lang,"Obiekty (Ctrl + klik wybiera wiele)","Objects (Ctrl-click for multiple)"));
+        for entity in &self.job.vectors.entities {
+            let selected = self.design.selected.contains(&entity.id);
+            if ui.selectable_label(selected, &entity.name).clicked() {
+                select(
+                    &mut self.design.selected,
+                    &self.job.vectors.groups,
+                    &entity.id,
+                    ui.input(|i| i.modifiers.ctrl),
+                );
+            }
+        }
+        self.object_controls(ui);
+        if !self.design.selected.is_empty() {
+            self.design_selection_controls(ui);
+        }
+    }
+    fn design_selection_controls(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        ui.separator();
+        let selected = self.design.selected.clone();
+        let can_edit = !self
+            .job
+            .vectors
+            .entities
+            .iter()
+            .filter(|e| selected.contains(&e.id))
+            .any(|e| {
+                self.job
+                    .vectors
+                    .layers
+                    .iter()
+                    .any(|l| l.id == e.layer_id && (l.locked || !l.visible))
+            });
+        if let Some(entity) = self
+            .job
+            .vectors
+            .entities
+            .iter_mut()
+            .find(|e| Some(&e.id) == selected.first())
+        {
+            let locked = self
+                .job
+                .vectors
+                .layers
+                .iter()
+                .any(|l| l.id == entity.layer_id && (l.locked || !l.visible));
+            ui.add_enabled_ui(!locked, |ui| {
+                ui.weak(tr(lang, "Pierwszy zaznaczony obiekt", "Properties of the first selected object"));
+                ui.text_edit_singleline(&mut entity.name);
+                let previous = entity.fill_rule;
+                egui::ComboBox::from_id_salt("vector-fill-rule")
+                    .selected_text(match entity.fill_rule {
+                        openmill_core::geometry2d::VectorFillRule::EvenOdd => "Fill: even/odd",
+                        openmill_core::geometry2d::VectorFillRule::NonZero => {
+                            "Fill: nonzero winding"
+                        }
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut entity.fill_rule,
+                            openmill_core::geometry2d::VectorFillRule::EvenOdd,
+                            "Even/odd",
+                        );
+                        ui.selectable_value(
+                            &mut entity.fill_rule,
+                            openmill_core::geometry2d::VectorFillRule::NonZero,
+                            "Nonzero winding",
+                        );
+                    });
+                if entity.fill_rule != previous {
+                    entity.revision = entity.revision.wrapping_add(1);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr(lang, "Pozycja X/Y", "Position X/Y"));
+                    let x = ui
+                        .add(
+                            egui::DragValue::new(&mut entity.transform.0[4])
+                                .speed(0.1)
+                                .suffix(" mm"),
+                        )
+                        .changed();
+                    let y = ui
+                        .add(
+                            egui::DragValue::new(&mut entity.transform.0[5])
+                                .speed(0.1)
+                                .suffix(" mm"),
+                        )
+                        .changed();
+                    if x || y {
+                        entity.revision = entity.revision.wrapping_add(1);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (label, transform) in [
+                        (tr(lang, "Obróć +15°", "Rotate +15°"), Affine2::rotate(15.)),
+                        (tr(lang, "Skala ×1,1", "Scale ×1.1"), Affine2::scale(1.1, 1.1)),
+                        (tr(lang, "Skala ÷1,1", "Scale ÷1.1"), Affine2::scale(1. / 1.1, 1. / 1.1)),
+                    ] {
+                        if ui.button(label).clicked() {
+                            entity.transform = entity.transform.then(transform);
+                            entity.revision = entity.revision.wrapping_add(1);
+                        }
+                    }
+                });
+            });
+        }
+        self.transform_controls(ui,can_edit);
+        if ui.button(tr(lang,"Sprawdź kontury","Check contours"))
+            .on_hover_text(tr(lang,"Pierwszy problem w zaznaczeniu z dokładnością rysunku. Kliknięcie ukrywa wynik.",
+                "First issue at drawing precision. Click to dismiss the result.")).clicked() {
+            let result = self.job.vectors.profile_paths(&selected).and_then(|paths| {
+                let count = paths.len();
+                let open = paths.iter().filter(|(_,closed)| !*closed).count();
+                let issue = openmill_core::geometry2d::inspect_contours(&paths,self.job.vectors.tolerance_mm)?;
+                let summary = if let Some(issue) = issue {
+                    let [x,y]=issue.position;
+                    let [a,b]=issue.paths.map(|i|i+1);
+                    let label = tr(lang, "Błąd geometrii", "Contour issue");
+                    format!("{label} #{a} / #{b} · X {x:.4}  Y {y:.4} mm · {}",issue.reason)
+                } else {
+                    let label = tr(lang, "Bez wykrytych przecięć. Otwarte", "No intersections detected. Open");
+                    format!("{label} {open} / {count}")
+                };
+                self.design.inspection = Some((summary,issue.map(|p|p.position)));
+                Ok(())
+            });
+            self.design_result(result);
+        }
+        if ui.button(tr(lang, "Połącz otwarte kontury", "Join open outlines"))
+            .on_hover_text(tr(lang, "Utwórz kopię, zachowując łuki i krzywe. Połącz tylko jednoznaczne końce w granicach tolerancji.",
+                "Make a copy preserving arcs and curves. Join only unique matches within tolerance."))
+            .clicked() {
+            let result = (|| -> anyhow::Result<()> {
+                let mut paths = Vec::new();
+                for entity in self
+                    .job
+                    .vectors
+                    .entities
+                    .iter()
+                    .filter(|e| selected.contains(&e.id))
+                {
+                    for path in &entity.paths {
+                        anyhow::ensure!(!path.closed, tr(lang, "Zaznacz tylko otwarte kontury.", "Select open outlines only for joining"));
+                        paths.push(path.transformed(entity.transform)?);
+                    }
+                }
+                let joined =
+                    openmill_core::geometry2d::join_paths(&paths, self.job.vectors.tolerance_mm)?;
+                anyhow::ensure!(
+                    joined.len() < paths.len() || joined.iter().any(|p| p.closed),
+                    tr(lang, "Brak końców w granicach tolerancji łączenia.", "No endpoints matched the join tolerance")
+                );
+                if joined.iter().all(|p| p.closed) {
+                    openmill_core::geometry2d::Region2::new(
+                        joined
+                            .iter()
+                            .map(|p| p.flatten(self.job.vectors.tolerance_mm, Affine2::default()))
+                            .collect::<anyhow::Result<_>>()?,
+                        self.job.vectors.tolerance_mm,
+                    )?;
+                }
+                self.add_design_paths(tr(lang, "Połączone kontury", "Joined outlines"), joined)?;
+                Ok(())
+            })();
+            self.design_result(result);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.design.simplify_tolerance)
+                    .speed(0.001)
+                    .range(0.000001..=10.)
+                    .suffix(" mm"),
+            );
+            if ui.button("Simplify (new object)").clicked() {
+                let result = (|| -> anyhow::Result<()> {
+                    let region = self.job.vectors.region(&selected)?;
+                    let simplified = openmill_core::geometry2d::simplify_region(
+                        &region,
+                        self.design.simplify_tolerance,
+                    )?;
+                    let paths = simplified
+                        .region
+                        .rings
+                        .into_iter()
+                        .map(|ring| Path2::polyline(ring, true))
+                        .collect::<anyhow::Result<Vec<_>>>()?;
+                    self.add_design_paths("Simplified outlines", paths)?;
+                    self.log.push(format!(
+                        "Simplified outlines: removed {} vertices; used tolerance {:.6} mm.",
+                        simplified.removed_vertices, simplified.used_tolerance_mm
+                    ));
+                    Ok(())
+                })();
+                self.design_result(result);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    can_edit,
+                    egui::Button::new("Convert curves to editable nodes"),
+                )
+                .clicked()
+            {
+                let result = (|| -> anyhow::Result<()> {
+                    for entity in &mut self.job.vectors.entities {
+                        if !selected.contains(&entity.id) {
+                            continue;
+                        }
+                        let paths = entity
+                            .paths
+                            .iter()
+                            .map(|p| {
+                                Path2::polyline(
+                                    p.flatten(self.job.vectors.tolerance_mm, entity.transform)?,
+                                    p.closed,
+                                )
+                            })
+                            .collect::<anyhow::Result<Vec<_>>>()?;
+                        entity.paths = paths;
+                        entity.transform = Affine2::default();
+                        entity.revision = entity.revision.wrapping_add(1);
+                    }
+                    Ok(())
+                })();
+                self.design_result(result);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.design.offset)
+                    .speed(0.1)
+                    .suffix(" mm"),
+            );
+            ui.checkbox(&mut self.design.strokes.sharp,tr(lang,"Ostre naroża","Sharp corners"));
+            if ui.button(tr(lang,"Odsuń kontur (kopia)","Offset (copy)")).clicked() {
+                let result = self
+                    .job
+                    .vectors
+                    .region(&selected)
+                    .and_then(|r| r.drawing_offset(self.design.offset,self.design.strokes.sharp))
+                    .and_then(|r| {
+                        r.rings
+                            .into_iter()
+                            .map(|ring| Path2::polyline(ring, true))
+                            .collect::<anyhow::Result<Vec<_>>>()
+                    })
+                    .and_then(|paths| self.add_design_paths("Offset", paths).map(|_| ()));
+                self.design_result(result);
+            }
+        });
+        if selected.len() == 2 {
+            ui.horizontal_wrapped(|ui| {
+                for (label, op) in [
+                    ("Union", BooleanOp::Union),
+                    ("Difference", BooleanOp::Difference),
+                    ("Intersect", BooleanOp::Intersection),
+                    ("XOR", BooleanOp::Xor),
+                ] {
+                    if ui.button(label).clicked() {
+                        let result = (|| -> anyhow::Result<()> {
+                            let a = self.job.vectors.region(&selected[..1])?;
+                            let b = self.job.vectors.region(&selected[1..])?;
+                            let region = a.boolean(&b, op)?;
+                            anyhow::ensure!(!region.rings.is_empty(), "Boolean result is empty");
+                            let paths = region
+                                .rings
+                                .into_iter()
+                                .map(|ring| Path2::polyline(ring, true))
+                                .collect::<anyhow::Result<_>>()?;
+                            self.add_design_paths(label, paths)?;
+                            Ok(())
+                        })();
+                        self.design_result(result);
+                    }
+                }
+            });
+        }
+        ui.collapsing(tr(lang, "Zaokrąglenia i podcięcia naroży", "Corner relief (Fillet / Dog-Bone / T-Bone)"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_id_salt("cad_relief_kind")
+                    .selected_text(match self.design.relief_kind {
+                        CornerReliefKind::Fillet => tr(lang, "Zaokrąglenie", "Fillet"),
+                        CornerReliefKind::DogBone => "Dog-Bone",
+                        CornerReliefKind::TBone => "T-Bone",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.design.relief_kind,
+                            CornerReliefKind::Fillet,
+                            tr(lang, "Zaokrąglenie", "Fillet"),
+                        );
+                        ui.selectable_value(
+                            &mut self.design.relief_kind,
+                            CornerReliefKind::DogBone,
+                            "Dog-Bone",
+                        );
+                        ui.selectable_value(
+                            &mut self.design.relief_kind,
+                            CornerReliefKind::TBone,
+                            "T-Bone",
+                        );
+                    });
+                ui.add(
+                    egui::DragValue::new(&mut self.design.relief_radius)
+                        .speed(0.1)
+                        .range(0.05..=50.0)
+                        .suffix(" mm"),
+                );
+            });
+            if ui
+                .add_enabled(
+                    can_edit && !selected.is_empty(),
+                    egui::Button::new(tr(lang, "Zastosuj do naroży", "Apply corner relief")),
+                )
+                .clicked()
+            {
+                let kind = self.design.relief_kind;
+                let radius = self.design.relief_radius;
+                let tol = self.job.vectors.tolerance_mm;
+                let result = (|| -> anyhow::Result<()> {
+                    let mut updated = Vec::new();
+                    for id in &selected {
+                        let entity = self
+                            .job
+                            .vectors
+                            .entities
+                            .iter()
+                            .find(|e| &e.id == id)
+                            .ok_or_else(|| anyhow::anyhow!("Selected entity missing"))?;
+                        let mut relieved_paths = Vec::with_capacity(entity.paths.len());
+                        for path in &entity.paths {
+                            anyhow::ensure!(
+                                path.closed,
+                                tr(lang, "Zaznacz zamknięte kontury.", "Corner relief requires closed contours")
+                            );
+                            let ring = path.flatten(tol, entity.transform)?;
+                            relieved_paths.push(apply_polygon_corner_relief(
+                                &ring,
+                                radius,
+                                kind,
+                                None,
+                            )?);
+                        }
+                        openmill_core::geometry2d::Region2::new(
+                            relieved_paths.iter().map(|p| p.flatten(tol, Affine2::default()))
+                                .collect::<anyhow::Result<_>>()?, tol,
+                        )?;
+                        updated.push((id.clone(), relieved_paths));
+                    }
+                    for (id, paths) in updated {
+                        if let Some(entity) =
+                            self.job.vectors.entities.iter_mut().find(|e| e.id == id)
+                        {
+                            entity.paths = paths;
+                            entity.transform = Affine2::default();
+                            entity.revision = entity.revision.wrapping_add(1);
+                        }
+                    }
+                    Ok(())
+                })();
+                self.design_result(result);
+            }
+        });
+        self.stroke_controls(ui);
+        self.envelope_controls(ui);
+        ui.collapsing(tr(lang, "Szyk prostokątny i kołowy", "Array copy (Rectangular / Circular)"), |ui| {
+            ui.label(tr(lang, "Szyk prostokątny", "Rectangular grid"));
+            ui.horizontal_wrapped(|ui| {
+                let mut cols_f = self.design.array_cols as f64;
+                let mut rows_f = self.design.array_rows as f64;
+                if ui
+                    .add(egui::DragValue::new(&mut cols_f).speed(1.0).range(1.0..=50.0).prefix("C:"))
+                    .changed()
+                {
+                    self.design.array_cols = cols_f.round().clamp(1.0, 50.0) as usize;
+                }
+                if ui
+                    .add(egui::DragValue::new(&mut rows_f).speed(1.0).range(1.0..=50.0).prefix("R:"))
+                    .changed()
+                {
+                    self.design.array_rows = rows_f.round().clamp(1.0, 50.0) as usize;
+                }
+                ui.add(
+                    egui::DragValue::new(&mut self.design.array_dx)
+                        .speed(0.5)
+                        .prefix("dX ").suffix(" mm"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.design.array_dy)
+                        .speed(0.5)
+                        .prefix("dY ").suffix(" mm"),
+                );
+            });
+            if ui
+                .add_enabled(
+                    can_edit && !selected.is_empty(),
+                    egui::Button::new(tr(lang, "Utwórz szyk prostokątny", "Create rectangular array")),
+                )
+                .clicked()
+            {
+                let (cols, rows, dx, dy) = (
+                    self.design.array_cols,
+                    self.design.array_rows,
+                    self.design.array_dx,
+                    self.design.array_dy,
+                );
+                let result = (|| -> anyhow::Result<()> {
+                    let mut created = Vec::new();
+                    for id in &selected {
+                        if let Some(entity) =
+                            self.job.vectors.entities.iter().find(|e| &e.id == id)
+                        {
+                            created.extend(array_rectangular(entity, cols, rows, dx, dy)?);
+                        }
+                    }
+                    self.job.vectors.entities.extend(created);
+                    self.design.fit = true;
+                    Ok(())
+                })();
+                self.design_result(result);
+            }
+            ui.separator();
+            ui.label(tr(lang, "Szyk kołowy", "Circular pattern"));
+            ui.horizontal_wrapped(|ui| {
+                let mut count_f = self.design.circ_count as f64;
+                if ui
+                    .add(egui::DragValue::new(&mut count_f).speed(1.0).range(2.0..=100.0).prefix("N:"))
+                    .changed()
+                {
+                    self.design.circ_count = count_f.round().clamp(2.0, 100.0) as usize;
+                }
+                ui.add(
+                    egui::DragValue::new(&mut self.design.circ_center[0])
+                        .speed(0.5)
+                        .prefix("Cx ").suffix(" mm"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.design.circ_center[1])
+                        .speed(0.5)
+                        .prefix("Cy ").suffix(" mm"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.design.circ_angle_deg)
+                        .speed(1.0)
+                        .range(-360.0..=360.0)
+                        .suffix("°"),
+                );
+            });
+            ui.checkbox(&mut self.design.circ_rotate, tr(lang, "Obracaj również kopie", "Rotate copies around center"));
+            if ui
+                .add_enabled(
+                    can_edit && !selected.is_empty(),
+                    egui::Button::new(tr(lang, "Utwórz szyk kołowy", "Create circular array")),
+                )
+                .clicked()
+            {
+                let (count, center, angle, rotate) = (
+                    self.design.circ_count,
+                    self.design.circ_center,
+                    self.design.circ_angle_deg,
+                    self.design.circ_rotate,
+                );
+                let result = (|| -> anyhow::Result<()> {
+                    let group: Vec<_> = self.job.vectors.entities.iter()
+                        .filter(|entity| selected.contains(&entity.id)).collect();
+                    let created = array_circular_group(&group, count, center, angle, rotate)?;
+                    self.job.vectors.entities.extend(created);
+                    self.design.fit = true;
+                    Ok(())
+                })();
+                self.design_result(result);
+            }
+        });
+        ui.collapsing(tr(lang, "Wyrównanie, rozstaw i odbicie", "Align / Distribute / Mirror"), |ui| {
+            let tol = self.job.vectors.tolerance_mm;
+            ui.horizontal_wrapped(|ui| {
+                for (label, mode) in [
+                    (tr(lang, "Do lewej", "Align L"), AlignMode::Left),
+                    (tr(lang, "Środek X", "Align CX"), AlignMode::CenterX),
+                    (tr(lang, "Do prawej", "Align R"), AlignMode::Right),
+                    (tr(lang, "Do góry", "Align Top"), AlignMode::Top),
+                    (tr(lang, "Środek Y", "Align CY"), AlignMode::CenterY),
+                    (tr(lang, "Do dołu", "Align Bot"), AlignMode::Bottom),
+                ] {
+                    if ui
+                        .add_enabled(can_edit && selected.len() >= 2, egui::Button::new(label))
+                        .clicked()
+                    {
+                        let mut refs: Vec<_> = self
+                            .job
+                            .vectors
+                            .entities
+                            .iter_mut()
+                            .filter(|e| selected.contains(&e.id))
+                            .collect();
+                        let res = align_entities(&mut refs, mode, tol);
+                        self.design_result(res);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (label, axis) in [
+                    (tr(lang, "Rozstaw w poziomie", "Distribute H"), DistributeAxis::Horizontal),
+                    (tr(lang, "Rozstaw w pionie", "Distribute V"), DistributeAxis::Vertical),
+                ] {
+                    if ui
+                        .add_enabled(can_edit && selected.len() >= 3, egui::Button::new(label))
+                        .clicked()
+                    {
+                        let mut refs: Vec<_> = self
+                            .job
+                            .vectors
+                            .entities
+                            .iter_mut()
+                            .filter(|e| selected.contains(&e.id))
+                            .collect();
+                        let res = distribute_entities(&mut refs, axis, tol);
+                        self.design_result(res);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (label, axis) in [
+                    (tr(lang, "Odbij w poziomie", "Mirror X"), MirrorAxis::HorizontalX),
+                    (tr(lang, "Odbij w pionie", "Mirror Y"), MirrorAxis::VerticalY),
+                ] {
+                    if ui
+                        .add_enabled(can_edit && !selected.is_empty(), egui::Button::new(label))
+                        .clicked()
+                    {
+                        let res = self
+                            .job
+                            .vectors
+                            .entities
+                            .iter_mut()
+                            .filter(|e| selected.contains(&e.id))
+                            .try_for_each(|e| mirror_entity(e, axis, None, tol));
+                        self.design_result(res);
+                    }
+                }
+            });
+        });
+        ui.collapsing("3D Relief Component (Bake & Machine)", |ui| {
+            let labels = ["Flat", "Dome", "Pyramid", "Concave"];
+            egui::ComboBox::from_id_salt("relief_profile_kind")
+                .selected_text(labels[self.design.relief_kind_idx.min(3)])
+                .show_ui(ui, |ui| {
+                    for (i, label) in labels.iter().enumerate() {
+                        ui.selectable_value(&mut self.design.relief_kind_idx, i, *label);
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.design.relief_height_mm)
+                        .speed(0.2)
+                        .prefix("H:")
+                        .suffix(" mm"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.design.relief_base_mm)
+                        .speed(0.2)
+                        .prefix("Base:")
+                        .suffix(" mm"),
+                );
+                if self.design.relief_kind_idx != 0 {
+                    ui.add(
+                        egui::DragValue::new(&mut self.design.relief_angle_deg)
+                            .speed(1.0)
+                            .range(1.0..=89.0)
+                            .suffix("°"),
+                    );
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!selected.is_empty(), egui::Button::new("Add relief component"))
+                    .clicked()
+                {
+                    let profile = match self.design.relief_kind_idx {
+                        0 => ReliefProfile::Flat,
+                        1 => ReliefProfile::Dome {
+                            angle_deg: self.design.relief_angle_deg,
+                        },
+                        2 => ReliefProfile::Pyramid {
+                            angle_deg: self.design.relief_angle_deg,
+                        },
+                        _ => ReliefProfile::Concave {
+                            angle_deg: self.design.relief_angle_deg,
+                        },
+                    };
+                    self.job.relief.components.push(ReliefComponent {
+                        id: openmill_core::job::new_entity_id(),
+                        name: format!("Relief #{}", self.job.relief.components.len() + 1),
+                        enabled: true,
+                        combine: CombineMode::Add,
+                        source: ReliefSource::VectorShape {
+                            vector_ids: selected.clone(),
+                            profile,
+                            height_mm: self.design.relief_height_mm,
+                            base_height_mm: self.design.relief_base_mm,
+                            smooth_radius_mm: 0.0,
+                        },
+                        tilt_fade: Default::default(),
+                        z_scale: 1.0,
+                    });
+                    self.log.push(format!(
+                        "Added relief component ({} total).",
+                        self.job.relief.components.len()
+                    ));
+                }
+                if ui
+                    .add_enabled(
+                        !self.job.relief.components.is_empty(),
+                        egui::Button::new("Bake to 3D Model"),
+                    )
+                    .clicked()
+                {
+                    let res = self.bake_relief_model();
+                    self.design_result(res);
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        self.model.is_some(),
+                        egui::Button::new("Model 3D → Relief (BakedGrid)"),
+                    )
+                    .clicked()
+                {
+                    if let Some(model) = &self.model {
+                        match openmill_core::Heightfield::from_model_top(
+                            model,
+                            self.job.relief.pixel_size_mm,
+                        ) {
+                            Ok(hf) => {
+                                self.job.relief.components.push(ReliefComponent {
+                                    id: openmill_core::job::new_entity_id(),
+                                    name: format!(
+                                        "Model Grid #{}",
+                                        self.job.relief.components.len() + 1
+                                    ),
+                                    enabled: true,
+                                    combine: CombineMode::MergeHigh,
+                                    source: ReliefSource::BakedGrid {
+                                        heightfield: hf,
+                                        base_height_mm: 0.0,
+                                    },
+                                    tilt_fade: Default::default(),
+                                    z_scale: 1.0,
+                                });
+                                self.log.push("Sampled 3D model into BakedGrid relief component.".into());
+                            }
+                            Err(e) => self.design_result(Err(e)),
+                        }
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let has_comps = !self.job.relief.components.is_empty();
+                let mut transform_kind: Option<u8> = None;
+                if ui
+                    .add_enabled(has_comps, egui::Button::new("Draft 30°").small())
+                    .clicked()
+                {
+                    transform_kind = Some(0);
+                }
+                if ui
+                    .add_enabled(has_comps, egui::Button::new("Offset +0.5 mm").small())
+                    .clicked()
+                {
+                    transform_kind = Some(1);
+                }
+                if ui
+                    .add_enabled(has_comps, egui::Button::new("Smooth").small())
+                    .clicked()
+                {
+                    transform_kind = Some(2);
+                }
+                if let Some(kind) = transform_kind {
+                    let res = self
+                        .job
+                        .relief
+                        .bake(&self.job.vectors, &self.job.assets)
+                        .and_then(|mut hf| {
+                            let label = match kind {
+                                0 => {
+                                    openmill_core::apply_draft_angle(&mut hf, 30.0, 4)?;
+                                    "Draft 30°"
+                                }
+                                1 => {
+                                    openmill_core::offset_heightfield(&mut hf, 0.5)?;
+                                    "Offset +0.5 mm"
+                                }
+                                _ => {
+                                    openmill_core::smooth_heightfield(&mut hf, 3, 0.7)?;
+                                    "Smooth"
+                                }
+                            };
+                            self.job.relief.components = vec![ReliefComponent {
+                                id: openmill_core::job::new_entity_id(),
+                                name: format!("Baked ({label})"),
+                                enabled: true,
+                                combine: CombineMode::MergeHigh,
+                                source: ReliefSource::BakedGrid {
+                                    heightfield: hf,
+                                    base_height_mm: 0.0,
+                                },
+                                tilt_fade: Default::default(),
+                                z_scale: 1.0,
+                            }];
+                            self.log.push(format!("Applied relief transform: {label}."));
+                            Ok(())
+                        });
+                    self.design_result(res);
+                }
+            });
+            ui.label(format!(
+                "Active relief components: {}",
+                self.job.relief.components.len()
+            ));
+        });
+        ui.collapsing("Nesting (Multi-Sheet)", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.design.nest_sheet_w)
+                        .speed(5.0)
+                        .range(20.0..=5000.0)
+                        .prefix("W:")
+                        .suffix(" mm"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.design.nest_sheet_h)
+                        .speed(5.0)
+                        .range(20.0..=5000.0)
+                        .prefix("H:")
+                        .suffix(" mm"),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.design.nest_margin)
+                        .speed(0.5)
+                        .range(0.0..=100.0)
+                        .prefix("Margin:"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.design.nest_clearance)
+                        .speed(0.5)
+                        .range(0.0..=100.0)
+                        .prefix("Gap:"),
+                );
+            });
+            ui.checkbox(&mut self.design.nest_allow_rotate, "Allow 90° rotations");
+            if ui
+                .add_enabled(can_edit && !selected.is_empty(), egui::Button::new("Nest selected parts"))
+                .clicked()
+            {
+                let settings = NestingSettings {
+                    sheet_width_mm: self.design.nest_sheet_w,
+                    sheet_height_mm: self.design.nest_sheet_h,
+                    margin_mm: self.design.nest_margin,
+                    part_clearance_mm: self.design.nest_clearance,
+                    allow_rotations_deg: if self.design.nest_allow_rotate {
+                        vec![0.0, 90.0, 180.0, 270.0]
+                    } else {
+                        vec![0.0]
+                    },
+                    tolerance_mm: self.job.vectors.tolerance_mm.max(0.02),
+                };
+                let target_entities: Vec<_> = self
+                    .job
+                    .vectors
+                    .entities
+                    .iter()
+                    .filter(|e| selected.contains(&e.id))
+                    .cloned()
+                    .collect();
+                let res = nest_entities_on_sheets(&target_entities, &settings).map(|report| {
+                    apply_nesting_to_entities(
+                        &mut self.job.vectors.entities,
+                        &report,
+                        settings.sheet_width_mm,
+                        25.0,
+                    );
+                    self.design.fit = true;
+                    self.log.push(format!(
+                        "Nested {} parts across {} sheet(s) (unplaced: {}).",
+                        report.placements.len(),
+                        report.sheet_count,
+                        report.unplaced_ids.len()
+                    ));
+                });
+                self.design_result(res);
+            }
+        });
+        ui.separator();
+        if ui.button(tr(self.lang, "Utwórz operację Outline V-Carve", "Create Outline V-Carve operation")).clicked() {
+            let result = self.create_outline_from_selection();
+            self.design_result(result);
+        }
+        if ui.button("Create 2D Profile operation").clicked() {
+            let result = (|| -> anyhow::Result<()> {
+                let paths = self.job.vectors.profile_paths(&selected)?;
+                let all_closed = paths.iter().all(|(_, closed)| *closed);
+                let tool_id = self
+                    .job
+                    .tools
+                    .iter()
+                    .find(|t| {
+                        matches!(
+                            t.shape,
+                            ToolShape::FlatEnd { .. }
+                                | ToolShape::BallEnd { .. }
+                                | ToolShape::BullNose { .. }
+                        )
+                    })
+                    .map(|t| t.id)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Create a Flat/Ball/Bull-Nose end mill in Tool Library first")
+                    })?;
+                let params = Profile2DParams {
+                    vector_ids: selected.clone(),
+                    side: if all_closed {
+                        ProfileSide::Outside
+                    } else {
+                        ProfileSide::OnLine
+                    },
+                    start_z: self.model.as_ref().map_or(0., |m| m.aabb.maxs.z as f64),
+                    ..Default::default()
+                };
+                let operation: Operation = serde_json::from_value(
+                    serde_json::json!({"name":"2D Profile","tool_id":tool_id,"strategy":"2D Profile","params":params,"spindle_speed":10000.,"enabled":true}),
+                )?;
+                self.job.operations.push(operation);
+                self.toolpaths.push(vec![]);
+                self.selected_op = Some(self.job.operations.len() - 1);
+                self.active_tab = AppTab::Manufacturing;
+                Ok(())
+            })();
+            self.design_result(result);
+        }
+        if ui.button("Create 2D Pocket operation").clicked() {
+            let result = (|| -> anyhow::Result<()> {
+                self.job.vectors.region(&selected)?;
+                let tool_id = self
+                    .job
+                    .tools
+                    .iter()
+                    .find(|t| {
+                        matches!(
+                            t.shape,
+                            ToolShape::FlatEnd { .. }
+                                | ToolShape::BallEnd { .. }
+                                | ToolShape::BullNose { .. }
+                        )
+                    })
+                    .map(|t| t.id)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Create a Flat/Ball/Bull-Nose end mill in Tool Library first")
+                    })?;
+                let params = Pocket2DParams {
+                    vector_ids: selected.clone(),
+                    start_z: self.model.as_ref().map_or(0., |m| m.aabb.maxs.z as f64),
+                    ..Default::default()
+                };
+                let operation: Operation = serde_json::from_value(
+                    serde_json::json!({"name":"2D Pocket","tool_id":tool_id,"strategy":"2D Pocket","params":params,"spindle_speed":10000.,"enabled":true}),
+                )?;
+                self.job.operations.push(operation);
+                self.toolpaths.push(vec![]);
+                self.selected_op = Some(self.job.operations.len() - 1);
+                self.active_tab = AppTab::Manufacturing;
+                Ok(())
+            })();
+            self.design_result(result);
+        }
+        if ui.button("Create Fluting operation").clicked() {
+            let result = (|| -> anyhow::Result<()> {
+                self.job.vectors.profile_paths(&selected)?;
+                let tool_id = self
+                    .job
+                    .tools
+                    .iter()
+                    .find(|t| {
+                        matches!(
+                            t.shape,
+                            ToolShape::BallEnd { .. }
+                                | ToolShape::FlatEnd { .. }
+                                | ToolShape::ChamferMill { .. }
+                        )
+                    })
+                    .map(|t| t.id)
+                    .ok_or_else(|| anyhow::anyhow!("Create a Ball/Flat/V tool in Tool Library first"))?;
+                let params = FlutingParams {
+                    vector_ids: selected.clone(),
+                    start_z: self.model.as_ref().map_or(0., |m| m.aabb.maxs.z as f64),
+                    ..Default::default()
+                };
+                let operation: Operation = serde_json::from_value(
+                    serde_json::json!({"name":"Fluting","tool_id":tool_id,"strategy":"Fluting","params":params,"spindle_speed":10000.,"enabled":true}),
+                )?;
+                self.job.operations.push(operation);
+                self.toolpaths.push(vec![]);
+                self.selected_op = Some(self.job.operations.len() - 1);
+                self.active_tab = AppTab::Manufacturing;
+                Ok(())
+            })();
+            self.design_result(result);
+        }
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.design.inlay_male, "Male plug");
+            if ui.button("Create V-Carve Inlay operation").clicked() {
+                let result = (|| -> anyhow::Result<()> {
+                    self.job.vectors.region(&selected)?;
+                    let tool_id = self
+                        .job
+                        .tools
+                        .iter()
+                        .find(|t| matches!(t.shape, ToolShape::ChamferMill { .. }))
+                        .map(|t| t.id)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("Create a V engraving / Chamfer tool in Tool Library first")
+                        })?;
+                    let part = if self.design.inlay_male {
+                        InlayPart::MalePlug
+                    } else {
+                        InlayPart::FemaleSocket
+                    };
+                    let params = VCarveInlayParams {
+                        vector_ids: selected.clone(),
+                        part,
+                        start_z: self.model.as_ref().map_or(0., |m| m.aabb.maxs.z as f64),
+                        ..Default::default()
+                    };
+                    let operation: Operation = serde_json::from_value(
+                        serde_json::json!({"name":"V-Carve Inlay","tool_id":tool_id,"strategy":"V-Carve Inlay","params":params,"spindle_speed":10000.,"enabled":true}),
+                    )?;
+                    self.job.operations.push(operation);
+                    self.toolpaths.push(vec![]);
+                    self.selected_op = Some(self.job.operations.len() - 1);
+                    self.active_tab = AppTab::Manufacturing;
+                    Ok(())
+                })();
+                self.design_result(result);
+            }
+        });
+        if ui.button("Create Laser operation").clicked() {
+            let result = (|| -> anyhow::Result<()> {
+                self.job.vectors.profile_paths(&selected)?;
+                let tool_id = self
+                    .job
+                    .tools
+                    .first()
+                    .map(|t| t.id)
+                    .ok_or_else(|| anyhow::anyhow!("Create a tool/laser entry in Tool Library first"))?;
+                let params = LaserProcessParams {
+                    vector_ids: selected.clone(),
+                    focus_z: self.model.as_ref().map_or(0., |m| m.aabb.maxs.z as f64),
+                    ..Default::default()
+                };
+                let operation: Operation = serde_json::from_value(
+                    serde_json::json!({"name":"Laser Cut / Engrave","tool_id":tool_id,"strategy":"Laser Cut / Engrave","params":params,"spindle_speed":0.,"enabled":true}),
+                )?;
+                self.job.operations.push(operation);
+                self.toolpaths.push(vec![]);
+                self.selected_op = Some(self.job.operations.len() - 1);
+                self.active_tab = AppTab::Manufacturing;
+                Ok(())
+            })();
+            self.design_result(result);
+        }
+    }
+    fn design_canvas(&mut self, ui: &mut egui::Ui) {
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0., super::theme::BG_VIEWPORT);
+        let mut drawn = Vec::new();
+        for (index, entity) in self.job.vectors.entities.iter().enumerate() {
+            if self
+                .job
+                .vectors
+                .layers
+                .iter()
+                .any(|l| l.id == entity.layer_id && !l.visible)
+            {
+                continue;
+            }
+            let paths = entity
+                .paths
+                .iter()
+                .map(|path| path.flatten(self.job.vectors.tolerance_mm, entity.transform))
+                .collect::<anyhow::Result<Vec<_>>>();
+            match paths {
+                Ok(paths) => drawn.push((index, paths)),
+                Err(error) => self.design.error = Some(format!("{}: {error:#}", entity.name)),
+            }
+        }
+        let underlay = self.picture_underlay();
+        if self.design.fit && (!drawn.is_empty() || underlay.is_some()) {
+            let mut low = [f64::INFINITY; 2];
+            let mut high = [f64::NEG_INFINITY; 2];
+            if let Some((_,corners)) = underlay {
+                for point in corners {
+                    for axis in 0..2 {
+                        low[axis] = low[axis].min(point[axis]);
+                        high[axis] = high[axis].max(point[axis]);
+                    }
+                }
+            }
+            for (_, paths) in &drawn {
+                for point in paths.iter().flatten() {
+                    for axis in 0..2 {
+                        low[axis] = low[axis].min(point[axis]);
+                        high[axis] = high[axis].max(point[axis]);
+                    }
+                }
+            }
+            self.design.zoom = ((rect.width() - 50.) as f64 / (high[0] - low[0]).max(1.))
+                .min((rect.height() - 50.) as f64 / (high[1] - low[1]).max(1.))
+                .clamp(0.01, 10000.);
+            self.design.pan = egui::vec2(
+                -((low[0] + high[0]) * 0.5 * self.design.zoom) as f32,
+                ((low[1] + high[1]) * 0.5 * self.design.zoom) as f32,
+            );
+            self.design.fit = false;
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.raw_scroll_delta.y);
+            if scroll != 0. {
+                let old = self.design.zoom;
+                self.design.zoom = (old * (scroll as f64 * 0.002).exp()).clamp(0.01, 10000.);
+                if let Some(mouse) = response.hover_pos() {
+                    let offset = mouse - rect.center();
+                    self.design.pan =
+                        offset - (offset - self.design.pan) * (self.design.zoom / old) as f32;
+                }
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Middle) {
+            self.design.pan += ui.input(|i| i.pointer.delta());
+        }
+        let center = rect.center() + self.design.pan;
+        let zoom = self.design.zoom;
+        let screen = |p: Point2| center + egui::vec2((p[0] * zoom) as f32, (-p[1] * zoom) as f32);
+        let world = |p: egui::Pos2| {
+            [
+                (p.x - center.x) as f64 / zoom,
+                -(p.y - center.y) as f64 / zoom,
+            ]
+        };
+        if let Some((texture,corners)) = underlay {
+            let mut mesh = egui::Mesh::with_texture(texture);
+            for (p,uv) in corners.into_iter().zip([[0.,0.],[1.,0.],[1.,1.],[0.,1.]]) {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos:screen(p), uv:egui::pos2(uv[0],uv[1]), color:egui::Color32::from_white_alpha(145),
+                });
+            }
+            mesh.indices.extend([0,1,2,0,2,3]);
+            painter.add(egui::Shape::mesh(mesh));
+        }
+        let preferred_step = 44.0 / zoom;
+        let decade = 10_f64.powf(preferred_step.log10().floor());
+        let grid_mm = [1.0, 2.0, 5.0, 10.0].into_iter()
+            .map(|factor| factor * decade)
+            .find(|&step| step >= preferred_step)
+            .unwrap_or(10.0 * decade);
+        let grid_step = (grid_mm * zoom) as f32;
+        let grid = egui::Stroke::new(1.0_f32, super::theme::BG_CARD);
+        let mut x = rect.left() + (center.x - rect.left()).rem_euclid(grid_step);
+        while x <= rect.right() {
+            painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], grid);
+            x += grid_step;
+        }
+        let mut y = rect.top() + (center.y - rect.top()).rem_euclid(grid_step);
+        while y <= rect.bottom() {
+            painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], grid);
+            y += grid_step;
+        }
+        let axis = egui::Stroke::new(1.0_f32, super::theme::BORDER_SUBTLE);
+        painter.line_segment([egui::pos2(center.x, rect.top()), egui::pos2(center.x, rect.bottom())], axis);
+        painter.line_segment([egui::pos2(rect.left(), center.y), egui::pos2(rect.right(), center.y)], axis);
+        painter.text(
+            rect.right_bottom() - egui::vec2(12.0, 10.0),
+            egui::Align2::RIGHT_BOTTOM,
+            format!("{grid_mm} mm"),
+            egui::FontId::monospace(11.0),
+            super::theme::TEXT_MUTED,
+        );
+        if let openmill_core::StockDef::FixedBox { width, depth, .. } = self.job.stock {
+            let sw = width * 0.5;
+            let sd = depth * 0.5;
+            let stock_rect = egui::Rect::from_two_pos(screen([-sw, sd]), screen([sw, -sd]));
+            painter.rect_stroke(
+                stock_rect,
+                0.0,
+                egui::Stroke::new(1.5_f32, super::theme::ACCENT_ORANGE),
+            );
+        }
+        let measuring = self.design.measure.is_some();
+        let drawing = self.design.drawing.is_some() && !measuring && self.active_layer_editable();
+        let freehand = drawing && self.design.draft.freehand;
+        if self.design.edit_nodes || drawing || measuring || self.design.selected.len()<2 {
+            self.design.strokes.trimming=false;
+        }
+        if freehand {
+            self.freehand_input(ui, rect, world);
+        } else {
+            self.design.draft.capturing=false;
+        }
+        let (pointer, alt, dragging) = ui.input(|i| (
+            i.pointer.interact_pos(), i.modifiers.alt,
+            i.pointer.primary_down() || i.pointer.button_released(egui::PointerButton::Primary),
+        ));
+        if self.design.edit_nodes && !drawing && !measuring {
+            self.design.node_drag.begin_frame(ui, rect);
+        } else {
+            self.design.node_drag = Default::default();
+        }
+        let mut snap = pointer.filter(|p| !freehand && rect.contains(*p) && (drawing || measuring || (self.design.edit_nodes && dragging)))
+            .map(|p| snap::Snap::new(world(p), zoom, (!alt && self.design.snap_grid).then_some(grid_mm)));
+        self.paint_annotations(&painter, rect, screen, snap.as_mut().filter(|_| !alt));
+        let mut hit = None;
+        for (index, paths) in &drawn {
+            let entity = &self.job.vectors.entities[*index];
+            let selected = self.design.selected.contains(&entity.id);
+            let stroke = egui::Stroke::new(
+                if selected { 2.2_f32 } else { 1.3_f32 },
+                if selected {
+                    super::theme::ACCENT_YELLOW
+                } else {
+                    super::theme::ACCENT_ORANGE_HOVER
+                },
+            );
+            for (path_index, points) in paths.iter().enumerate() {
+                if let Some(snap) = snap.as_mut().filter(|_| self.design.snap_nodes && !alt) {
+                    let path = &entity.paths[path_index];
+                    for (n, p) in std::iter::once(path.start).chain(path.segments.iter().map(Curve2::end)).take(path.node_count()).enumerate() {
+                        snap.consider(Some((*index, path_index, n)), entity.transform.apply(p));
+                    }
+                }
+                for k in 0..points.len() - 1 + usize::from(entity.paths[path_index].closed) {
+                    if let Some(snap) = snap.as_mut().filter(|_| self.design.snap_edges && !alt) {
+                        snap.edge((*index, path_index), points[k], points[(k + 1) % points.len()]);
+                    }
+                    let a = screen(points[k % points.len()]);
+                    let b = screen(points[(k + 1) % points.len()]);
+                    painter.line_segment([a, b], stroke);
+                    if let Some(mouse) = response.hover_pos() {
+                        if screen_segment_distance(mouse, a, b) < 6. {
+                            hit = Some(entity.id.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if !self.design.edit_nodes && !drawing && !measuring && !self.design.strokes.trimming
+            && (response.dragged_by(egui::PointerButton::Primary) || response.drag_stopped_by(egui::PointerButton::Primary)) {
+            let origin = ui.input(|i|i.pointer.press_origin());
+            if let (Some(a),Some(b))=(origin.or(self.design.box_start),pointer) {
+                let area=egui::Rect::from_two_pos(a,rect.clamp(b));
+                painter.rect(area,0.,egui::Color32::from_rgba_unmultiplied(255,154,40,18),
+                    egui::Stroke::new(1.0_f32,theme::ACCENT_AMBER));
+                self.design.box_start=Some(a);
+                if response.drag_stopped_by(egui::PointerButton::Primary) {
+                    self.design.box_start=None;
+                    if !ui.input(|i|i.modifiers.ctrl) {self.design.selected.clear();}
+                    for (index,paths) in &drawn {
+                        let id=&self.job.vectors.entities[*index].id;
+                        if !self.design.selected.contains(id) && paths.iter().flatten().all(|&p|area.contains(screen(p))) {
+                            select(&mut self.design.selected,&self.job.vectors.groups,id,true);
+                        }
+                    }
+                }
+            }
+        } else {
+            self.design.box_start=None;
+        }
+        if let Some((_,Some(point))) = &self.design.inspection {
+            painter.circle_stroke(screen(*point), 10., egui::Stroke::new(3_f32, theme::ACCENT_DANGER));
+        }
+        let highlight = |p| painter.circle_stroke(screen(p), 6., egui::Stroke::new(2_f32, super::theme::ACCENT_YELLOW));
+        let preview = snap.as_mut().and_then(|snap| {
+            if !drawing && !measuring { return None; }
+            let points = self.design.drawing.as_deref().unwrap_or_default();
+            if self.design.snap_nodes && !alt {
+                for &p in points {
+                    snap.consider(None, p);
+                }
+            }
+            let p = snap.target(None).map(|p| { highlight(p); p }).unwrap_or(snap.raw);
+            if measuring { return Some(p); }
+            if let Some(&last) = points.last() {
+                painter.line_segment([screen(last), screen(p)], egui::Stroke::new(1.5_f32, super::theme::ACCENT_AMBER));
+            }
+            painter.text(rect.left_bottom() + egui::vec2(12., -10.), egui::Align2::LEFT_BOTTOM,
+                format!("X {:.3}   Y {:.3} mm", p[0], p[1]), egui::FontId::monospace(12.), super::theme::ACCENT_YELLOW);
+            Some(p)
+        });
+        if response.clicked() && !freehand {
+            if let Some(mouse) = response.interact_pointer_pos() {
+                if self.design.strokes.trimming {
+                    let result=self.trim_at_pointer(world(mouse));
+                    self.design_result(result);
+                } else if let Some(m) = &mut self.design.measure {
+                    m.click(preview.unwrap_or_else(|| world(mouse)));
+                } else if let Some(drawing) = self.design.drawing.as_mut().filter(|_| drawing) {
+                    let point = preview.unwrap_or_else(|| world(mouse));
+                    if drawing.last() != Some(&point) {
+                        drawing.push(point);
+                    }
+                } else if let Some(id) = hit {
+                    select(
+                        &mut self.design.selected,
+                        &self.job.vectors.groups,
+                        &id,
+                        ui.input(|i| i.modifiers.ctrl),
+                    );
+                } else if !ui.input(|i| i.modifiers.ctrl) {
+                    self.design.selected.clear();
+                }
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.design.strokes.trimming=false;
+            if self.design.measure.take().is_none() {
+                self.design.drawing = None;
+            }
+        }
+        if let Some(drawing) = &self.design.drawing {
+            for w in drawing.windows(2) {
+                painter.line_segment(
+                    [screen(w[0]), screen(w[1])],
+                    egui::Stroke::new(2_f32, super::theme::ACCENT_AMBER),
+                );
+            }
+            for point in drawing.iter().filter(|_|!freehand) {
+                painter.circle_filled(screen(*point), 3.5, super::theme::ACCENT_YELLOW);
+            }
+        }
+        if let Some(m) = &self.design.measure {
+            let color = super::theme::ACCENT_YELLOW;
+            if let Some(a) = m.start {
+                let a = screen(a);
+                painter.circle_filled(a, 4., color);
+                if let Some(b) = m.end.or(preview) {
+                    let b = screen(b);
+                    painter.line_segment([a, b], egui::Stroke::new(1.8_f32, color));
+                    painter.circle_filled(b, 4., color);
+                }
+            }
+            let lang = self.lang;
+            let hint = if m.start.is_none() {
+                tr(lang, "Wskaż pierwszy punkt", "Pick first point")
+            } else if m.end.is_none() {
+                tr(lang, "Wskaż drugi punkt", "Pick second point")
+            } else {
+                tr(lang, "Kliknij, aby zmierzyć ponownie", "Click to measure again")
+            };
+            let label = m.readout(preview, self.design.measure_inches)
+                .map_or_else(|| hint.to_owned(), |v| format!("{v}\n{hint}"));
+            let galley = painter.layout(label, egui::FontId::monospace(13.), color, (rect.width()-40.).max(40.));
+            let origin = rect.left_top() + egui::vec2(16., 16.);
+            painter.rect_filled(egui::Rect::from_min_size(origin, galley.size()).expand(7.), 5., super::theme::BG_CARD);
+            painter.galley(origin, galley, color);
+            return;
+        }
+        if !self.design.edit_nodes || drawing || measuring {
+            return;
+        }
+        for (index, _) in drawn {
+            let entity = &mut self.job.vectors.entities[index];
+            if !self.design.selected.contains(&entity.id)
+                || self
+                    .job
+                    .vectors
+                    .layers
+                    .iter()
+                    .any(|l| l.id == entity.layer_id && l.locked)
+            {
+                continue;
+            }
+            let result = nodes::edit(ui, &painter, self.lang, index, entity,
+                self.job.vectors.tolerance_mm, screen, snap.as_ref(), &mut self.design.node_drag);
+            match result {
+                Err(error) => self.design.error = Some(format!("{error:#}")),
+                Ok(true) => self.design.error = None,
+                Ok(false) => {}
+            }
+        }
+    }
+    pub(super) fn import_design_vectors(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
+        let mut options = self.design.import_options.clone();
+        options.tolerance_mm = self.job.vectors.tolerance_mm;
+        let report = import_vector_file(path, &options)?;
+        let ids = report.append_to(&mut self.job.vectors)?;
+        self.design.selected = ids
+            .into_iter()
+            .filter(|id| {
+                self.job
+                    .vectors
+                    .entities
+                    .iter()
+                    .find(|e| &e.id == id)
+                    .is_some_and(|e| {
+                        self.job
+                            .vectors
+                            .layers
+                            .iter()
+                            .any(|l| l.id == e.layer_id && l.visible)
+                    })
+            })
+            .collect();
+        self.design.fit = true;
+        self.design.loaded_trace_entity = None;
+        self.log.push(format!(
+            "Imported {} vector objects from {}.",
+            report.entities.len(),
+            path.display()
+        ));
+        for note in report.notes {
+            self.log.push(note);
+        }
+        for warning in report.warnings {
+            self.log.push(format!("Partial vector import: {warning}"));
+        }
+        Ok(())
+    }
+}
+fn select(selected: &mut Vec<String>, groups:&[Vec<String>], id: &str, multiple: bool) {
+    let members = groups.iter().find(|g|g.iter().any(|m|m==id));
+    if !multiple {
+        selected.clear();
+    } else if selected.iter().any(|s|s==id) {
+        selected.retain(|s|s!=id && !members.is_some_and(|g|g.contains(s)));
+        return;
+    }
+    selected.push(id.to_owned());
+    if let Some(group)=members {
+        for m in group {
+            if !selected.contains(m) {selected.push(m.clone());}
+        }
+    }
+}
+
+fn screen_segment_distance(point: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let delta = b - a;
+    let length = delta.length_sq();
+    if length < 1e-12 {
+        return point.distance(a);
+    }
+    let t = ((point - a).dot(delta) / length).clamp(0., 1.);
+    point.distance(a + delta * t)
+}

@@ -1,0 +1,16 @@
+/target/
+/.local/
+/.venv-step/
+/dist/
+/.claude/
+*.log
+openmill_errors.txt
+docs/realizacja/
+docs/*.log
+__pycache__/
+*.pyc
+*.autosave.json
+*.swp
+*.swo
+*~
+.DS_Store

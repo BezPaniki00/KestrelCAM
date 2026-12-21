@@ -1,0 +1,25 @@
+//! Surface queries on the triangulated workpiece, in millimetres and f64.
+pub mod assembly;
+pub mod axis_travel;
+pub mod compensated_path;
+pub mod contact;
+pub mod coverage;
+pub mod envelope;
+pub mod error_budget;
+pub mod fixture_sweep;
+pub mod machine_sweep;
+mod exact_union;
+pub mod motion_audit;
+pub mod motion_trace;
+pub mod outline_finish;
+pub mod part_sweep;
+mod rigid_sweep;
+pub mod residual_finish;
+pub mod residual_witness;
+pub mod selection;
+pub mod stock_column;
+mod stock_cutter;
+pub mod stock_sweep;
+pub mod sweep_contact;
+pub mod upper_patch;
+pub use envelope::{SurfaceEnvelope, SurfaceHit, SurfaceSpan, SurfaceTriangle};

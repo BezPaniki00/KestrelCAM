@@ -1,0 +1,1788 @@
+mod contacts;
+mod deviation;
+mod design;
+mod file_actions;
+mod fixtures;
+mod machine_geometry;
+mod logo;
+mod menu;
+mod panels;
+mod projection_face;
+mod sidebar;
+mod smoke;
+mod strategy_params;
+mod tabs;
+mod theme;
+mod viewcube;
+
+use strategy_params::{default_params_for, show_strategy_params};
+
+use std::path::PathBuf;
+
+use eframe::egui;
+use eframe::egui_wgpu;
+use openmill_core::*;
+
+use crate::autosave::{self, Autosave, Recovery};
+use crate::bundle::ModelBlob;
+use crate::generate::{GenMsg, GenerationTask};
+use crate::history::History;
+use crate::viewport::{OrbitCamera, Viewport};
+
+// ── Strategy names ──────────────────────────────────────────────────────────
+
+const STRATEGIES: &[&str] = &[
+    "3+2 Indexed",
+    "4+1 Indexed",
+    "Adaptive Clearing",
+    "Pocket Clearing",
+    "Contour Parallel",
+    "Surface Normal 5-Axis",
+    "Swarf 5-Axis",
+    "Geodesic Parallel",
+    "5-Axis Pencil Tracing",
+    "5-Axis Drilling",
+    "Tapping",
+    "Thread Milling",
+    "Simultaneous 4-Axis",
+    "Simultaneous 5-Axis Roughing",
+    "Projected V-Carve",
+    "Outline V-Carve",
+    "2D Profile",
+    "2D Pocket",
+    "Chamfer 2D",
+    "Relief Roughing",
+    "Relief Finishing",
+    "Fluting",
+    "Quick Engrave",
+    "V-Carve Inlay",
+    "Profile Inlay",
+    "Prism Carving",
+    "Moulding",
+    "Photo V-Carve",
+    "Sketch Carve",
+    "Diamond Drag",
+    "Laser Cut / Engrave",
+];
+
+// ── App state ───────────────────────────────────────────────────────────────
+
+pub struct OpenMillApp {
+    design: design::DesignState,
+    job: Job,
+    model: Option<WorkpieceModel>,
+
+    // Per-operation generated toolpaths (parallel to job.operations).
+    toolpaths: Vec<Vec<Toolpath>>,
+    toolpaths_job: Option<Vec<u8>>,
+    job_timing: crate::setup_sheet::JobTiming,
+    generation_problem: Option<String>,
+
+    // Selection
+    selected_tool: Option<usize>,
+    selected_op: Option<usize>,
+    selected_fixture: Option<usize>,
+    placing_fixture: bool,
+    show_fixtures: bool,
+    show_machine_bodies: bool,
+
+    // 3D viewport
+    render_state: Option<egui_wgpu::RenderState>,
+    viewport: Option<Viewport>,
+    camera: OrbitCamera,
+
+    // Status log
+    log: Vec<String>,
+
+    // Simulation
+    sim_playing: bool,
+    sim_progress: f32,
+    sim_prev_progress: f64,
+    sim_playback_progress: f64,
+    sim_use_nc_time: bool,
+    sim_nc_seconds: Option<f64>,
+    sim_speed: f32,
+    sim_dwells: openmill_core::toolpath::playback::PlaybackDwells,
+    sim_gcode: Vec<(String, Option<usize>)>,
+    nc_follow: panels::NcFollow,
+    sim_rotary_angles: Vec<[f64; 2]>,
+    sim_show_full_path: bool,
+    sim_show_path: bool,
+    sim_show_tool: bool,
+    sim_show_guides: bool,
+    sim_show_reference: bool,
+    sim_color_operations: bool,
+    sim_material: Option<&'static str>,
+    sim_op_idx: Option<usize>,
+    sim_collisions: Vec<nalgebra::Point3<f32>>,
+    verified_contact: Option<contacts::VerifiedContact>,
+    /// State of the per-frame voxel fast-forward. When the user
+    /// switches to operation `target_op` we have to replay every
+    /// prior op's carving onto a fresh voxel grid; doing all of it in
+    /// one frame freezes the UI on heavy multi-orientation jobs (12+
+    /// toolpaths × hundreds of points). Instead we record where we
+    /// are in the replay and process a small budget of carves per
+    /// frame — see `process_voxel_replay`.
+    pending_voxel_replay: Option<PendingVoxelReplay>,
+
+    /// Current 3D viewport mode. `Plan` shows the original part mesh for path
+    /// setup; `Simulation` hides the mesh and shows the carved voxel stock so
+    /// the user sees what material is left after each operation.
+    view_mode: ViewMode,
+
+    /// Unit displayed in the stock-size editor (mm or decimal inch). Doesn't
+    /// affect the underlying job — the data model is always millimetres.
+    stock_units: StockUnits,
+
+    /// Recognised geometric features on the current model (holes, etc.).
+    /// Populated by `Detect Holes` in the Features section, used by ops like
+    /// 5-Axis Drilling. Cleared when a new model is imported.
+    features: Vec<openmill_core::Feature>,
+
+    /// When `true`, a left-click in the viewport raycasts the mesh and
+    /// flood-fills coplanar neighbours into a `Feature` (auto-classified by
+    /// normal direction). Drag still orbits the camera so the user can keep
+    /// the same UX.
+    pick_face_mode: bool,
+    projection_picker: projection_face::FacePicker,
+    active_heightfield: Option<openmill_core::Heightfield>,
+    sculpt_pending: bool,
+    sculpt_mode: bool,
+    sculpt_kind: openmill_core::SculptBrushKind,
+    sculpt_radius_mm: f64,
+    sculpt_strength: f64,
+
+    /// When `true`, the viewport renders the machine's linear-travel limits
+    /// as a wireframe box. Off by default to keep the scene uncluttered;
+    /// users flip it on to verify their part is inside the work area.
+    show_envelope: bool,
+
+    /// "Verify" view: shade the carved stock surface by signed distance to
+    /// the target part mesh — Fusion-style deviation heatmap. The SDF is
+    /// computed lazily the first time the toggle flips on, then cached.
+    verify_mode: bool,
+    verify_tolerance_mm: f32,
+    deviation: deviation::DeviationState,
+
+    /// Render the simulated stock as a marching-cubes iso-surface
+    /// (smooth lit mesh) instead of ray-marching the voxel volume.
+    /// Off by default; the ray-march is the path that supports Verify
+    /// mode's deviation heatmap and updates incrementally during play.
+    show_iso_surface: bool,
+    // Tab system
+    active_tab: AppTab,
+
+    // Libraries
+    machine_library: MachineLibrary,
+
+    // Undo / redo + autosave
+    history: History,
+    autosave: Autosave,
+    /// If `Some`, the previous session had an unsaved autosave on disk.
+    /// A modal is shown until the user picks Recover or Discard.
+    recovery_offer: Option<Recovery>,
+
+    /// Raw bytes of the currently imported model, kept so a `.omp` bundle
+    /// save can re-embed the original file faithfully. `None` if no model
+    /// has been imported, or if the model was loaded by re-deriving from
+    /// a non-bundled source we can't preserve.
+    imported_model: Option<ModelBlob>,
+    model_sources: crate::model_sources::ModelSources,
+    smoke_test: Option<smoke::SmokeTest>,
+
+    /// Active background-generation task, if any. While `Some`, the UI shows
+    /// a progress bar + cancel button and routes finished toolpaths into
+    /// `self.toolpaths` as messages arrive.
+    generation: Option<GenerationTask>,
+    nc_check: Option<file_actions::PendingNc>,
+    /// Active background model-import task (non-blocking STEP/STL/3MF import).
+    model_import: Option<crate::import_task::ModelImportTask>,
+    /// Active background 256³ model-stock mask initialization task.
+    stock_mask_task: Option<crate::stock_cache::StockMaskTask>,
+    /// Live UI language (`Lang::Pl` or `Lang::En`).
+    lang: theme::Lang,
+    ui_mode: theme::UiMode,
+    /// Expandable log drawer inside the bottom status bar.
+    show_log_drawer: bool,
+    /// Categorized strategy picker dialog (`+ Add Operation`).
+    show_add_op_modal: bool,
+    /// Viewport stock rendering style (Solid, Translucent, Wireframe, Auto).
+    stock_render_mode: crate::viewport::StockRenderMode,
+    /// Alpha opacity for translucent stock preview (`0.12..=0.92`).
+    stock_opacity: f32,
+    /// Draw projected X/Y/Z stock dimensions & G54 badge in the 3D viewport.
+    show_stock_dims: bool,
+    /// Render the slotted CNC spoilboard table beneath the workpiece.
+    show_spoilboard: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppTab {
+    Setup,
+    Design,
+    Sculpt,
+    Manufacturing,
+    Simulate,
+    Machine,
+    Tools,
+}
+
+/// Cursor through the voxel-carve replay that follows an
+/// op-selection change in Simulation view. The replay walks
+/// `toolpaths[0..target_op]` in order, calling `carve_voxel` for
+/// every cutting point pair. To avoid blocking the UI when the
+/// previous op is a 12-pass Multi-Axis Roughing job (~10 000 carve
+/// dispatches), we process at most [`VOXEL_REPLAY_BUDGET_PER_FRAME`]
+/// carves per frame and request a repaint until the cursors reach
+/// `target_op`.
+#[derive(Debug, Clone, Copy)]
+pub struct PendingVoxelReplay {
+    pub target_op: usize,
+    pub cur_op: usize,
+    pub cur_tp: usize,
+    pub cur_pt: usize,
+}
+
+/// How many GPU carve dispatches we permit per frame while
+/// fast-forwarding the voxel grid through prior operations.
+/// The cursor resumes next frame when this dispatch budget is exhausted.
+const VOXEL_REPLAY_BUDGET_PER_FRAME: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    /// Show the original part mesh — used for setting up jobs and reviewing
+    /// generated toolpaths.
+    Plan,
+    /// Hide the part mesh, show the voxel stock as it gets carved — used to
+    /// verify what material is left after each operation.
+    Simulation,
+}
+
+/// Where to send a feature when the user clicks "→ <Strategy>" in the
+/// Features panel. Each variant maps to a strategy name and knows how to
+/// append to (or replace) the op's feature-driven list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FeatureAssignTarget {
+    Drilling,
+    Tapping,
+    ThreadMill,
+    PocketClearing,
+}
+
+fn feature_to_axial_hole(feature: &openmill_core::Feature) -> Option<openmill_core::strategies::Hole> {
+    let mut hole = openmill_core::feature_to_hole(feature)?;
+    // A detected feature describes depth into the material. The drilling and
+    // tapping strategies need the tool axis pointing toward the spindle.
+    hole.axis = -hole.axis;
+    Some(hole)
+}
+
+impl FeatureAssignTarget {
+    fn expected_strategy(self) -> &'static str {
+        match self {
+            FeatureAssignTarget::Drilling => "5-Axis Drilling",
+            FeatureAssignTarget::Tapping => "Tapping",
+            FeatureAssignTarget::ThreadMill => "Thread Milling",
+            FeatureAssignTarget::PocketClearing => "Pocket Clearing",
+        }
+    }
+    /// Append the feature to the op's list. Returns the new list length, or
+    /// `None` if the feature kind is incompatible.
+    fn append_one(
+        self,
+        op: &mut openmill_core::Operation,
+        f: &openmill_core::Feature,
+    ) -> Option<usize> {
+        match self {
+            FeatureAssignTarget::Drilling => {
+                let hole = feature_to_axial_hole(f)?;
+                let mut p: openmill_core::DrillingParams =
+                    openmill_core::decode_params(&op.params).ok()?;
+                if p.holes.contains(&hole) {
+                    return None;
+                }
+                p.holes.push(hole);
+                let n = p.holes.len();
+                op.params = serde_json::to_value(&p).unwrap();
+                Some(n)
+            }
+            FeatureAssignTarget::Tapping => {
+                let hole = feature_to_axial_hole(f)?;
+                let mut p: openmill_core::TappingParams =
+                    openmill_core::decode_params(&op.params).ok()?;
+                if p.holes.contains(&hole) {
+                    return None;
+                }
+                p.holes.push(hole);
+                let n = p.holes.len();
+                op.params = serde_json::to_value(&p).unwrap();
+                Some(n)
+            }
+            FeatureAssignTarget::ThreadMill => {
+                let hole = openmill_core::feature_to_hole(f)?;
+                let mut p: openmill_core::ThreadMillingParams =
+                    openmill_core::decode_params(&op.params).ok()?;
+                if p.holes.contains(&hole) {
+                    return None;
+                }
+                p.holes.push(hole);
+                let n = p.holes.len();
+                op.params = serde_json::to_value(&p).unwrap();
+                Some(n)
+            }
+            FeatureAssignTarget::PocketClearing => {
+                let pocket = openmill_core::PocketRef::from_feature(f)?;
+                let mut p: openmill_core::PocketClearingParams =
+                    openmill_core::decode_params(&op.params).ok()?;
+                if p.pockets.contains(&pocket) {
+                    return None;
+                }
+                p.pockets.push(pocket);
+                let n = p.pockets.len();
+                op.params = serde_json::to_value(&p).unwrap();
+                Some(n)
+            }
+        }
+    }
+    /// Replace the op's list with every compatible feature. Returns the new length.
+    fn replace_all(
+        self,
+        op: &mut openmill_core::Operation,
+        features: &[openmill_core::Feature],
+    ) -> usize {
+        match self {
+            FeatureAssignTarget::Drilling => {
+                let mut p: openmill_core::DrillingParams =
+                    match openmill_core::decode_params(&op.params) {
+                        Ok(params) => params,
+                        Err(_) => return 0,
+                    };
+                p.holes = features
+                    .iter()
+                    .filter_map(feature_to_axial_hole)
+                    .collect();
+                let n = p.holes.len();
+                op.params = serde_json::to_value(&p).unwrap();
+                n
+            }
+            FeatureAssignTarget::Tapping => {
+                let mut p: openmill_core::TappingParams =
+                    match openmill_core::decode_params(&op.params) {
+                        Ok(params) => params,
+                        Err(_) => return 0,
+                    };
+                p.holes = features
+                    .iter()
+                    .filter_map(feature_to_axial_hole)
+                    .collect();
+                let n = p.holes.len();
+                op.params = serde_json::to_value(&p).unwrap();
+                n
+            }
+            FeatureAssignTarget::ThreadMill => {
+                let mut p: openmill_core::ThreadMillingParams =
+                    match openmill_core::decode_params(&op.params) {
+                        Ok(params) => params,
+                        Err(_) => return 0,
+                    };
+                p.holes = features
+                    .iter()
+                    .filter_map(openmill_core::feature_to_hole)
+                    .collect();
+                let n = p.holes.len();
+                op.params = serde_json::to_value(&p).unwrap();
+                n
+            }
+            FeatureAssignTarget::PocketClearing => {
+                let mut p: openmill_core::PocketClearingParams =
+                    match openmill_core::decode_params(&op.params) {
+                        Ok(params) => params,
+                        Err(_) => return 0,
+                    };
+                p.pockets = features
+                    .iter()
+                    .filter_map(openmill_core::PocketRef::from_feature)
+                    .collect();
+                let n = p.pockets.len();
+                op.params = serde_json::to_value(&p).unwrap();
+                n
+            }
+        }
+    }
+}
+
+/// Unit displayed in the stock-size editor. The on-disk data model always
+/// stores millimetres; this only affects what the user sees and edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StockUnits {
+    Mm,
+    /// Decimal inches (e.g. 1.5 in, not 1-1/2).
+    Inch,
+}
+
+impl StockUnits {
+    /// One unit in millimetres.
+    pub fn to_mm(self) -> f64 {
+        match self {
+            StockUnits::Mm => 1.0,
+            StockUnits::Inch => 25.4,
+        }
+    }
+    pub fn suffix(self) -> &'static str {
+        match self {
+            StockUnits::Mm => " mm",
+            StockUnits::Inch => " in",
+        }
+    }
+}
+
+impl OpenMillApp {
+    fn blank_job() -> Job {
+        Job {
+            stock: StockDef::FixedBox {
+                width: 200.0,
+                depth: 150.0,
+                height: 24.0,
+            },
+            material_id: Some("hardwood".into()),
+            work_origin: WorkOriginPreset::ModelOrigin,
+            program_uses_work_origin: true,
+            ..Job::default()
+        }
+    }
+
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::apply_theme(&cc.egui_ctx);
+        let mut app = Self::initial_state(cc.wgpu_render_state.clone(), None);
+        app.load_tools_from_dir();
+        // Loading tools mutates the job. Keep it outside undo history.
+        app.history.reset(&app.job);
+        app.autosave = Autosave::new(&app.job);
+        app.recovery_offer = app.autosave.load_recovery(&mut app.log);
+        app.refresh_viewport_stock();
+        if let Some(vp) = &app.viewport {
+            if let Some((bmin, bmax)) = vp.stock_bounds {
+                app.camera.focus_on_aabb(bmin, bmax);
+            }
+        }
+        app
+    }
+
+    fn initial_state(render_state: Option<egui_wgpu::RenderState>, recovery_offer: Option<Recovery>) -> Self {
+        let viewport = render_state.as_ref().map(Viewport::new);
+
+        let job = Self::blank_job();
+
+        Self {
+            design: Default::default(),
+            history: History::new(&job),
+            autosave: Autosave::new(&job),
+            recovery_offer,
+            imported_model: None,
+            model_sources: Default::default(),
+            smoke_test: None,
+            generation: None,
+            nc_check: None,
+            model_import: None,
+            stock_mask_task: None,
+            lang: theme::Lang::default(),
+            ui_mode: theme::UiMode::default(),
+            show_log_drawer: false,
+            show_add_op_modal: false,
+            stock_render_mode: crate::viewport::StockRenderMode::Auto,
+            stock_opacity: 0.38,
+            show_stock_dims: true,
+            show_spoilboard: true,
+            job,
+            model: None,
+            toolpaths: Vec::new(),
+            toolpaths_job: None,
+            job_timing: Default::default(),
+            generation_problem: None,
+            selected_tool: None,
+            selected_op: None,
+            selected_fixture: None,
+            placing_fixture: false,
+            show_fixtures: true,
+            show_machine_bodies: false,
+            render_state,
+            viewport,
+            camera: OrbitCamera::default(),
+            log: vec![theme::tr(theme::Lang::default(), "Uruchomiono OpenMill.", "OpenMill started.").into()],
+            sim_playing: false,
+            sim_progress: 0.0,
+            sim_prev_progress: 0.0,
+            sim_playback_progress: 0.0,
+            sim_use_nc_time: false,
+            sim_nc_seconds: None,
+            sim_speed: 1.0,
+            sim_dwells: Default::default(),
+            sim_gcode: Vec::new(),
+            nc_follow: Default::default(),
+            sim_rotary_angles: Vec::new(),
+            sim_show_full_path: false,
+            sim_show_path: false,
+            sim_show_tool: false,
+            sim_show_guides: false,
+            sim_show_reference: false,
+            sim_color_operations: false,
+            sim_material: None,
+            sim_op_idx: None,
+            sim_collisions: Vec::new(),
+            verified_contact: None,
+            pending_voxel_replay: None,
+            view_mode: ViewMode::Plan,
+            stock_units: StockUnits::Mm,
+            features: Vec::new(),
+            pick_face_mode: false,
+            projection_picker: Default::default(),
+            active_heightfield: None,
+            sculpt_pending: false,
+            sculpt_mode: false,
+            sculpt_kind: openmill_core::SculptBrushKind::Raise,
+            sculpt_radius_mm: 8.0,
+            sculpt_strength: 0.35,
+            show_envelope: false,
+            verify_mode: false,
+            verify_tolerance_mm: 0.05,
+            deviation: Default::default(),
+            show_iso_surface: false,
+            active_tab: AppTab::Setup,
+            machine_library: MachineLibrary::load("machines").unwrap_or_default(),
+        }
+    }
+
+    fn load_tools_from_dir(&mut self) {
+        let dir = PathBuf::from("tools");
+        if !dir.exists() {
+            let _ = std::fs::create_dir(&dir);
+            return;
+        }
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if entry.path().extension().map_or(false, |ext| ext == "json") {
+                    if let Ok(content) = std::fs::read_to_string(entry.path()) {
+                        if let Ok(tool) = serde_json::from_str::<Tool>(&content) {
+                            if !self.job.tools.iter().any(|t| t.id == tool.id) {
+                                self.job.tools.push(tool);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_tool_to_dir(tool: &Tool) -> anyhow::Result<()> {
+        let dir = PathBuf::from("tools");
+        std::fs::create_dir_all(&dir)?;
+        let filename = format!("tool_{}.json", tool.id);
+        let path = dir.join(filename);
+        persistence::write_atomic(&path, &serde_json::to_vec_pretty(tool)?)
+    }
+}
+
+// ── eframe::App ─────────────────────────────────────────────────────────────
+
+impl eframe::App for OpenMillApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.recovery_offer.is_some() {
+            egui::CentralPanel::default().show(ctx, |_| {});
+            self.show_recovery_modal(ctx);
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.autosave.is_dirty(&self.job) {
+            if self.confirm_replace_job() {
+                self.autosave.clear();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+        // Global undo/redo shortcuts. Consume before egui's TextEdit gets the
+        // event so Ctrl+Z works even when a numeric field is focused.
+        let (do_undo, do_redo) = ctx.input_mut(|i| {
+            let undo = i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::CTRL,
+                egui::Key::Z,
+            ));
+            let redo = i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::CTRL,
+                egui::Key::Y,
+            )) || i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                egui::Key::Z,
+            ));
+            (undo, redo)
+        });
+        if do_undo {
+            self.step_history(false);
+        }
+        if do_redo {
+            self.step_history(true);
+        }
+
+        let replay_caught_up = self.pending_voxel_replay.is_none()
+            && (self.sim_op_idx != self.selected_op
+                || self.sim_prev_progress + 1e-6 >= f64::from(self.sim_progress));
+        if self.sim_playing {
+            if replay_caught_up {
+                let dt = ctx.input(|i| i.stable_dt).min(0.1);
+                self.step_playback_frame(f64::from(dt * self.sim_speed));
+                if self.sim_progress >= 1.0 {
+                    self.sim_progress = 1.0;
+                    self.sim_playing = false;
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        self.update_simulation(ctx);
+
+        let carving_active = self.pending_voxel_replay.is_some()
+            || (self.sim_op_idx == self.selected_op
+                && self.sim_prev_progress + 1e-6 < f64::from(self.sim_progress));
+        let sim_tool_data = if self.view_mode == ViewMode::Simulation
+            && (self.sim_playing || carving_active || self.sim_show_tool)
+        {
+            self.get_sim_tool_pose()
+        } else {
+            None
+        };
+
+        // Upload the tool continuously if simulation is active or we are paused at a progress
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            if let Some((pose, tool)) = &sim_tool_data {
+                vp.upload_tool(&rs.device, Some(pose), Some(tool));
+            } else {
+                vp.upload_tool(&rs.device, None, None);
+            }
+        }
+
+        self.show_top_header(ctx);
+        self.sync_projection_face();
+
+        match self.active_tab {
+            AppTab::Setup => {
+                self.show_bottom_panel(ctx);
+                self.show_setup_workspace(ctx);
+                self.show_central_panel(ctx);
+            }
+            AppTab::Design => {
+                self.show_bottom_panel(ctx);
+                self.show_design_tab(ctx);
+            }
+            AppTab::Sculpt => {
+                self.show_bottom_panel(ctx);
+                self.show_sculpt_workspace(ctx);
+                self.show_central_panel(ctx);
+            }
+            AppTab::Manufacturing => {
+                self.show_bottom_panel(ctx);
+                self.show_cam_workspace(ctx);
+                self.show_central_panel(ctx);
+            }
+            AppTab::Simulate => {
+                self.show_bottom_panel(ctx);
+                self.show_right_panel(ctx);
+                self.show_central_panel(ctx);
+            }
+            AppTab::Machine => {
+                self.show_bottom_panel(ctx);
+                self.show_machine_tab(ctx);
+            }
+            AppTab::Tools => {
+                self.show_bottom_panel(ctx);
+                self.show_tools_tab(ctx);
+            }
+        }
+        if self.show_add_op_modal {
+            self.show_strategy_picker_modal(ctx);
+        }
+
+        if self.paths_are_stale() {
+            self.invalidate_toolpaths();
+        }
+        // Drain any messages the background generator or model importer emitted this frame.
+        self.poll_model_import(ctx);
+        self.poll_stock_mask(ctx);
+        self.poll_stock_comparison(ctx);
+        self.poll_generation(ctx);
+        self.poll_nc_check(ctx);
+
+        // After all panels have run their mutating callbacks: snapshot for
+        // undo and tick the autosave timer.
+        let snapshot = self.history.frame(&self.job);
+        if self.verified_contact.as_ref().is_some_and(|contact| contact.snapshot != snapshot) {
+            self.verified_contact = None;
+            ctx.request_repaint();
+        }
+        if self.smoke_test.is_none() {
+            match self.autosave.tick(&self.job, self.imported_model.as_ref()) {
+                Ok(Some(p)) => self.log.push(format!("Autosaved to {}", p.display())),
+                Ok(None) => {}
+                Err(error) => self.log.push(format!("Autosave failed: {error:#}")),
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(autosave::INTERVAL_SECS));
+        }
+        self.tick_smoke_test(ctx);
+    }
+}
+
+// ── Background generation ───────────────────────────────────────────────────
+
+impl OpenMillApp {
+    pub(super) fn refresh_viewport_stock(&mut self) {
+        self.deviation.reset_field();
+        self.verify_mode = false;
+        if let Some(prev) = self.stock_mask_task.take() {
+            prev.request_cancel();
+            prev.join();
+        }
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            if let Some(model) = &self.model {
+                self.stock_mask_task = vp.upload_stock_or_spawn(
+                    &rs.device,
+                    &rs.queue,
+                    &model.aabb,
+                    &model.stock,
+                    &model.mesh,
+                );
+            } else {
+                let blank = crate::generate::blank_stock_reference(&self.job.stock);
+                let origin_aabb = blank.unwrap_or_else(|| parry3d::bounding_volume::Aabb::new(
+                    nalgebra::Point3::origin(),
+                    nalgebra::Point3::origin(),
+                ));
+                let stock = self.job.stock.to_shape();
+                if self.view_mode == ViewMode::Simulation && blank.is_some() {
+                    vp.upload_blank_stock(&rs.device, &rs.queue, &origin_aabb, &stock);
+                } else {
+                    vp.upload_stock_wireframe_only(&rs.device, &origin_aabb, &stock);
+                }
+            }
+            if let Some((bmin, bmax)) = vp.stock_bounds {
+                let origin_pt = self.job.work_origin.point_on_bounds(bmin, bmax);
+                let dx = bmax[0] - bmin[0];
+                let dy = bmax[1] - bmin[1];
+                let dz = bmax[2] - bmin[2];
+                let diag = (dx * dx + dy * dy + dz * dz).sqrt();
+                vp.upload_origin_gizmo(&rs.device, origin_pt, (diag * 0.14).clamp(2.5, 35.0));
+            }
+        }
+    }
+
+    fn poll_stock_mask(&mut self, ctx: &egui::Context) {
+        let outcome = {
+            let Some(task) = self.stock_mask_task.as_ref() else {
+                return;
+            };
+            task.poll()
+        };
+        let Some(outcome) = outcome else {
+            ctx.request_repaint();
+            return;
+        };
+        if let Some(task) = self.stock_mask_task.take() {
+            task.join();
+        }
+        match outcome {
+            crate::stock_cache::StockMaskOutcome::Ready { mesh, spec, cells } => {
+                if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+                    match vp.apply_model_stock_mask(&rs.queue, &mesh, spec, cells) {
+                        Ok(()) => {
+                            self.sim_op_idx = None;
+                            self.sim_prev_progress = 0.0;
+                            self.log
+                                .push("Model stock mask initialized in background.".into());
+                        }
+                        Err(e) => {
+                            self.log
+                                .push(format!("Failed to apply model stock mask: {e:#}"));
+                        }
+                    }
+                }
+            }
+            crate::stock_cache::StockMaskOutcome::Cancelled => {
+                self.log
+                    .push("Model stock mask initialization cancelled.".into());
+            }
+            crate::stock_cache::StockMaskOutcome::Failed(error) => {
+                self.log
+                    .push(format!("Model stock mask failed: {error}"));
+            }
+        }
+    }
+
+    /// Drain messages from the background generator and merge results into
+    /// `self.toolpaths`. Called once per frame.
+    fn poll_generation(&mut self, ctx: &egui::Context) {
+        if self
+            .generation
+            .as_ref()
+            .is_some_and(|task| !task.matches_job(&self.job))
+        {
+            self.invalidate_toolpaths();
+            self.log
+                .push(theme::tr(self.lang, "Projekt zmienił się podczas generowania. Odrzucono nieaktualne wyniki.", "Job changed during generation; discarded outdated results.").into());
+            return;
+        }
+        // Pull all pending messages out of the task in a scoped borrow so
+        // we can call mutating methods on `self` (update_sim_*) below.
+        let (msgs, task_finished) = {
+            let Some(task) = self.generation.as_mut() else {
+                return;
+            };
+            let finished = task.is_finished();
+            (task.poll(), finished)
+        };
+        let mut any_finished = false;
+        let mut done = false;
+        for msg in msgs {
+            match msg {
+                GenMsg::Started { op_idx, op_name } => {
+                    self.log
+                        .push(format!("{} {}: \"{}\"...", theme::tr(self.lang, "Generowanie operacji", "Generating op"), op_idx + 1, op_name));
+                }
+                GenMsg::Finished { op_idx, paths } => {
+                    if let Some(check) = paths.iter().find_map(|path| path.projection_residual) {
+                        self.log.push(format!("  #{} {}", op_idx + 1, projection_residual_label(self.lang, check)));
+                    }
+                    if let Some(area) = paths.iter().find_map(|path| path.partial_outline) {
+                        self.log.push(format!("  ⚠ #{} {}", op_idx + 1, partial_outline_label(self.lang, area)));
+                    }
+                    let total_pts: usize = paths.iter().map(|p| p.points.len()).sum();
+                    let name = self
+                        .job
+                        .operations
+                        .get(op_idx)
+                        .map(|o| o.name.clone())
+                        .unwrap_or_default();
+                    self.log.push(format!(
+                        "  ✓ {name} — {} {}, {} {total_pts}",
+                        theme::tr(self.lang, "ścieżki", "paths"), paths.len(),
+                        theme::tr(self.lang, "punkty", "points"),
+                    ));
+                    while self.toolpaths.len() <= op_idx {
+                        self.toolpaths.push(Vec::new());
+                    }
+                    self.toolpaths[op_idx] = paths;
+                    self.toolpaths_job = self.job.toolpath_snapshot().ok();
+                    any_finished = true;
+                }
+                GenMsg::Failed {
+                    op_idx,
+                    op_name,
+                    error,
+                } => {
+                    let error = generation_error_text(self.lang, &error);
+                    self.log
+                        .push(format!("  ✗ op {} \"{}\": {error}", op_idx + 1, op_name));
+                    self.generation_problem.get_or_insert_with(|| format!("{op_name} — {error}"));
+                }
+                GenMsg::Skipped {
+                    op_idx,
+                    op_name,
+                    reason,
+                } => {
+                    self.log.push(format!(
+                        "  – {} {} \"{}\": {reason}",
+                        theme::tr(self.lang, "Pominięto operację", "Skipped op"),
+                        op_idx + 1,
+                        op_name
+                    ));
+                    self.generation_problem.get_or_insert_with(|| format!("{op_name} — {reason}"));
+                }
+                GenMsg::Done { cancelled } => {
+                    self.log.push(if cancelled {
+                        theme::tr(self.lang, "Anulowano generowanie ścieżek.", "Generation cancelled.").into()
+                    } else if self.generation_problem.is_some() {
+                        theme::tr(self.lang, "Część operacji nie ma ścieżek.", "Some operations have no toolpaths.").into()
+                    } else {
+                        theme::tr(self.lang, "Ścieżki są gotowe.", "Generation complete.").into()
+                    });
+                    done = true;
+                }
+            }
+        }
+        if any_finished {
+            if !self.selected_op.and_then(|index| self.toolpaths.get(index))
+                .is_some_and(|paths| !paths.is_empty())
+            {
+                self.selected_op = self.toolpaths.iter().position(|paths| !paths.is_empty());
+            }
+            // Refresh the G-code panel + toolpath overlay for the currently
+            // selected op, in case its result just landed.
+            self.update_sim_gcode();
+            self.update_sim_viewport();
+        }
+        if done || task_finished {
+            if !done {
+                self.log.push(theme::tr(self.lang, "Generowanie ścieżek zostało przerwane.", "Generation worker stopped unexpectedly.").into());
+                self.generation_problem.get_or_insert_with(|| {
+                    theme::tr(self.lang, "Generowanie przerwane.", "Generation stopped unexpectedly.").into()
+                });
+            }
+            if self.active_tab == AppTab::Manufacturing {
+                self.focus_selected_toolpath();
+            }
+            if let Some(task) = self.generation.take() {
+                task.join();
+            }
+            self.job_timing = file_actions::estimate_job_timing(
+                &self.job, self.model.as_ref(), &self.toolpaths,
+            );
+        } else {
+            // Keep repainting while the worker is running so the progress
+            // bar animates smoothly even without user input.
+            ctx.request_repaint();
+        }
+    }
+
+    /// Spawn the background worker for every enabled operation in the job.
+    fn action_generate_all(&mut self) {
+        self.start_generation(None);
+    }
+
+    fn start_generation(&mut self, selected: Option<usize>) {
+        self.generation_problem = None;
+        if let Err(error) = self.job.stock.validate() {
+            self.log.push(error.to_string());
+            self.generation_problem = Some(error.to_string());
+            return;
+        }
+        if self.generation.is_some() {
+            self.log.push(theme::tr(self.lang, "Trwa generowanie ścieżek.", "Generation already running.").into());
+            return;
+        }
+        if selected.is_none() || self.paths_are_stale() {
+            self.invalidate_toolpaths();
+        }
+        if !self.job.operations.iter().enumerate().any(|(index, op)| {
+            op.enabled && selected.is_none_or(|target| index == target)
+        }) {
+            self.generation_problem = Some(theme::tr(
+                self.lang, "Dodaj lub włącz operację obróbki.", "Add or enable a machining operation."
+            ).into());
+            return;
+        }
+        self.cancel_nc_check();
+        // Pre-size toolpaths so completed messages can index in directly.
+        self.job_timing = Default::default();
+        self.toolpaths
+            .resize_with(self.job.operations.len(), Vec::new);
+        if let Some(index) = selected {
+            self.verified_contact = None;
+            self.toolpaths[index].clear();
+            // Later residual results depended on the removed moves.
+            for path in self.toolpaths.iter_mut().skip(index + 1).flatten() {
+                if path.projection_residual.is_some() {
+                    path.projection_residual = Some(openmill_core::surface::residual_finish::ProjectionResidual::PreviousUnavailable);
+                }
+            }
+            self.reset_playback();
+            self.update_sim_gcode();
+            self.update_sim_viewport();
+        }
+        let task = GenerationTask::spawn_with_cached(&self.job, self.model.as_ref(), selected, &self.toolpaths);
+        self.log
+            .push(format!("{} {}", theme::tr(self.lang, "Liczba operacji do przeliczenia", "Operations to generate"), task.total));
+        self.generation = Some(task);
+    }
+}
+
+fn projection_residual_label(lang: theme::Lang, check: openmill_core::surface::residual_finish::ProjectionResidual) -> String {
+    use openmill_core::surface::residual_finish::ProjectionResidual::*;
+    let number = |x: f64| {
+        let s = format!("{x:.4}");
+        if lang == theme::Lang::Pl { s.replace('.', ",") } else { s }
+    };
+    match check {
+        Covered { residual_upper_mm, .. } => format!("{} {} mm", theme::tr(lang,
+            "Cały wzór · pozostałość do", "Whole design · residual at most"),
+            number((residual_upper_mm * 10000.).ceil() / 10000.)),
+        Witness { xy, residual_lower_mm, .. } => {
+            let lower = number((residual_lower_mm * 10000.).floor() / 10000.);
+            format!("{} {} mm · X{} Y{}", theme::tr(lang,
+                "Po tej operacji zostaje co najmniej",
+                "Remaining after this operation, at least"), lower, number(xy[0]), number(xy[1]))
+        }
+        NoWitness { threshold_mm } => format!("{} {} mm. {}", theme::tr(lang,
+            "W próbkach nie potwierdzono resztek powyżej", "No sampled residual confirmed above"),
+            number(threshold_mm), theme::tr(lang, "Sprawdź cały wzór w symulacji.", "Check the whole pattern in simulation.")),
+        PreviousUnavailable => theme::tr(lang, "Brak aktualnego wyniku po wcześniejszych operacjach. Wygeneruj wszystkie ścieżki.",
+            "Earlier operations have no current result. Generate all toolpaths.").into(),
+        Unavailable => theme::tr(lang, "Nie udało się sprawdzić resztek dla tej sekwencji ruchów i półfabrykatu.",
+            "Residual check unavailable for this sequence and stock.").into(),
+    }
+}
+
+fn partial_outline_label(lang: theme::Lang, area: openmill_core::toolpath::PartialOutline) -> String {
+    let mut label = theme::tr(lang, "Obróbka częściowa", "Partial cut").to_string();
+    for (name, value) in [
+        (theme::tr(lang, "Pominięto u góry", "Omitted at top"), area.top_mm2),
+        (theme::tr(lang, "Pominięto na dnie", "Omitted at floor"), area.floor_mm2),
+    ] {
+        if value > 0. {
+            let mut size = if value < 0.0001 { "< 0.0001".to_string() } else { format!("≈ {value:.4}") };
+            if lang == theme::Lang::Pl { size = size.replace('.', ","); }
+            label.push_str(&format!("\n{name} {size} mm²"));
+        }
+    }
+    label
+}
+
+fn generation_error_text(lang: theme::Lang, error: &anyhow::Error) -> String {
+    use openmill_core::strategies::projected_vcarve::BitmapError;
+    use openmill_core::surface::envelope::ExcessSlope;
+    use openmill_core::toolpath::projection::ProjectionError;
+    use openmill_core::geometry2d::medial::VCarveError;
+    if lang != theme::Lang::Pl {
+        return format!("{error:#}");
+    }
+    let mm = |value: f64| {
+        format!("{value:.6}").trim_end_matches('0').trim_end_matches('.').replace('.', ",")
+    };
+    use openmill_core::surface::selection::SelectionError;
+    use openmill_core::surface::outline_finish::FinishError;
+    if let Some(problem) = error.downcast_ref::<FinishError>() {
+        return match *problem {
+            FinishError::Tool => "Do wykańczania wybierz drugi frez V z ostrym końcem i mniejszym kątem.".into(),
+            FinishError::Process => "Sprawdź posuw, obroty, zejście i odstęp ścieżek frezu wykańczającego.".into(),
+            FinishError::History => "Wygeneruj wcześniejsze operacje. Przy wykańczaniu wyłącz własne komendy, ograniczenie Z, odwrócenie kierunku i powtórzenia.".into(),
+            FinishError::Incomplete => "Nie udało się potwierdzić wykończenia całego obrysu. Sprawdź, czy półfabrykat to zamknięty model, lub podziel wzór.".into(),
+            FinishError::Budget => "Wykończenie przekracza limit obliczeń. Podziel wzór na mniejsze obszary.".into(),
+            FinishError::Residual { limit, x, y } => format!("Po wykończeniu zostaje ponad {} mm w pobliżu X{} Y{}. Zmniejsz odstęp ścieżek lub wybierz inny frez V.", mm(limit), mm(x), mm(y)),
+        };
+    }
+    if let Some(problem) = error.downcast_ref::<SelectionError>() {
+        return match *problem {
+            SelectionError::Miss => "Kliknij powierzchnię na modelu.".into(),
+            SelectionError::Stale => "Siatka modelu zmieniła się. Wskaż powierzchnię ponownie.".into(),
+            SelectionError::Vertical => "Nie można rzutować pionowo na tę ścianę. Wskaż powierzchnię widoczną z góry.".into(),
+            SelectionError::Hidden => "Inna powierzchnia zasłania lub przecina wybrany obszar. Wskaż powierzchnię dostępną z góry.".into(),
+            SelectionError::Outside {x,y} => format!("Wzór wykracza poza wybraną powierzchnię w pobliżu X{} Y{}. Przesuń wzór lub wskaż inną powierzchnię.", mm(x), mm(y)),
+            SelectionError::Angle => "Kąt łączenia ścian musi być w zakresie od 0° do 45°.".into(),
+            SelectionError::Complex => "Zbyt złożona powierzchnia. Zmniejsz rozdzielczość siatki lub podziel operację.".into(),
+        };
+    }
+    if let Some(p) = error.downcast_ref::<ExcessSlope>() {
+        return format!("Nachylenie {}° w X{} Y{} przekracza limit {}°. Przesuń wzór na łagodniejszy fragment powierzchni.",
+            mm(p.actual), mm(p.x), mm(p.y), mm(p.limit));
+    }
+    if let Some(problem) = error.downcast_ref::<ProjectionError>() {
+        return match *problem {
+            ProjectionError::Missing { x, y } => format!("Brak powierzchni modelu w X{} Y{}. Przesuń wzór lub zmniejsz jego rozmiar.", mm(x), mm(y)),
+            ProjectionError::Gap { x, y, end_x, end_y } => format!("Brak powierzchni modelu od X{} Y{} do X{} Y{}. Przesuń wzór lub podziel go na części.", mm(x), mm(y), mm(end_x), mm(end_y)),
+            ProjectionError::Jump { x, y } => format!("Skok wysokości w X{} Y{}. Podziel wzór lub wybierz ciągłą powierzchnię.", mm(x), mm(y)),
+            ProjectionError::Below { x, y, z, floor } => format!("W X{} Y{} frez schodzi do Z{} poniżej dna modelu Z{}. Zmniejsz głębokość grawerowania.", mm(x), mm(y), mm(z), mm(floor)),
+        };
+    }
+    if let Some(problem) = error.downcast_ref::<BitmapError>() {
+        return match *problem {
+            BitmapError::MissingModel => "Projekcja 3D wymaga modelu. Wybierz „Płaszczyzna 2D” lub wczytaj model.".into(),
+            BitmapError::Surface => "Ustaw powierzchnię bitmapy na Z = 0, aby grawerować na płycie.".into(),
+            BitmapError::Outside => "Frez wykracza poza płytę. Kliknij „Dopasuj i wyśrodkuj” lub zmniejsz szerokość obrazu.".into(),
+            BitmapError::Below => "Ścieżka schodzi poniżej dna materiału. Zmniejsz głębokość lub wybierz grubszą płytę.".into(),
+            BitmapError::Depth { limit } => format!("Przekroczono limit głębokości frezu wynoszący {} mm. Zmniejsz głębokość lub zmień frez.", mm(limit)),
+            BitmapError::EmptyPhoto => "Brak rowków do wycięcia. Sprawdź jasność zdjęcia i minimalną głębokość.".into(),
+            BitmapError::EmptySketch => "Brak konturów i kreskowania. Zmień próg krawędzi lub próg cieni.".into(),
+            BitmapError::EmptyRaster => "Przy tym progu jasności obraz nie zawiera pól do wycięcia.".into(),
+        };
+    }
+    let Some(problem) = error.downcast_ref::<VCarveError>() else { return format!("{error:#}"); };
+    match *problem {
+        VCarveError::UnreachableFloor { area } => format!(
+            "Frez V nie dosięga {} mm² dna w zadanej tolerancji. Wybierz węższą końcówkę lub zmniejsz głębokość dna.", mm(area)),
+        VCarveError::OperationDepth { required, limit } => format!(
+            "Obrys wymaga głębokości {} mm, a limit operacji wynosi {} mm. Wybierz większy kąt frezu V lub włącz płaskie dno w granicach limitu.",
+            mm(required), mm(limit)),
+        VCarveError::FluteDepth { required, limit } => format!(
+            "Obrys wymaga głębokości {} mm. Część skrawająca ma tylko {} mm. Wybierz dłuższe ostrze lub płytsze płaskie dno.",
+            mm(required), mm(limit)),
+        VCarveError::DiameterDepth { required, limit } => format!(
+            "Obrys wymaga głębokości {} mm. Frez V osiąga pełną średnicę przy {} mm. Wybierz większą średnicę frezu lub płytsze płaskie dno.",
+            mm(required), mm(limit)),
+        VCarveError::NoTipFit { tip } => format!(
+            "Końcówka Ø{} mm nie mieści się w żadnym miejscu obrysu. Wybierz węższą końcówkę lub poszerz wzór.", mm(tip)),
+        VCarveError::IncompleteOutline { tip, tolerance } => format!(
+            "Końcówka Ø{} mm nie dosięga części obrysu w tolerancji {} mm. Wybierz ostrzejszy frez lub zaokrąglij ciasne narożniki.",
+            mm(tip), mm(tolerance)),
+    }
+}
+
+#[test]
+fn vcarve_generation_errors_preserve_limits_in_both_languages() {
+    use openmill_core::geometry2d::medial::VCarveError;
+    let error = anyhow::Error::new(VCarveError::OperationDepth { required: 1., limit: 0.998 });
+    let pl = generation_error_text(theme::Lang::Pl, &error);
+    assert!(pl.contains("1 mm") && pl.contains("0,998 mm") && pl.contains("płaskie dno"));
+    let en = generation_error_text(theme::Lang::En, &error);
+    assert!(en.contains("0.998") && en.contains("flat bottom"));
+}
+
+// ── Undo / redo support ─────────────────────────────────────────────────────
+
+#[test]
+#[ignore = "requires Python and cadquery-ocp; run explicitly"]
+fn step_import_preserves_old_model_and_cam_until_success() {
+    let ctx = egui::Context::default();
+    let mut app = OpenMillApp::initial_state(None, None);
+    let tmp = tempfile::tempdir().unwrap();
+    let old = tmp.path().join("before.stl");
+    std::fs::write(&old, include_bytes!("../../../openmill-core/tests/fixtures/box_mm.stl")).unwrap();
+    let blob = ModelBlob::from_path(&old).unwrap();
+    let model = blob.parse().unwrap();
+    app.install_model(blob, model, &old, false).unwrap();
+    app.toolpaths = vec![vec![Toolpath::new(1, OperationType::Roughing, "Before")]];
+    app.toolpaths_job = Some(app.job.state_snapshot().unwrap());
+    app.sim_gcode.push(("G1 X1".into(), None));
+    app.sim_progress = 0.6;
+    let before = app.job.state_snapshot().unwrap();
+    let source = tmp.path().join("after.STP");
+    let bytes = include_bytes!("../../../openmill-core/tests/fixtures/box_mm.step");
+    for mode in ["corrupt", "cancel", "success"] {
+        let data: &[u8] = if mode == "corrupt" { b"invalid" } else { bytes };
+        std::fs::write(&source, data).unwrap();
+        let task = crate::import_task::ModelImportTask::spawn(
+            source.clone(), app.job.stock.clone(), app.job.settings.step_import);
+        if mode == "cancel" { task.request_cancel(); }
+        app.model_import = Some(task);
+        let start = std::time::Instant::now();
+        while app.model_import.is_some() {
+            assert!(start.elapsed().as_secs() < 45);
+            app.poll_model_import(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(app.model.is_some());
+        if mode != "success" {
+            assert_eq!(app.job.state_snapshot().unwrap(), before);
+            assert_eq!(app.imported_model.as_ref().unwrap().filename, "before.stl");
+            assert_eq!(app.toolpaths[0].len(), 1);
+            assert!(app.toolpaths_job.is_some());
+            assert_eq!(app.sim_gcode.len(), 1);
+            assert_eq!(app.sim_progress, 0.6);
+        }
+    }
+    assert_eq!(app.imported_model.as_ref().unwrap().bytes, bytes);
+    assert_ne!(app.job.state_snapshot().unwrap(), before);
+    assert!(app.toolpaths.iter().flatten().next().is_none());
+    assert!(app.toolpaths_job.is_none() && app.sim_gcode.is_empty());
+    assert_eq!(app.sim_progress, 0.);
+}
+
+#[test]
+fn queued_cam_results_respect_edits_and_late_cancel() {
+    let ctx = egui::Context::default();
+    for action in ["fixture", "geometry", "cancel"] {
+        let mut app = OpenMillApp::initial_state(None, None);
+        app.job.tools[0] = Tool::flat_end(1, "2 mm", 2., 10.);
+        let id = app.job.vectors.add("Profile", vec![
+            geometry2d::Path2::rectangle(-6., -6., 12., 12.).unwrap(),
+        ]);
+        app.job.operations.push(serde_json::from_value(serde_json::json!({
+            "name":"Queued profile", "tool_id":1, "strategy":"2D Profile",
+            "params":{"vector_ids":[id], "cut_depth_mm":2.},
+            "spindle_speed":10000., "enabled":true
+        })).unwrap());
+        app.start_generation(None);
+        let task = app.generation.as_ref().unwrap();
+        let start = std::time::Instant::now();
+        while !task.is_finished() {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // All messages, including Done, are queued before this UI event.
+        match action {
+            "fixture" => app.job.fixtures.push(Fixture::new_box("A", [1.; 3], [50., 0., 0.])),
+            "geometry" => app.job.vectors.entities[0].transform.0[4] += 3.,
+            _ => task.request_cancel(),
+        }
+        app.poll_generation(&ctx);
+        assert!(app.generation.is_none());
+        assert_eq!(app.toolpaths.iter().flatten().any(|p| !p.is_empty()), action == "fixture",
+            "{action}: {:?}", app.log);
+        assert_eq!(app.toolpaths_job.is_some(), action == "fixture");
+    }
+}
+
+#[test]
+fn missing_history_revision_cannot_replace_the_scene_or_consume_undo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("part.stl");
+    let mesh = include_bytes!("../../../openmill-core/tests/fixtures/box_mm.stl");
+    std::fs::write(&path, mesh).unwrap();
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.job.model_path = Some(path.to_string_lossy().into_owned());
+    app.job.model_source_id = Some("lost-revision".into());
+    app.job.model_position = [9., 0., 0.];
+    app.history.reset(&app.job);
+    // A valid but different revision now occupies the original file path.
+    let blob = ModelBlob::from_path(&path).unwrap();
+    let model = blob.parse().unwrap();
+    app.install_model(blob.clone(), model.clone(), &path, false).unwrap();
+    app.sim_progress = 0.6;
+    let current = app.job.state_snapshot().unwrap();
+    app.step_history(false);
+    assert_eq!(app.job.model_position, [0.; 3]);
+    assert_eq!(app.job.state_snapshot().unwrap(), current);
+    assert_eq!(app.sim_progress, 0.6);
+    assert_eq!(app.model.as_ref().unwrap().position.x, 0.);
+    assert!(app.history.can_undo() && !app.history.can_redo());
+    assert!(app.log.last().unwrap().contains("lost-revision"));
+    // Once the missing revision is available the same undo can be retried.
+    let mut earlier = app.job.clone();
+    earlier.model_source_id = Some("lost-revision".into());
+    app.model_sources.remember(&mut earlier, &blob, &model);
+    app.step_history(false);
+    assert_eq!(app.model.as_ref().unwrap().position.x, 9.);
+    assert_eq!(app.sim_progress, 0.);
+    app.step_history(true);
+    assert_eq!(app.job.state_snapshot().unwrap(), current);
+}
+
+#[test]
+fn displayed_sim_progress_tracks_carved_voxel_cursor_during_simulation() {
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.selected_op = Some(0);
+    app.sim_progress = 0.75;
+    app.sim_prev_progress = 0.25;
+    // Outside Simulation view the requested slider position is shown directly.
+    app.view_mode = ViewMode::Plan;
+    assert_eq!(app.displayed_sim_progress(), 0.75);
+    // In Simulation view when caught-up replay matches the selected op, show carved edge.
+    app.view_mode = ViewMode::Simulation;
+    app.sim_op_idx = Some(0);
+    assert_eq!(app.displayed_sim_progress(), 0.25);
+    // While fast-forwarding prior operations, fall back to requested progress.
+    app.pending_voxel_replay = Some(PendingVoxelReplay {
+        target_op: 0,
+        cur_op: 0,
+        cur_tp: 0,
+        cur_pt: 0,
+    });
+    assert_eq!(app.displayed_sim_progress(), 0.75);
+}
+
+#[test]
+fn step_sim_move_advances_and_rewinds_by_single_toolpath_point() {
+    let mut app = OpenMillApp::initial_state(None, None);
+    let mut path = openmill_core::Toolpath::new(1, openmill_core::OperationType::Contour, "cut");
+    for x in 0..5 {
+        path.points.push(openmill_core::ToolpathPoint::rapid(
+            nalgebra::Point3::new(x as f64, 0.0, 0.0),
+        ));
+    }
+    app.toolpaths = vec![vec![path]];
+    app.selected_op = Some(0);
+    app.sim_op_idx = Some(0);
+    app.view_mode = ViewMode::Simulation;
+    app.sim_playing = true;
+    app.sim_show_tool = false;
+    app.sim_progress = 0.0;
+    app.sim_prev_progress = 0.0;
+
+    app.step_sim_move(1);
+    assert!(!app.sim_playing);
+    assert!(app.sim_show_tool);
+    assert!((app.sim_progress - 0.25).abs() < 1e-6);
+    app.sim_prev_progress = f64::from(app.sim_progress);
+
+    app.step_sim_move(1);
+    assert!((app.sim_progress - 0.5).abs() < 1e-6);
+    app.sim_prev_progress = f64::from(app.sim_progress);
+
+    app.step_sim_move(-1);
+    assert!((app.sim_progress - 0.25).abs() < 1e-6);
+    app.sim_prev_progress = f64::from(app.sim_progress);
+
+    app.step_sim_move(-10);
+    assert_eq!(app.sim_progress, 0.0);
+    app.sim_prev_progress = 0.0;
+
+    app.step_sim_move(10);
+    assert_eq!(app.sim_progress, 1.0);
+}
+
+impl OpenMillApp {
+    fn replace_document(
+        &mut self,
+        mut job: Job,
+        model_blob: Option<ModelBlob>,
+        model: Option<WorkpieceModel>,
+    ) {
+        if let Some(task) = self.model_import.take() {
+            task.request_cancel();
+        }
+        self.design = Default::default();
+        self.show_add_op_modal = false;
+        self.selected_tool = None;
+        self.selected_op = None;
+        self.pick_face_mode = false;
+        self.switch_workflow_tab(AppTab::Setup);
+        self.model_sources = Default::default();
+        if let (Some(blob), Some(model)) = (&model_blob, &model) {
+            if job.model_path.is_none() {
+                job.model_path = Some(blob.filename.clone());
+            }
+            self.model_sources.remember(&mut job, blob, model);
+        }
+        self.job = job;
+        self.on_job_replaced();
+        self.history.reset(&self.job);
+        let bounds = self.viewport.as_ref().and_then(|vp| vp.stock_bounds)
+            .or_else(|| self.model.as_ref().map(|m| (m.aabb.mins.into(), m.aabb.maxs.into())));
+        if let Some((min, max)) = bounds {
+            self.camera.focus_on_aabb(min, max);
+        }
+    }
+
+    fn paths_are_stale(&self) -> bool {
+        self.toolpaths_job
+            .as_ref()
+            .is_some_and(|snapshot| self.job.toolpath_snapshot().ok().as_ref() != Some(snapshot))
+    }
+
+    fn step_history(&mut self, redo: bool) {
+        let before = self.job.toolpath_snapshot().ok();
+        let step = self.history.try_step(&mut self.job, redo, |target| {
+            if before.as_deref() == Some(target.toolpath_snapshot()?.as_slice()) {
+                return Ok(None);
+            }
+            self.model_sources.restore(target).map(Some)
+        });
+        let prepared = match step {
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => return,
+            Err(error) => {
+                let message = theme::tr(self.lang,
+                    "Nie można odtworzyć projektu. Sprawdź źródło modelu lub ponownie otwórz plik OMP.",
+                    "Cannot restore project. Check the model source or reopen the OMP bundle.");
+                self.log.push(format!("{message} {error:#}"));
+                return;
+            }
+        };
+        if let Some(scene) = prepared {
+            self.install_restored_scene(scene);
+        } else {
+            self.selected_fixture = None;
+            self.placing_fixture = false;
+        }
+        self.log.push(if redo { "Redo" } else { "Undo" }.into());
+    }
+
+    fn invalidate_toolpaths(&mut self) {
+        self.cancel_nc_check();
+        self.verified_contact = None;
+        self.generation_problem = None;
+        if let Some(task) = self.generation.take() {
+            task.request_cancel();
+        }
+        self.toolpaths = vec![Vec::new(); self.job.operations.len()];
+        self.toolpaths_job = None;
+        self.job_timing = Default::default();
+        self.sim_gcode.clear();
+        self.nc_follow = Default::default();
+        self.sim_rotary_angles.clear();
+        self.sim_dwells = Default::default();
+        self.reset_playback();
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            vp.upload_toolpath(&rs.device, &[], None, &[]);
+        }
+    }
+
+    pub(super) fn displayed_sim_progress(&self) -> f32 {
+        if self.view_mode == ViewMode::Simulation
+            && self.sim_op_idx == self.selected_op
+            && self.pending_voxel_replay.is_none()
+        {
+            (self.sim_prev_progress as f32).clamp(0.0, 1.0)
+        } else {
+            self.sim_progress
+        }
+    }
+
+    pub(super) fn step_sim_move(&mut self, delta: isize) {
+        let total_points = self
+            .selected_op
+            .and_then(|i| self.toolpaths.get(i))
+            .map_or(0, |paths| {
+                paths.iter().map(|path| path.points.len()).sum::<usize>()
+            });
+        if total_points < 2 {
+            return;
+        }
+        let max_idx = (total_points - 1) as isize;
+        let current = (self.displayed_sim_progress() * max_idx as f32).round() as isize;
+        let next = (current + delta).clamp(0, max_idx) as usize;
+        self.sim_progress = next as f32 / max_idx as f32;
+        self.sim_playback_progress = f64::from(self.sim_progress);
+        self.sim_playing = false;
+        self.sim_nc_seconds = None;
+        self.sim_show_tool = true;
+    }
+
+    fn step_playback_frame(&mut self, dt_seconds: f64) {
+        let has_nc_clock = self
+            .selected_op
+            .and_then(|i| self.job_timing.playback(i))
+            .is_some();
+        if self.sim_use_nc_time && has_nc_clock {
+            self.advance_preview(dt_seconds);
+            return;
+        }
+        if self.sim_playback_progress as f32 != self.sim_progress {
+            self.sim_playback_progress = f64::from(self.sim_progress);
+            self.sim_nc_seconds = None;
+        }
+        self.sim_nc_seconds = None;
+        let total_points = self
+            .selected_op
+            .and_then(|i| self.toolpaths.get(i))
+            .map_or(0, |paths| {
+                paths.iter().map(|path| path.points.len()).sum::<usize>()
+            });
+        let travel_seconds = ((total_points as f64) / 200.0).clamp(10.0, 90.0);
+        let max_step = (VOXEL_REPLAY_BUDGET_PER_FRAME as f64)
+            / total_points.saturating_sub(1).max(1) as f64;
+        let prev = self.sim_playback_progress;
+        let advanced = self.sim_dwells.advance(prev, dt_seconds, travel_seconds);
+        self.sim_playback_progress = advanced.min(prev + max_step).min(1.0);
+        self.sim_progress = self.sim_playback_progress as f32;
+    }
+
+    fn advance_preview(&mut self, elapsed_seconds: f64) {
+        if self.sim_playback_progress as f32 != self.sim_progress {
+            self.sim_playback_progress = f64::from(self.sim_progress);
+            self.sim_nc_seconds = None;
+        }
+        let clock = self.selected_op.and_then(|i| self.job_timing.playback(i));
+        if let Some(clock) = clock.filter(|_| self.sim_use_nc_time) {
+            let before = self.sim_nc_seconds
+                .unwrap_or_else(|| clock.seconds_at(self.sim_playback_progress));
+            let now = (before + elapsed_seconds).min(clock.duration());
+            self.sim_nc_seconds = Some(now);
+            self.sim_playback_progress = clock.progress_at(now);
+        } else {
+            self.sim_nc_seconds = None;
+            self.sim_playback_progress = self.sim_dwells.advance(
+                self.sim_playback_progress, elapsed_seconds, 10.,
+            );
+        }
+        self.sim_progress = self.sim_playback_progress as f32;
+    }
+
+    fn reset_playback(&mut self) {
+        self.deviation.reset_stock();
+        self.sim_playing = false;
+        self.sim_op_idx = None;
+        self.sim_progress = 0.0;
+        self.sim_prev_progress = 0.0;
+        self.sim_playback_progress = 0.0;
+        self.sim_nc_seconds = None;
+        self.sim_collisions.clear();
+        self.pending_voxel_replay = None;
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            if self.view_mode == ViewMode::Simulation {
+                vp.reset_voxel(&rs.queue);
+            }
+            vp.upload_collisions(&rs.device, &[]);
+        }
+    }
+
+    fn focus_selected_toolpath(&mut self) {
+        let Some(paths) = self.selected_op.and_then(|index| self.toolpaths.get(index)) else {
+            return;
+        };
+        let mut points = paths.iter().flat_map(|path| &path.points);
+        let Some(first) = points.next() else {
+            return;
+        };
+        let mut min = first.position.cast::<f32>();
+        let mut max = min;
+        for point in points {
+            let position = point.position.cast::<f32>();
+            min = min.inf(&position);
+            max = max.sup(&position);
+        }
+        self.camera.focus_on_aabb(min.into(), max.into());
+        if self.projection_picker.showing() {
+            self.camera.distance *= 1.65;
+        }
+    }
+
+    /// Reset transient state that depends on the structure of `job`. Called
+    /// after an undo/redo replaces the job, since the operation/tool indices
+    /// may now point to different (or removed) items.
+    fn on_job_replaced(&mut self) {
+        let scene = self.model_sources.restore(&self.job).unwrap_or_else(|error| {
+            self.log.push(format!("Cannot restore model: {error:#}"));
+            None
+        });
+        self.install_restored_scene(scene);
+    }
+
+    fn install_restored_scene(&mut self, scene: Option<(ModelBlob, WorkpieceModel)>) {
+        self.projection_picker = Default::default();
+        self.selected_fixture = None;
+        self.placing_fixture = false;
+        self.reset_bitmap_trace();
+        self.active_heightfield = None;
+        self.sculpt_pending = false;
+        self.sculpt_mode = false;
+        self.invalidate_toolpaths();
+        (self.imported_model, self.model) = scene.unzip();
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            vp.clear_model();
+            if let Some(model) = &self.model {
+                vp.upload_mesh(&rs.device, &model.mesh);
+            }
+        }
+        self.refresh_viewport_stock();
+        self.toolpaths = vec![Vec::new(); self.job.operations.len()];
+        if let Some(idx) = self.selected_op {
+            if idx >= self.job.operations.len() {
+                self.selected_op = None;
+            }
+        }
+        if let Some(idx) = self.selected_tool {
+            if idx >= self.job.tools.len() {
+                self.selected_tool = None;
+            }
+        }
+        self.sim_op_idx = None;
+        self.sim_progress = 0.0;
+        self.sim_prev_progress = 0.0;
+        self.sim_collisions.clear();
+        self.sim_gcode.clear();
+        self.nc_follow = Default::default();
+        self.sim_rotary_angles.clear();
+        // Features were detected against the live model and don't live in the
+        // job — clear them so stale picks don't reference removed ops.
+        self.features.clear();
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            vp.upload_collisions(&rs.device, &[]);
+            vp.clear_pick();
+        }
+    }
+
+    /// Replay prior operations and the selected range using actual CAM edges.
+    /// Seeking backwards rebuilds the stock; a long forward seek is batched.
+    fn update_simulation(&mut self, ctx: &egui::Context) {
+        if self.view_mode != ViewMode::Simulation || self.stock_mask_task.is_some() {
+            return;
+        }
+        let Some(target) = self.selected_op else {
+            return;
+        };
+        let desired = self.sim_progress as f64;
+        let changed = self.pending_voxel_replay
+            .map_or(self.sim_op_idx != Some(target), |p| p.target_op != target);
+        let backwards = desired < self.sim_prev_progress;
+        if changed || backwards {
+            self.sim_op_idx = None;
+            if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+                vp.reset_voxel(&rs.queue);
+                vp.upload_collisions(&rs.device, &[]);
+            }
+            self.sim_collisions.clear();
+            self.sim_prev_progress = 0.;
+            self.pending_voxel_replay = Some(PendingVoxelReplay {
+                target_op: target,
+                cur_op: 0,
+                cur_tp: 0,
+                cur_pt: 0,
+            });
+        }
+        self.process_voxel_replay(ctx);
+        if self.pending_voxel_replay.is_some()
+            || self.sim_op_idx != Some(target)
+            || desired <= self.sim_prev_progress
+        {
+            return;
+        }
+        let Some(paths) = self.toolpaths.get(target) else {
+            return;
+        };
+        let batch = openmill_core::toolpath::playback::cutting_slices(
+            paths,
+            self.sim_prev_progress,
+            desired,
+            VOXEL_REPLAY_BUDGET_PER_FRAME,
+        );
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            for slice in &batch.segments {
+                let Some(tool) = self.job.tools.iter().find(|t| t.id == slice.tool_id) else {
+                    continue;
+                };
+                let start = slice.start.cast::<f32>();
+                let end = slice.end.cast::<f32>();
+                vp.carve_voxel(&rs.device, &rs.queue, &start, &end, tool, target as u32);
+                if let Some(model) = &self.model {
+                    if let Some(hit) = openmill_core::holder_collision(tool, &end, &model.mesh) {
+                        self.sim_collisions.push(hit);
+                    }
+                }
+            }
+            if !batch.segments.is_empty() {
+                vp.upload_collisions(&rs.device, &self.sim_collisions);
+                if self.show_iso_surface {
+                    vp.extract_iso_surface(&rs.device, &rs.queue);
+                }
+            }
+        }
+        self.sim_prev_progress = batch.completed_progress;
+        if self.sim_prev_progress < desired {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Drain up to [`VOXEL_REPLAY_BUDGET_PER_FRAME`] carves of the
+    /// pending replay queue, then either finalise (cursor reached
+    /// `target_op`) or request a repaint so the next frame can pick
+    /// up where we left off. No-op when there's nothing pending.
+    fn process_voxel_replay(&mut self, ctx: &egui::Context) {
+        let Some(mut pending) = self.pending_voxel_replay.take() else {
+            return;
+        };
+        let target = pending.target_op;
+        let Some(rs) = self.render_state.as_ref() else {
+            // Render state missing — can't carve. Drop the pending
+            // job so we don't loop forever.
+            return;
+        };
+        let Some(vp) = self.viewport.as_mut() else {
+            return;
+        };
+
+        let mut budget = VOXEL_REPLAY_BUDGET_PER_FRAME;
+        while budget > 0 && pending.cur_op < target {
+            // Skip ops that have no toolpath yet.
+            if pending.cur_op >= self.toolpaths.len() {
+                pending.cur_op += 1;
+                pending.cur_tp = 0;
+                pending.cur_pt = 0;
+                continue;
+            }
+            let paths = &self.toolpaths[pending.cur_op];
+            if pending.cur_tp >= paths.len() {
+                pending.cur_op += 1;
+                pending.cur_tp = 0;
+                pending.cur_pt = 0;
+                continue;
+            }
+            let tp = &paths[pending.cur_tp];
+            if pending.cur_pt + 1 >= tp.points.len() {
+                pending.cur_tp += 1;
+                pending.cur_pt = 0;
+                continue;
+            }
+
+            // Look up the tool — early-out if missing.
+            let Some(tool) = self.job.tools.iter().find(|t| t.id == tp.tool_id) else {
+                pending.cur_tp += 1;
+                pending.cur_pt = 0;
+                continue;
+            };
+
+            let pt1 = &tp.points[pending.cur_pt];
+            let pt2 = &tp.points[pending.cur_pt + 1];
+            pending.cur_pt += 1;
+
+            if !pt2.move_type.is_cutting() {
+                continue;
+            }
+
+            let pose1 = openmill_core::toolpath::playback::point_pose(pt1).cast::<f32>();
+            let pose2 = openmill_core::toolpath::playback::point_pose(pt2).cast::<f32>();
+            vp.carve_voxel(
+                &rs.device,
+                &rs.queue,
+                &pose1,
+                &pose2,
+                tool,
+                pending.cur_op as u32,
+            );
+            budget -= 1;
+        }
+
+        if pending.cur_op >= target {
+            // Replay finished — promote sim_op_idx and refresh the
+            // iso-surface once if Smooth is on.
+            self.sim_op_idx = Some(target);
+            if self.show_iso_surface {
+                vp.extract_iso_surface(&rs.device, &rs.queue);
+            }
+        } else {
+            // Still work to do — come back next frame.
+            self.pending_voxel_replay = Some(pending);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Re-extract the iso-surface from the current voxel state. Called
+    /// from the UI when the user toggles Smooth on, and from the update
+    /// loop whenever the voxel volume has been carved.
+    pub(super) fn extract_iso_surface_once(&mut self) {
+        let Some(rs) = self.render_state.as_ref() else {
+            return;
+        };
+        let Some(vp) = self.viewport.as_mut() else {
+            return;
+        };
+        vp.extract_iso_surface(&rs.device, &rs.queue);
+    }
+
+    fn show_recovery_modal(&mut self, ctx: &egui::Context) {
+        let mut decision: Option<bool> = None; // Some(true) = recover, Some(false) = discard
+        let info = self.recovery_offer.as_ref().map(|r| {
+            let when = r
+                .modified
+                .map(autosave::relative_age)
+                .unwrap_or_else(|| "unknown time".into());
+            (
+                r.job.name.clone(),
+                r.job.operations.len(),
+                r.job.tools.len(),
+                when,
+            )
+        });
+        if let Some((name, n_ops, n_tools, when)) = info {
+            egui::Window::new("Recover unsaved job?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label("An autosave from a previous session was found:");
+                    ui.add_space(4.0);
+                    ui.label(format!("  Name: {}", name));
+                    ui.label(format!("  Ops:  {} / Tools: {}", n_ops, n_tools));
+                    ui.label(format!("  Last saved: {}", when));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Recover").clicked() {
+                            decision = Some(true);
+                        }
+                        if ui.button("Discard").clicked() {
+                            decision = Some(false);
+                        }
+                    });
+                });
+        }
+        match decision {
+            Some(true) => {
+                if let Some(r) = self.recovery_offer.take() {
+                    self.replace_document(r.job, r.model_blob, r.model);
+                    self.autosave.mark_recovered(&self.job);
+                    self.log.push("Recovered job from autosave.".into());
+                }
+            }
+            Some(false) => {
+                self.autosave.clear();
+                self.recovery_offer = None;
+                self.log.push("Discarded autosave.".into());
+            }
+            None => {}
+        }
+    }
+}
+

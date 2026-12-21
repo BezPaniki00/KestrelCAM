@@ -1,0 +1,31 @@
+{
+  "name": "FluidNC 3-Axis Router",
+  "axes": {
+    "TableTable": {
+      "a_axis": {
+        "axis_vector": [1.0, 0.0, 0.0],
+        "min_angle": -2.0943951023931953,
+        "max_angle": 2.0943951023931953,
+        "home_angle": 0.0
+      },
+      "c_axis": {
+        "axis_vector": [0.0, 0.0, 1.0],
+        "min_angle": -6.283185307179586,
+        "max_angle": 6.283185307179586,
+        "home_angle": 0.0
+      }
+    }
+  },
+  "pivot_offset": [0.0, 0.0, 0.0],
+  "travel_limits": {
+    "x": [0.0, 600.0],
+    "y": [0.0, 400.0],
+    "z": [-120.0, 20.0]
+  },
+  "post_processor": "FluidNC",
+  "post_config": {
+    "program_number": 1000,
+    "work_offset": "G54",
+    "units": "Metric"
+  }
+}

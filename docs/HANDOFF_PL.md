@@ -1,0 +1,104 @@
+# OpenMill • przekazanie projektu 22.12.2026
+
+**Naprawa symulacji „ruch po ruchu”, pełne testy funkcjonalne i publikacja open-source (21–22.12.2026):**
+- `cargo test --workspace --locked`: **674 zaliczonych, 0 błędów, 21 pominiętych** (+3 nowe testy regresji symulacji i kolejności gałęzi `Outline V-Carve`).
+- Testy sprzętowe GPU (Vulkan): **8/8 zaliczonych**.
+- Testy STEP/OCP (`step_import`): **9/9 zaliczonych**; `step_bundle_roundtrip_preserves_source`: **1/1**; `scripts/test_step_adapter.py`: **1/1**.
+- Release offline (`target\release\openmill.exe`, 43 964 417 B, `22.12.2026 00:11:10`).
+- Testy natywne GUI (izolowane `APPDATA`):
+  - `examples/rosette-vcarve/demo.omp`: `passed=True`, 1743 ścieżki, 15 489 pkt, symulacja 100%, 7/7 postów (`G0 moves=3486`, `G0 dist=10788.43 mm`, `G1 moves=12003`, `G1 dist=11927.27 mm`).
+  - `examples/projected-vcarve/demo.omp`: `passed=True`, 158 ścieżek, 2828 pkt, symulacja 40%, 7/7 postów.
+  - `examples/flat-bottom-vcarve/demo.omp`: `passed=True`, 72 ścieżki, 2784 pkt, symulacja 100%, 7/7 postów.
+- **Poprawka symulacji**: w `openmill-core/src/strategies/outline_vcarve.rs` dodano `order_medial_chains_nearest_neighbor` (grupowanie po liczbie przejść + zachłanne porządkowanie najbliższego sąsiada zamiast surowej kolejności sweep-line z `boostvoronoi`). W `openmill-ui/src/app/mod.rs` i `openmill-ui/src/app/panels.rs` zsynchronizowano pozycję narzędzia, rysowanie ścieżki, podświetlanie G-Code, kąty osi obrotowych i licznik procentów z rzeczywistym kursorem wyfrezowanych wokseli (`displayed_sim_progress()`), dodano blokadę wyprzedzania GPU (`replay_caught_up`), adaptacyjny krok `step_playback_frame`, wyświetlanie frezu w trakcie skrawania (`carving_active`), przyciski krokowe `◀`/`▶` (`step_sim_move`) oraz zakres prędkości `0.1..=20.0`.
+- **Open-source**: repozytorium publiczne pod licencją niekomercyjną `PolyForm Noncommercial License 1.0.0` (`LICENSE`), duży disclaimer WIP w `README.md`, wyczyszczone `.gitignore` i usunięte lokalne ścieżki prywatne.
+
+**Wcześniejsze etapy — Fazy 1–4 ukończone i zweryfikowane (21.12.2026): `cargo test --workspace --locked` = 671 zaliczonych, 0 błędów, 21 pominiętych (+32 nowe testy wobec 639).** Wdrożono rdzeń oraz integrację UI dla **E4.2**, **E5.2**, **E5.5**, **E9.1–E9.2**, **E10.1–E10.2/E10.4**, **E11.1–E11.3**, **E12.1/E12.3/E12.4**, **E13.2**, **E14.2**, **E15A.1**, **E15B.1** i **E15F.1**. Nie uruchamiaj całej macierzy po każdej zmianie.
+
+## Gdzie pracować
+
+Katalog roboczy Windows to `<katalog-projektu>` (katalog główny repozytorium). W tym miejscu są Cargo.toml, kod, przykłady i lokalne narzędzia. Na początku nowej rozmowy sprawdź stan bieżących plików.
+
+[AUDYT_FUNKCJI_PL.md](AUDYT_FUNKCJI_PL.md) to główny rejestr 74 pozycji E0–E15 i jednej pozycji UI. Zawiera też źródła porównawcze, strategie oraz scenariusze T01–T06. Czytaj wybrane wiersze. Etykieta „Kod” wskazuje miejsce implementacji. „GUI” lub „Test” potwierdza opisany scenariusz, nie cały dział. Historyczne logi i STATUS_REALIZACJI_PL.md mogą być starsze. Wymagania są w [specyfikacji](SPECYFIKACJA_PL.md) i [planie](PLAN_REALIZACJI_PL.md).
+
+Program roboczy to `target\release\openmill.exe`. `Start-OpenMill.bat` kompiluje i uruchamia Release. Do odrębnych prób GUI ustaw `APPDATA` tylko w procesie testowym na katalog `target\audit\cad-e8\AppData`. W profilu użytkownika jest starszy autozapis, zachowaj go i okna użytkownika.
+
+## E7.4 rozwiązane · odtwarzanie regresji
+
+Na `curved_surface.step` odtworzono `CellBudget` po 500 komórkach bez prób pozycji. Łatka miała Y od 2,499999999999998 do 32,5 mm. Obie długie krawędzie nie dawały dokładnego podziału dyadycznego, a po dzieleniu krótkiej krawędzi środki nadal miały Y = 12,5 mm poza obrysem Y = 10–12. Głębokość w tych punktach była zerowa. W X 19,37 Y 10,73 pomiar z przejazdów wskazywał ok. 0,13984 mm.
+
+[Kontrola pokrycia](../openmill-core/src/surface/coverage.rs) przy płytkim środku sprawdza dodatkowo do 9 punktów przecięcia ramek łatki i wzoru. Dokładne predykaty potwierdzają wnętrze trójkąta i przedział Z. Budżet dowodu jest wspólny dla wszystkich punktów. Próbki służą wyłącznie do odrzucenia. Akceptacja wymaga nadal dowodu dla całej łatki. Test STEP zwrócił dla X 19,188560 Y 11,0 dolną granicę 0,102124 mm po jednej komórce. Niezależne próbkowanie V90 z zapasem na odległość między próbkami dało 0,153286–0,153433 mm. Zachowano próg 0,1 mm, sprawdzenie podcięcia oraz zatrzymanie po 2 lokalnych i 3 globalnych punktach V60. Regresje przeszły w komplecie, STEP 9/9 i OMP ze STEP 1/1, rdzeń `surface::` oraz `toolpath::projection` 120/120, UI `generate::tests::` 19/19. Bez nowych plików w `target/audit`.
+
+PowerShell 7 z otwartym katalogiem użytkownika. Pierwszą linię można pominąć we właściwym katalogu projektu.
+
+```powershell
+Set-Location -LiteralPath '<katalog-projektu>'
+$env:CARGO_HOME = Join-Path (Get-Location) '.local\cargo'
+$env:RUSTUP_HOME = Join-Path (Get-Location) '.local\rustup'
+$env:CARGO_NET_OFFLINE = 'true'
+$env:OPENMILL_PYTHON = (Resolve-Path .\.venv-step\Scripts\python.exe).Path
+$cargo = Join-Path $env:CARGO_HOME 'bin\cargo.exe'
+& $cargo test --locked -p openmill-core --test step_import step_curved_model_generates_cutter_checked_outline_candidates -- --ignored --exact --nocapture
+```
+
+Po zmianach w kontroli pokrycia sprawdź też regresje powierzchni i CAM. Na Windows równoległe przebudowanie uruchomionego pliku testowego UI może skończyć się błędem linkera.
+
+
+```powershell
+& $cargo test --locked -p openmill-core --test step_import -- --ignored --test-threads=2
+& $cargo test --locked -p openmill-core --lib -- surface:: toolpath::projection --test-threads=3
+& $cargo test --locked -p openmill-ui generate::tests::
+& $cargo test --locked -p openmill-ui bundle::tests::step_bundle_roundtrip_preserves_source -- --ignored
+& $cargo test --locked -p openmill-core --lib geometry2d::
+& $cargo test --locked -p openmill-ui app::design::
+& $cargo build --locked --release -p openmill-ui
+```
+
+## Co potwierdzono
+
+| Zakres | Wynik i ograniczenia |
+|---|---|
+| UI, E6 | Trzy poziomy interfejsu. Trasowanie PNG/JPEG/BMP z podglądem, kontury i źródło OMP. Cztery strategie bitmapowe. [Rozeta](../examples/rosette-vcarve/demo.omp) ma łuki, detale i symulację 100%. Porównanie jakości z Aspire pozostaje oceną wizualną. |
+| E6.5–6.6 | [Częściowe płaskie dno](../examples/flat-bottom-vcarve/partial.omp) po zgodzie na pominięcia. T8 Ø0,6 mm wybiera dostępne dno, T3 V90 z końcówką Ø0,4 mm wykańcza. Maksimum z 154 526 próbek GPU wyniosło 0,015872 mm przy limicie 0,02 mm. Pominięto 0,042459 mm² dna oraz 1,029376 mm² przy powierzchni. CAM rozróżnia kolory frezów, filtr i dojazdy. |
+| E7 | Wybór powierzchni, kolejność operacji i opcjonalne wykończenie V90 → V75 na importowanej zamkniętej bryle przy +Z. [Próby](../examples/bitmap-strategies/README.md) dały maksima po wykończeniu 0,0845 mm na pochyłości, 0,0849 mm na kopule, 0,0814 mm na walcu. Limit 0,1 mm obejmuje zapas próbkowania poniżej 0,0089 mm. Ponowna kontrola po zaokrągleniu NC. Częściowy obrys rzutowany pozostaje zablokowany. |
+| E0, E5, E13 | Wybrane testy historii, kierunku, obcinania Z, profilu, kieszeni, cykli, posuwów, osi, kolizji, odchyłek i eksportów do siedmiu postprocesorów. Brak odbioru na maszynie. |
+| E8.1–2 | Łączenie, R5, szyk grupy i miarka z poprzedniego etapu. Dodano prowadnice, trwałe wymiary, blokadę tworzenia geometrii na zablokowanej lub ukrytej warstwie i edycję oryginalnych łuków oraz krzywych Béziera. Zmieniono odczyt JSON na `float_roundtrip`. Poprzednio powrót z historii zmieniał ostatnią cyfrę cosinusa 90°, przez co Ponów wykrywało pozorną edycję i czyściło stos. |
+
+## Ostatnie dowody i dalsza kolejność
+
+- Po E8.4 `cargo test --workspace --locked` dało 608 zaliczonych, 0 błędów, 19 pominiętych. Zestaw domyślny pomija m.in. STEP i testy GPU. Osobno w starszej wersji przeszło 8 GPU. Historyczne logi `target/audit/handoff-step*.log` dotyczą stanu sprzed poprawki E7.4. Nie sumuj liczb z różnych przebiegów.
+- Cztery ostatnie serie GUI obejmują 32 przypadki, 21 symulacji na 100%, 11 oczekiwanych odmów oraz 147 sprawdzeń NC. W katalogu audytu zachowano raporty `partial-cad81`, `rest-final-ui`, `sequence-cad81`, `selection-measure`. Pełne dane można odtworzyć odpowiednio przez [angle_matrix.py](../examples/flat-bottom-vcarve/angle_matrix.py) z `--partial`, [check_rest.py](../examples/bitmap-strategies/check_rest.py), [check_sequence.py](../examples/bitmap-strategies/check_sequence.py) i [check_outline.py](../examples/bitmap-strategies/check_outline.py) z `--select`. Podaj nowy katalog wyjściowy i `--run target/release/openmill.exe`. Nie uruchamiaj wszystkich bez potrzeby.
+- **Próba E8** w Windows na `target/audit/cad-e8/arc.omp` i zapisanym z GUI `cad-checked.omp`. Pomiar ukośny 3 × 4 mm = 5 mm, kąt 53,13°. Drugi pomiar 25,4 mm zapisany jako 1 cal. Po zablokowaniu pierwszej warstwy utworzono drugą i narysowano odcinek od przecięcia prowadnic (15, 8) do punktu okręgu (12, 12). Cofnięcie i ponowienie Ctrl+Z/Y, zapis i ponowne otwarcie w innej instancji poprawne. Niezależnie porównano segmenty, prowadnice i wymiar w `job.json`. Alt sprawdzony przez zdarzenia myszy w egui. W Windows szybki ruch myszy, jedno cofnięcie i ponowienie zmieniły koniec półokręgu na obróconym obiekcie. W `cad-drag.omp` niezależnie przeliczono parametry łuku i macierz. Początek (28,4 mm, 4 mm) bez zmiany, koniec (24,693559 mm, 8 mm) na prowadnicy, rewizja 1. W menu węzła doszło rozcięcie, zmiana początku, trzy domknięcia, konwersje i ustawianie stycznych. Kontrola rysunku wskazuje pierwsze przecięcie przed wypełnieniem. Testy węzłów i obszarów 10/10, zdarzeń płótna, przyciągania, miarki i OMP 10/10. Po włączeniu dokładnego odczytu JSON powtórzono STEP 9/9 i OMP z modelem 1/1.
+- **Nowe narzędzia E8.2** w panelu Projekt 2D. Trasowanie ma sekcję „Edytuj obraz i kadr” i podkład. Podaj zamknięty wektor widocznej warstwy w menu kadrowania. Zachowywany jest kształt w chwili wyboru, w jednostkach szerokości obrazu. Przeszło 11 testów trasowania. „Deformacja obwiednią” przy zaznaczeniu tworzy kopie o osobnych identyfikatorach. Testy rdzenia 2/2. Figury, punkty X/Y i szkic są w Rysunku wektorowym. Łącznie 15/15 dla filtrów `app::design:: drawing_aids_survive traced_vector_sources` w UI. Potem dodano schowek w obrębie projektu, ochronę używanych konturów, kopiowanie i przenoszenie między warstwami, przycinanie maską, wydłużanie, teksturę, ostre offsety i wybór ramką. Przeszły wąskie testy obszarów i przycinania 9/9, schowka oraz zaznaczenia ramką. Przy przycinaniu kliknięciem wybierz najpierw obiekt do modyfikacji i dodaj Ctrl+klik obiekty tnące. Wynik przycinania jest polilinią. „Grupuj” łączy wybór obiektów bez zmiany ich identyfikatorów. „Przekształć zaznaczenie” skaluje, obraca i przesuwa w jednym kroku cofania. Po tych zmianach 21/21 testów UI i OMP oraz 4/4 testów przycinania w rdzeniu. Ograniczenia i pozostałe próby w E8.1 i E8.2 rejestru.
+- **E8.3**. W projekcie bez zaznaczenia jest już dostępny panel „Tekst i fonty”. Naprawiono powielanie ID dla takich samych napisów. Fonty TTF/OTF korzystają z lokalnego ttf-parser 0.25.1, SHX z dotychczasowego importera. OMP zawiera geometrię użytych znaków, metryki i zastosowane pary kern, bez pliku źródłowego fontu. W próbie z Arial „AV Żółć” po zwolnieniu aplikacji i ponownym otwarciu paczki otrzymano identyczne ścieżki, zmiana na „VA” działa, brakujące „X” wymaga ponownego wczytania fontu. Sprawdź `geometry2d::typeset::`, `import::fonts::` oraz `app::design::lettering::`.
+- **E8.4**. Panel „Tabliczki i arkusze” przyjmuje dane wklejone lub CSV/TSV UTF-8. Nagłówek `nazwa` i wzór `{nr} - {nazwa}` wystarczą do powtórki. „Sprawdź dane” liczy pojemność i pokazuje przykłady, a „Utwórz serię” buduje komplet i wybiera pierwszy arkusz. Testy `production::plates::` oraz `app::design::plates::` sprawdzają wymiary, błędne dane, arkusze, bibliotekę OMP i plik .omplate.
+- **E8.5**. W menu Eksport → Rysunek 2D w mm można wybrać SVG, DXF, PNG i HTML do wydruku. Próby `geometry2d::export::` 3/3 oraz `--test vector_import` 4/4. Sprawdzono skalę SVG, współrzędne DXF, odstęp 300 px dla 25,4 mm przy 300 dpi i stronę HTML w mm. Bez wysłania dokumentu do drukarki. Testy UI 79 zaliczonych, 9 pominiętych, osobno OMP ze STEP 1/1. Zbudowano Release offline.
+- **E0–E1**. Sprawdzono wspólne OMP, małe posuwy, zegar NC, utratę rewizji, cofanie suwaka, migrację, G55, diagnostykę i odzyskiwanie. E1.5 obejmuje odrzucenie wyniku po zmianie geometrii i późnym anulowaniu oraz przerwanie podczas obliczania resztek. Po E1 przeszło 626 testów workspace.
+- **E2**. Import v1 uwzględnia maszynę, materiał i użyte numery T. Zmiany wczytanych narzędzi zapisuj w OMP lub przez Export v1. Sprawdź ręcznie edytor, szczególnie istniejące definicje Dovetail. Naprawiono Lollipop i Dovetail na CPU i GPU, a także położenie oprawki w widoku 3D. Po E2 przeszło 633 testy workspace i osobno 8/8 GPU na Intel Iris Xe.
+- **E3**. STEP w Windows ma limit procesu 2 GiB. Osobno uruchomione testy importu 9/9, rdzenia `import::step::` z `--include-ignored` 6/6 i w UI `step_ -- --ignored` 2/2. Sprawdź ręcznie Shift + klik w Cechach 3D. Indeks ścian dotyczy jednej rewizji. Pełne drzewo, B-rep i naprawy są otwarte. 3MF 5/5, w tym złożenie w calach i odbicie. Bez odwołań do zewnętrznych części.
+- **Stan po Fazach 1–4 (21.12.2026)**. `cargo test --workspace --locked` dało **671 zaliczonych, 0 błędów, 21 pominiętych** (+32 nowe testy wobec 639). Release offline zbudowano `21.12.2026 23:26:18` (`target\release\openmill.exe`, 43 945 230 B). `target/audit` bez zmian: 330 667 837 B (315,35 MiB). Szczegóły Fazy 4:
+  - **E12.3**: [production.rs](../openmill-core/src/production.rs) — `tile_toolpath` zapisuje `machining_passes`, dodano `merge_and_optimize_toolpaths` (warstwy Z z góry w dół + zachłanne skracanie przejazdów szybkich XY).
+  - **E12.4**: [cabinet.rs](../openmill-core/src/cabinet.rs) — naprawiono `plan_drill_bank`, aby nie łączył otworów o różnej średnicy (np. Ø5 i Ø35 mm) w jednym skoku głowicy System 32; dodano walidację i `finish_pass`.
+  - **E13.2**: [joint_path.rs](../openmill-core/src/kinematics/joint_path.rs) — dodano `check_joint_dynamics` (`JointDynamicsLimits`, `JointDynamicsReport`, `JointDynamicsViolation`) wykrywający przekroczenia prędkości/przyspieszeń i gwałtowne obroty osi C przy osobliwości A ≈ 0°.
+  - **E15A.1**: [laser.rs](../openmill-core/src/strategies/laser.rs) — blokada przypalenia krawędzi w `FillHatch` (`M3` wymaga `overscan_mm >= 0,5 mm`), `linear_energy_density_s_min_per_mm` oraz grawerowanie bitmapowe `LaserStrategy::generate_raster_image`.
+  - **E15B.1**: [commands.rs](../openmill-core/src/commands.rs) — dodano `ApplyReliefTransform` (`Draft` / `Offset` / `Smooth`) oraz `ImportCabinetCsv`.
+- **Stan po Fazach 1–3 (21.12.2026)** — szczegóły wcześniejszych zmian:
+  - **UI (E10.1–E10.4, E11.1–E11.2, E5.2)**: podpięto `Chamfer 2D`, `Quick Engrave` i `Profile Inlay` do [mod.rs](../openmill-ui/src/app/mod.rs), [sidebar.rs](../openmill-ui/src/app/sidebar.rs), [strategy_params.rs](../openmill-ui/src/app/strategy_params.rs) i [generate.rs](../openmill-ui/src/generate.rs) (test `dispatches_chamfer_quick_engrave_and_profile_inlay_strategies`, 20/20). Dodano kontrolkę `ramp_length_mm` w `2D Pocket`, edytor punktów `(H, R)` oraz „Importuj profil z wektora 2D” dla `FormTool` w [tabs.rs](../openmill-ui/src/app/tabs.rs), a w [design.rs](../openmill-ui/src/app/design.rs) przyciski `Model 3D → Relief (BakedGrid)`, `Draft 30°`, `Offset +0.5 mm` i `Smooth`.
+  - **E14.2**: [uv_map.rs](../openmill-core/src/toolpath/uv_map.rs) (`max_segment_mm`, walidacja, limit `MAX_UV_POINTS`, anulowanie, zachowanie `machining_passes`) oraz [surface_map.rs](../openmill-core/src/toolpath/surface_map.rs) (`MAX_WRAP_POINTS`, anulowanie, mapowanie `machining_passes`). Testy 7/7.
+  - **E15F.1**: [streamer.rs](../openmill-post/src/streamer.rs) (`StreamState::Disconnected`, `last_acked_line()`, `verify_work_offset()`, blokada wznowienia do `soft_reset()`). Testy 3/3.
+- **Stan po Fazach 1 i 2 (21.12.2026)** — szczegóły wcześniejszych zmian:
+  - **E4.2**: test `narrow_slot_between_two_contours_keeps_distinct_inside_and_clean_outside`.
+  - **E5.2**: [leads.rs](../openmill-core/src/toolpath/leads.rs) — przebieg O(N), `MAX_LEAD_POINTS = 2 000 000`, `max_chord_error_mm`, kontrola płaszczyzny bezpieczeństwa, `apply_leads_within_bounds` i zachowanie `machining_passes`; UI ([sidebar.rs](../openmill-ui/src/app/sidebar.rs)); [profile_2d.rs](../openmill-core/src/strategies/profile_2d.rs) — rampa omija mostki, otwory przed obrysem; [pocket_2d.rs](../openmill-core/src/strategies/pocket_2d.rs) — opcjonalne rampowanie `ramp_length_mm`.
+  - **E5.5 / E13.2**: `MachineMount::SpindleHead` oraz `check_workpiece` w [machine_geometry.rs](../openmill-core/src/machine_geometry.rs), [assembly.rs](../openmill-core/src/surface/assembly.rs), [machine_sweep.rs](../openmill-core/src/surface/machine_sweep.rs), [motion_check.rs](../openmill-post/src/motion_check.rs) i UI. `finish_pass` dodano we wszystkich pozostałych strategiach.
+  - **E9.1–E9.2**: `ReliefSource::BakedGrid` w [relief.rs](../openmill-core/src/relief.rs) i deterministyczny round-trip JSON.
+  - **E10.1–E10.2 / E10.4**: `Chamfer2D`, `QuickEngrave` (z wyłączonym wrzecionem dla `DiamondDrag`) i `ProfileInlay` (otwarcie morfologiczne `-r/+r` + luz pasowania) w [decorative.rs](../openmill-core/src/strategies/decorative.rs), `ToolShape::form_tool_from_polyline` w [tool.rs](../openmill-core/src/tool.rs).
+  - **E11.1–E11.3**: `two_rail_sweep_multi`, `extrude_and_weave`, `turn_spin_profile`, `offset_heightfield`, `apply_draft_angle`, `clip_heightfield_to_region` i `cancellation::checkpoint()` w [relief_ops.rs](../openmill-core/src/relief_ops.rs).
+  - **E12.1**: nesting małych części wewnątrz otworów większych detali w [production.rs](../openmill-core/src/production.rs).
+- **Następnie**: interaktywny odbiór nowych paneli GUI w Windows (`Chamfer 2D`, `Quick Engrave`, `Profile Inlay`, `FormTool` import, `BakedGrid`/Draft/Offset/Smooth), podpięcie `check_joint_dynamics` / `merge_and_optimize_toolpaths` / `LaserStrategy::generate_raster_image` do UI, audyt `E15C–E15E` (biblioteki współdzielone, dystrybucja Windows) oraz odbiory na fizycznych maszynach.
+
+## Ograniczanie zajętości dysku
+
+20.12 usunięto 1074 odtwarzalne pliki o łącznym rozmiarze 24 975 909 008 bajtów. Katalog `target/audit` zmalał z 23,63 GiB do około 380 MiB. Po kontroli raportu rozetki i podglądzie skryptu usunięto jeszcze trzy PPM (68 040 051 B), pozostawiając około 315 MiB. Pozostałe `target/debug` i `target/release` przyspieszają kolejne przebudowy. Pełny pomiar rozmiaru katalogu wystarczy przed i po dużym etapie.
+
+- Jeden mały przypadek na zmianę. Przy poprawkach logiki preferuj test w pamięci. Zrzuty, eksport STL i mapy głębokości tylko do sprawdzenia konkretnego efektu. Weryfikuj przed sprzątaniem. Zachowuj mały raport, wskazanie polecenia i ewentualnie wybrany PNG. Nadpisuj własny bieżący log. Aktualizuj ten dokument i rejestr zamiast dopisywać kolejne dzienniki.
+- [clean-audit.ps1](../scripts/clean-audit.ps1) domyślnie pokazuje plan dla wyników starszych niż 24 h. Uruchom `./scripts/clean-audit.ps1`, sprawdź podsumowanie, potem `./scripts/clean-audit.ps1 -Apply`. Parametr `-OlderThanHours 1` skraca okres do godziny. Nie sprzątaj podczas zapisu lub sprawdzania wyników. Plik `.keep` w katalogu wyłącza jego poddrzewo.
+- Skrypt dotyczy tylko rozpoznanych danych testowych w `target/audit`. Zachowuje projekty, kod, raporty, NC, PNG, AppData, folder aktywnego OpenMill oraz `pass-direction-gui`, z którego korzysta lokalny skrypt. Po usunięciu surowych danych testy czytające PPM, STL lub F32 wymagają nowego przebiegu. Nie kasuj środowisk, ZIP, przykładów, dokumentacji ani danych użytkownika.

@@ -1,0 +1,119 @@
+# Uruchomienie i nowe funkcje OpenMill
+
+## Gotowe środowisko w tym folderze
+
+Kod znajduje się w `OpenMill-main/OpenMill-main`. W tym katalogu zainstalowano lokalnie Rust oraz `.venv-step` z Open CASCADE. Instalacja nie zmieniała systemowego PATH.
+
+Uruchom z katalogu projektu:
+
+```powershell
+./scripts/run.ps1
+```
+
+W Eksploratorze plików możesz otworzyć `Start-OpenMill.bat`. Launcher domyślnie kompiluje i uruchamia szybką wersję zoptymalizowaną (**Release**) oraz zapisuje diagnostykę w `openmill.log` (tryb Debug uruchomisz przez `launch.bat --debug` albo `./scripts/run.ps1`). Wersję Release z PowerShell uruchomisz również przez `./scripts/run.ps1 -Release`.
+
+## Na innym komputerze
+
+Zainstaluj Rust i odpowiedni toolchain Windows, Python 3.11/3.12 oraz sterownik GPU obsługujący wgpu. Następnie:
+
+```powershell
+python -m venv .venv-step
+./.venv-step/Scripts/python.exe -m pip install -r scripts/requirements-step.txt
+cargo build -p openmill-ui
+cargo run -p openmill-ui
+```
+
+STEP wymaga `cadquery-ocp==7.8.1.1.post1`; STL, 3MF i obrazy działają bez Pythona. Importer szuka `.venv-step` w projekcie, katalogu roboczym lub obok programu. Własny interpreter można wskazać przez `OPENMILL_PYTHON`. Linux/macOS: `.venv-step/bin/python`.
+
+Open CASCADE jest osobną zależnością z własną licencją. Przy dystrybucji binarnej należy dołączyć wymagane informacje licencyjne OCCT/OCP i ich zależności; lokalne środowisko programistyczne nie jest samodzielnym instalatorem.
+
+## Gotowy przykład
+
+Wybierz **File → Open Project (.omp)** i otwórz `examples/projected-vcarve/demo.omp`.
+
+Przykład zawiera poziomy walec zaimportowany z STEP, bitmapę liter OM, frez V 90°, operację i ustawienia demonstracyjnej maszyny. W **Operations** wybierz operację, następnie **Generate Toolpath** albo generowanie wszystkich operacji. Wygenerowane ścieżki można obejrzeć w planie i symulacji. Przygotowane pliki NC dla sześciu sterowań są w tym samym folderze. Parametry maszyny i narzędzia trzeba dopasować do rzeczywistego stanowiska przed użyciem kodu na CNC.
+
+Przykład można odtworzyć:
+
+```powershell
+cargo run -p openmill-post --example projected_vcarve
+```
+
+## Import STEP
+
+**File → Import Model (STL/3MF/STEP)** przyjmuje `.step` i `.stp`. Open CASCADE przelicza jednostki na mm i tworzy siatkę trójkątową dla istniejącego CAM. Import obejmuje powierzchnie krzywe i położenia wielu brył, ale nie udostępnia edycji B-rep ani drzewa złożenia.
+
+Domyślna tolerancja liniowa to 0,05 mm, a kątowa 0,2 rad. Ustaw je przed importem w panelu CAM / STEP. Po zmianie tolerancji zaimportuj model ponownie, żeby zobaczyć nową siatkę. Przy odczycie OMP siatka powstaje ze źródła według ustawień zapisanych w projekcie. Import modelu z menu działa w tle. W trakcie odczytu, tworzenia siatki i sprawdzania modelu możesz wybrać **Anuluj**.
+
+Limity wynoszą 256 MiB źródła i 2 mln trójkątów. W Windows osobny proces tworzenia siatki ma limit 2 GiB. W Linuksie ograniczona jest przestrzeń adresowa. Gdy import przekracza limit, podziel model lub zwiększ tolerancję po sprawdzeniu wymaganej dokładności.
+
+W **Cechy 3D → Wskaż ścianę** użyj **Shift + klik** na modelu STEP. Program podświetli trójkąty ściany, a w dzienniku pokaże numer bryły, numer ściany i rodzaj powierzchni. Kreska oznacza brak jednoznacznego przypisania do bryły. Numery dotyczą bieżącego importu. Wskazanie w tym trybie nie ogranicza obszaru obróbki.
+
+## Import 3MF
+
+OpenMill odczytuje siatki, składniki i kopie z listy `build` w jednym pliku modelu wewnątrz archiwum. Współrzędne przelicza na mm. W starszych plikach bez `build` używa obiektów nadrzędnych. Zapisz złożenie w jednej części modelu, jeśli składniki są w osobnych plikach.
+
+## Zapis projektu i eksport NC
+
+Profil 2D przekształca łuki w odcinki przed wyliczeniem ścieżki. Obecny eksport zapisuje je jako G1. Dla okręgu Ø20 mm przy tolerancji rysunku 0,01 mm powstają 84 odcinki przed offsetem i zaokrągleniem współrzędnych. Eksport i kontrola NC nie obsługują jeszcze interpolacji kołowej G2/G3.
+
+- Zapisz projekt jako `.omp`, aby przenieść model, relief i jego obrazy w jednym pliku. Zapis `.json` może utworzyć obok projektu plik modelu `model-*.stl`, `model-*.3mf` lub `model-*.step`. Przenoś wtedy oba pliki razem.
+- Eksport NC wymaga ścieżek dla każdej włączonej operacji. Po wygenerowaniu sprawdź je w zakładce **Symulacja i NC**. W tej zakładce możesz przełączyć operację i przejść do ruchu kliknięciem wiersza programu.
+- W symulacji wybierz **Opcje → Czas NC**, aby odtwarzać ruchy według czasu z karty ustawczej. Początkowa zmiana narzędzia lub dojazd z poprzedniej operacji może zatrzymać wskaźnik na 0% przy rosnącym liczniku sekund. Wartość ×1 odpowiada nominalnemu czasowi bez przyspieszeń. Suwak nadal wybiera punkt ścieżki. Domyślnie działa szybki podgląd.
+- Wybór punktu zerowego w **Ustawieniach** stosuje ten punkt w podglądzie i eksporcie NC. Starsze projekty po otwarciu nadal wyznaczają współrzędne NC od zera modelu. Wybierz na nowo punkt zerowy, jeśli program ma używać bazy na półfabrykacie.
+
+W **Obróbce CAM** kliknij **Pokaż wynik obróbki**, żeby obejrzeć gotową powierzchnię. W menu **Widok** dobierzesz materiał podglądu, powiększysz miejsce frezowania i włączysz pomiary, model odniesienia lub kolory operacji. Po zatrzymaniu symulacji możesz włączyć również widok frezu.
+
+## Biblioteka narzędzi
+
+- **Import v1** wczytuje z JSON narzędzia z przypisaniami T dla nazwy maszyny projektu. Pozostawia pozostałe numery w projekcie. Konflikt z używanym narzędziem lub kalibracją Z przerywa cały import. Numer T użyty w operacji, w tym do czyszczenia lub wykańczania, jest chroniony przed zmianą i usunięciem.
+- Dla tego samego materiału parametry maszyny mają pierwszeństwo przed ogólnymi. W operacji wybierz preset, aby skopiować obroty, posuw roboczy, posuw wgłębny i chłodzenie. Sam import zachowuje lokalne ustawienia operacji. Zejście i krok boczny są wskazówkami do ustawienia strategii.
+- Zmiany narzędzi po imporcie zapisz w OMP. **Export v1** zapisuje magazyn projektu dla aktualnej maszyny i dostępne parametry. Zachowaj źródłową bibliotekę wielu maszyn w osobnym pliku.
+- Dla frezu V podaj pełny kąt wierzchołka w stopniach, dla stożkowego kąt na stronę. W **Dovetail** podaj wysokość podcięcia wzdłuż osi i kąt od osi. W starszych projektach sprawdź te dwa pola przed generowaniem ścieżek. Wcześniejsza wersja inaczej interpretowała szerokość w obliczeniach i w podglądzie.
+
+## Własny obraz na modelu
+
+1. Zaimportuj model i ustaw materiał oraz pozycję.
+2. W bibliotece narzędzi utwórz **Chamfer Mill**. Ustaw średnicę, długość części roboczej i **Included angle** — pełny kąt wierzchołka, np. 90°. Do drobnej grafiki użyj końcówki o średnicy 0 lub odpowiednio powiększ obraz.
+3. Dodaj operację **Projected V-Carve**, wybierz to narzędzie i naciśnij **Import engraving image**.
+4. Obsługiwane są PNG/JPEG/BMP. Obraz jest pomniejszany do maks. 512×512 bez powiększania małych obrazów; przezroczyste tło staje się białe. Dane trafiają do projektu, więc oryginalny plik obrazu nie jest potrzebny przy ponownym otwarciu.
+5. Ustaw **Width**, **Origin X/Y**, **Rotation**, próg i ewentualnie odwrócenie. Pozycja jest lewym dolnym narożnikiem obrazu przed obrotem. Y obrazu zostaje poprawnie odwrócone względem współrzędnych maszyny.
+6. **Max depth** ogranicza głębokość, **Step down** — zejście na przejście. **Row step** określa odstęp wierszy rastra w pikselach; 1 daje największą gęstość.
+7. Pozostaw **Project onto upper 3D surface (Z)**. **Sampling step** określa maksymalny odstęp próbek, **Max surface slope** odrzuca zbyt strome fragmenty. **Clearance above stock** jest dodawane nad najwyższą powierzchnią modelu/półfabrykatu.
+8. Wygeneruj ścieżki. Brak podłoża, przekroczenie głębokości, zbyt wąski detal lub niewłaściwy frez powodują czytelny błąd. Ścieżki są unieważniane po zmianie projektu. Nowa strategia ma własne bezpieczne wejścia; wspólne dodatkowe leads należy wyłączyć.
+9. Obejrzyj plan i symulację, wykonaj **Verify**, potem eksport. Zapisuj **OMP**, aby zachować model i osadzoną grafikę razem.
+
+Wyłączenie projekcji generuje grawerowanie na płaszczyźnie **Reference Z**.
+
+## Projekt 2D · od rysunku do serii tabliczek
+
+1. Wybierz widoczną, odblokowaną warstwę. W **Rysunku wektorowym** można dodawać punkty myszą albo wpisywać X i Y. Przytrzymanie Alt wyłącza przyciąganie. **Prowadnice i wymiary** pozwalają ustawić linie odniesienia. Po dwóch kliknięciach narzędzia **Zmierz** wybierz **Zapisz wymiar**. Wymiar zachowuje współrzędne punktów z chwili pomiaru.
+2. Przeciągnięcie ramki wybiera całe obiekty. Ctrl i kliknięcie zmieniają zaznaczenie. Włącz **Edytuj węzły** i kliknij węzeł prawym przyciskiem, aby rozciąć, domknąć albo odwrócić ścieżkę. Do przycięcia kliknięciem wskaż najpierw obiekt do zmiany, potem z Ctrl obiekty tnące. Wynik przycięcia jest polilinią. Ctrl+Z cofa zmianę.
+3. W **Trasowaniu bitmapy** można pokazać podkład i wybrać **Edytuj obraz i kadr**. Zaznacz w menu kadrowania zamknięty obiekt z widocznej warstwy. Kadr zachowuje jego kształt z chwili wyboru. Po zatwierdzeniu konturów paczka OMP przechowuje obraz źródłowy w skali szarości i ustawienia trasowania.
+4. W **Tekst i fonty** wpisz treść. Dla napisu po krzywej zaznacz obiekt z jedną ścieżką i wybierz **Po zaznaczonej krzywej**. Aby zmienić utworzony napis, użyj **Wczytaj zaznaczony napis**. Ponowne generowanie zastępuje ręczne poprawki węzłów. OMP przechowuje użyte znaki zewnętrznego fontu. Jeśli potrzebujesz kolejnych znaków, wczytaj plik fontu.
+5. W **Tabliczki i arkusze** ustaw wzór `{nr} - {nazwa}`. Wklej tabelę z nagłówkiem `nazwa` i jedną wartością w każdym kolejnym wierszu. Sprawdź wielkość arkusza, odstępy i marginesy. **Sprawdź dane** pokazuje przykładowe napisy i liczbę arkuszy. **Utwórz serię** dodaje geometrię na odrębnych warstwach. Przełączanie arkuszy steruje widocznością warstw serii. Rozmiar półfabrykatu i operacje CAM pozostają bez zmian.
+
+W **Eksport → Rysunek 2D w mm** wybierz widoczne obiekty lub zaznaczenie. SVG zachowuje łuki i krzywe oraz dopasowuje stronę do rysunku. DXF zachowuje współrzędne w milimetrach i zapisuje polilinie z tolerancją dokumentu. PNG ma rozdzielczość 300 dpi. Wariant **Do druku** tworzy samodzielny plik HTML z rysunkiem wektorowym. Przy wydruku wybierz 100% i wyłącz dopasowanie do kartki. Prowadnice oraz wymiary pomocnicze pozostają w OMP.
+
+## Dokładny zakres algorytmu
+
+Implementacja stosuje raster z głębokością wyliczoną z odległości od tła. Tworzy grawerunek frezem V o zmiennej głębokości, ale nie jest pełnym obrysowym V-carvingiem Aspire z osią medialną, ostrzeniem narożników i wybieraniem resztek. Margines od białych pikseli jest zachowawczy; jakość zależy od rozdzielczości i odstępu wierszy.
+
+Rzutowanie wybiera najwyższą powierzchnię w kierunku −Z, zachowuje pionową głębokość i pionową oś frezu. Nie zachowuje stałej szerokości mierzonej po zakrzywionej powierzchni; nie obejmuje podcięć, projekcji po normalnych ani mapowania UV. Weryfikacja jest próbkowana i nie zawiera pełnej kompensacji kontaktu całej bryły frezu na krzywiźnie. Dokładniejszy tryb normalny/UV opisano w specyfikacji jako dalszy rozwój.
+
+## Testy
+
+```powershell
+./scripts/test.ps1 -Step
+```
+
+Przełącznik `-Step` uruchamia również testy wymagające Open CASCADE, oznaczone w kodzie jako `ignored` dla instalacji bez Pythona. Skrypt uruchamia osobno testy dokumentacji. Bez tego przełącznika testowany jest silnik bez zewnętrznego backendu CAD.
+
+Pełny zakres produktu: `SPECYFIKACJA_PL.md`. Wyniki i ograniczenia testów: `RAPORT_TESTOW_PL.md`.
+
+## Porządki w `target/` i optymalizacja profilu dev (2026-12-11)
+
+- **Czyszczenie starych artefaktów:** zamknięto 9 osieroconych bezokienkowych procesów `openmill.exe` i usunięto tymczasowy katalog `target/audit/` (11 316 MB) oraz stary, rozrośnięty `target/debug/` (26 768 MB, m.in. 217 plików `.exe` ze starszymi hashami i 4 kopie `openmill-before-*.exe`).
+- **Odchudzenie profilu `dev` w `Cargo.toml`:** dodano `debug = "line-tables-only"` w `[profile.dev]` oraz `debug = 0` w `[profile.dev.package."*"]` (zamiast pełnych symboli DWARF GCC dla wszystkich zależności).
+- **Domyślny launcher w Release:** `launch.bat` (wywoływany przez `Start-OpenMill.bat`) uruchamia teraz `cargo run --release --locked -p openmill-ui` (a `launch.bat --debug` zachowuje tryb debugowy).
+- **Zmierzony efekt:** łączny rozmiar `target/` spadł z **39,35 GB** do **2,76 GB** (`2829,0 MB`: `target/debug` `1558,9 MB`, `target/release` `1270,1 MB`), a rozmiar debugowej binarki testowej UI spadł z ~373 MB do **109,2 MB** (Release `openmill.exe`: **39,1 MB**).

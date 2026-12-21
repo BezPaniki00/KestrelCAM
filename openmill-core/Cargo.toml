@@ -1,0 +1,32 @@
+[package]
+name = "openmill-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+nalgebra = { version = "0.33", features = ["serde-serialize"] }
+parry3d = "0.17"
+stl_io = "0.7"
+serde = { version = "1", features = ["derive", "rc"] }
+# Undo/redo compares serialized snapshots. Preserve f64 coordinates exactly
+# when reading a snapshot or OMP, including tiny rotation coefficients.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+anyhow = "1"
+thiserror = "1"
+log = "0.4"
+rayon = "1"
+zip = "2"
+quick-xml = "0.36"
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+boostvoronoi = { version = "=0.12.1", default-features = false }
+i_overlay = "=9.0.0"
+svgtypes = "=0.16.1"
+ttf-parser = "=0.25.1"
+png = "=0.18.1"
+num-bigint = "=0.4.8"
+num-rational = "=0.4.2"
+num-traits = "=0.2.19"
+
+[dev-dependencies]
+approx = "0.5"

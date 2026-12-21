@@ -1,0 +1,434 @@
+{
+  "schema_version": 4,
+  "document_id": "18e59225f2ea9c20-7dd0-1",
+  "assets": {
+    "image-18e59225f31471e4-7dd0-2": {
+      "width": 9,
+      "height": 9,
+      "pixels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        255,
+        255,
+        255,
+        255,
+        255,
+        0,
+        0,
+        0,
+        0,
+        255,
+        255,
+        255,
+        255,
+        255,
+        0,
+        0,
+        0,
+        0,
+        255,
+        255,
+        255,
+        255,
+        255,
+        0,
+        0,
+        0,
+        0,
+        255,
+        255,
+        255,
+        255,
+        255,
+        0,
+        0,
+        0,
+        0,
+        255,
+        255,
+        255,
+        255,
+        255,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "vectors": {
+    "layers": [
+      {
+        "id": "default",
+        "name": "Drawing",
+        "visible": true,
+        "locked": false
+      }
+    ],
+    "entities": [
+      {
+        "id": "18e59225f33113f8-7dd0-5",
+        "name": "Wide pocket with protected island",
+        "layer_id": "default",
+        "paths": [
+          {
+            "start": [
+              1.0,
+              1.0
+            ],
+            "segments": [
+              {
+                "kind": "line",
+                "end": [
+                  9.0,
+                  1.0
+                ]
+              },
+              {
+                "kind": "line",
+                "end": [
+                  9.0,
+                  19.0
+                ]
+              },
+              {
+                "kind": "line",
+                "end": [
+                  1.0,
+                  19.0
+                ]
+              }
+            ],
+            "closed": true
+          },
+          {
+            "start": [
+              4.0,
+              8.0
+            ],
+            "segments": [
+              {
+                "kind": "line",
+                "end": [
+                  6.0,
+                  8.0
+                ]
+              },
+              {
+                "kind": "line",
+                "end": [
+                  6.0,
+                  12.0
+                ]
+              },
+              {
+                "kind": "line",
+                "end": [
+                  4.0,
+                  12.0
+                ]
+              }
+            ],
+            "closed": true
+          }
+        ],
+        "transform": [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        "revision": 0,
+        "fill_rule": "even_odd",
+        "source_image_id": null,
+        "source_trace": null
+      }
+    ],
+    "tolerance_mm": 0.01
+  },
+  "name": "Flat-bottom V-carve with two tools",
+  "model_path": "flat_box.stl",
+  "model_source_id": null,
+  "model_position": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "stock": {
+    "type": "BoundingBox",
+    "margin": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "machine": {
+    "name": "Hobby A-C Trunnion",
+    "axes": {
+      "type": "TableTable",
+      "a_axis": {
+        "axis_vector": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "min_angle": -2.0943951023931953,
+        "max_angle": 2.0943951023931953,
+        "home_angle": 0.0
+      },
+      "c_axis": {
+        "axis_vector": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "min_angle": -6.283185307179586,
+        "max_angle": 6.283185307179586,
+        "home_angle": 0.0
+      }
+    },
+    "pivot_offset": [
+      0.0,
+      0.0,
+      -50.0
+    ],
+    "travel_limits": {
+      "x": [
+        -200.0,
+        200.0
+      ],
+      "y": [
+        -200.0,
+        200.0
+      ],
+      "z": [
+        -200.0,
+        200.0
+      ]
+    },
+    "post_processor": "LinuxCNC",
+    "post_config": {
+      "program_number": 1000,
+      "work_offset": "G54",
+      "units": "Metric"
+    }
+  },
+  "tools": [
+    {
+      "id": 3,
+      "name": "V90 6 mm sharp tip",
+      "shape": {
+        "type": "ChamferMill",
+        "tip_diameter": 0.0,
+        "diameter": 6.0,
+        "taper_angle": 90.0,
+        "flute_length": 10.0
+      },
+      "overall_length": 40.0,
+      "shank_diameter": 6.0,
+      "holder": null,
+      "flutes": 2,
+      "presets": [
+        {
+          "name": "6061 Aluminum",
+          "material": "6061 Aluminum",
+          "spindle_rpm": 10610.0,
+          "feed_rate": 1061.0,
+          "plunge_rate": 318.0,
+          "coolant": "mist",
+          "notes": ""
+        },
+        {
+          "name": "Mild Steel",
+          "material": "Mild Steel (1018)",
+          "spindle_rpm": 4244.0,
+          "feed_rate": 255.0,
+          "plunge_rate": 76.0,
+          "coolant": "flood",
+          "notes": ""
+        },
+        {
+          "name": "HDPE / Plastic",
+          "material": "HDPE Plastic",
+          "spindle_rpm": 15915.0,
+          "feed_rate": 3183.0,
+          "plunge_rate": 955.0,
+          "coolant": "none",
+          "notes": ""
+        },
+        {
+          "name": "Hardwood",
+          "material": "Hardwood (Maple/Oak)",
+          "spindle_rpm": 18568.0,
+          "feed_rate": 4456.0,
+          "plunge_rate": 1337.0,
+          "coolant": "none",
+          "notes": ""
+        },
+        {
+          "name": "Brass",
+          "material": "Brass (360)",
+          "spindle_rpm": 6366.0,
+          "feed_rate": 509.0,
+          "plunge_rate": 153.0,
+          "coolant": "none",
+          "notes": ""
+        }
+      ],
+      "default_preset": 0,
+      "tool_change_gcode": null
+    },
+    {
+      "id": 8,
+      "name": "Floor clearing 1.5 mm",
+      "shape": {
+        "type": "FlatEnd",
+        "diameter": 1.5,
+        "flute_length": 10.0
+      },
+      "overall_length": 40.0,
+      "shank_diameter": 1.5,
+      "holder": null,
+      "flutes": 2,
+      "presets": [
+        {
+          "name": "6061 Aluminum",
+          "material": "6061 Aluminum",
+          "spindle_rpm": 42441.0,
+          "feed_rate": 4244.0,
+          "plunge_rate": 1273.0,
+          "coolant": "mist",
+          "notes": ""
+        },
+        {
+          "name": "Mild Steel",
+          "material": "Mild Steel (1018)",
+          "spindle_rpm": 16977.0,
+          "feed_rate": 1019.0,
+          "plunge_rate": 306.0,
+          "coolant": "flood",
+          "notes": ""
+        },
+        {
+          "name": "HDPE / Plastic",
+          "material": "HDPE Plastic",
+          "spindle_rpm": 63662.0,
+          "feed_rate": 12732.0,
+          "plunge_rate": 3820.0,
+          "coolant": "none",
+          "notes": ""
+        },
+        {
+          "name": "Hardwood",
+          "material": "Hardwood (Maple/Oak)",
+          "spindle_rpm": 74272.0,
+          "feed_rate": 17825.0,
+          "plunge_rate": 5348.0,
+          "coolant": "none",
+          "notes": ""
+        },
+        {
+          "name": "Brass",
+          "material": "Brass (360)",
+          "spindle_rpm": 25465.0,
+          "feed_rate": 2037.0,
+          "plunge_rate": 611.0,
+          "coolant": "none",
+          "notes": ""
+        }
+      ],
+      "default_preset": 0,
+      "tool_change_gcode": null
+    }
+  ],
+  "fixtures": [],
+  "operations": [
+    {
+      "id": "18e5922616eb4944-7dd0-6",
+      "name": "O/R outline V-carve",
+      "tool_id": 3,
+      "strategy": "Outline V-Carve",
+      "params": {
+        "clearance_mm": 5.0,
+        "feed_rate": 400.0,
+        "flat_bottom": {
+          "clearing": {
+            "coolant": "flood",
+            "feed_rate": 650.0,
+            "plunge_rate": 150.0,
+            "spindle_speed": 9000.0,
+            "step_down_mm": 0.3,
+            "stepover_ratio": 0.45,
+            "tool_id": 8
+          },
+          "depth_mm": 0.5,
+          "floor_tolerance_mm": 0.02
+        },
+        "max_depth": 5.0,
+        "plunge_rate": 100.0,
+        "reference_z": 5.0,
+        "sample_step_mm": 0.5,
+        "step_down": 0.3,
+        "tolerance": 0.005,
+        "vector_ids": [
+          "18e59225f33113f8-7dd0-5"
+        ]
+      },
+      "spindle_speed": 10000.0,
+      "feed_rate": 0.0,
+      "plunge_rate": 0.0,
+      "coolant": "none",
+      "gcode_command": "",
+      "stock_to_leave": 0.0,
+      "leads": {
+        "kind": "none",
+        "length_mm": 2.0,
+        "angle_deg": 5.0,
+        "arc_steps": 8
+      },
+      "enabled": true
+    }
+  ],
+  "settings": {
+    "safe_z": 25.0,
+    "clearance_z": 5.0,
+    "lead_in": 2.0,
+    "tolerance": 0.01
+  }
+}
