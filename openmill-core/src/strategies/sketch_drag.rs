@@ -89,6 +89,7 @@ impl ToolpathStrategy for DiamondDragEngrave {
         });
 
         for (raw_pts, closed) in &self.paths {
+            crate::toolpath::cancellation::checkpoint()?;
             if raw_pts.len() < 2 {
                 continue;
             }
@@ -99,6 +100,7 @@ impl ToolpathStrategy for DiamondDragEngrave {
 
             tp.points
                 .push(ToolpathPoint::rapid(Point3::new(pts[0][0], pts[0][1], safe_z)));
+            let mut pass_start = tp.points.len();
             tp.points.push(ToolpathPoint {
                 position: Point3::new(pts[0][0], pts[0][1], cut_z),
                 orientation: Vector3::z_axis(),
@@ -107,6 +109,9 @@ impl ToolpathStrategy for DiamondDragEngrave {
             });
 
             for idx in 1..pts.len() {
+                if idx % 256 == 0 {
+                    crate::toolpath::cancellation::checkpoint()?;
+                }
                 let p = pts[idx];
                 tp.points.push(ToolpathPoint {
                     position: Point3::new(p[0], p[1], cut_z),
@@ -128,7 +133,9 @@ impl ToolpathStrategy for DiamondDragEngrave {
                             let dot = ((v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)).clamp(-1.0, 1.0);
                             let turn_deg = dot.acos().to_degrees();
                             if turn_deg > lift_deg {
+                                tp.finish_pass(pass_start);
                                 tp.points.push(ToolpathPoint::retract(Point3::new(b[0], b[1], safe_z)));
+                                pass_start = tp.points.len();
                                 tp.points.push(ToolpathPoint {
                                     position: Point3::new(b[0], b[1], cut_z),
                                     orientation: Vector3::z_axis(),
@@ -141,6 +148,7 @@ impl ToolpathStrategy for DiamondDragEngrave {
                 }
             }
 
+            tp.finish_pass(pass_start);
             let last = *pts.last().unwrap();
             tp.points
                 .push(ToolpathPoint::retract(Point3::new(last[0], last[1], safe_z)));
@@ -565,5 +573,27 @@ mod tests {
         assert!((form.shape.cutter_radius_at(0.0) - 1.0).abs() < 1e-6);
         assert!((form.shape.cutter_radius_at(2.5) - 3.5).abs() < 1e-6);
         assert!((form.shape.cutter_radius_at(8.0) - 6.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn diamond_drag_records_passes_across_corner_lifts_and_honors_cancellation() {
+        let (model, machine) = test_model_and_machine();
+        let tool = Tool::diamond_drag(5, "Drag 120", 120.0, 0.1, 1.0);
+        let strat = DiamondDragEngrave {
+            paths: vec![(vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], false)],
+        };
+        let params = DiamondDragParams {
+            corner_lift_angle_deg: Some(45.0),
+            ..Default::default()
+        };
+        let tps = strat.generate(&model, &tool, &machine, &params).unwrap();
+        let passes = tps[0].machining_passes().expect("passes recorded");
+        assert_eq!(passes.len(), 2, "expected 2 passes separated by corner lift");
+
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let cancelled = crate::toolpath::cancellation::with_cancel_flag(flag, || {
+            strat.generate(&model, &tool, &machine, &params)
+        });
+        assert!(cancelled.is_err());
     }
 }

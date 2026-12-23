@@ -1,6 +1,15 @@
 # OpenMill • przekazanie projektu 23.12.2026
 
-**Audyt testów i poprawki (23.12.2026):**
+**Audyt #2 — poprawki bezpieczeństwa CNC (23.12.2026):**
+- `cargo test --workspace --locked`: **687 zaliczonych, 0 błędów, 21 pominiętych** (+2 nowe testy regresji wobec 685).
+- `rustc check` **0 ostrzeżeń**, `clippy` (`correctness`/`suspicious`) **0 ostrzeżeń**, Release build **OK**, `scripts/package-windows.ps1 -SkipBuild -AuditOnly` (PS 5.1): **Verified 73 files in 15 095 260 bytes**.
+- Naprawione błędy bezpieczeństwa CNC:
+  1. `openmill-core/src/strategies/relief_cam.rs` (`ReliefRoughing`, `ReliefFinishing`) i `openmill-core/src/strategies/decorative_extra.rs` (`Moulding`) — usunięto ciche obcinanie `safe_z` do `machine.travel_limits.z.1` (`0.0` na domyślnej maszynie trunnion powodowało szybkie przejazdy `G0` przez środek modelu!). Dodano walidację `safe_z.is_finite()` oraz asercje prześwitu w 3 testach.
+  2. `openmill-post/src/traits.rs` + wszystkie 7 postprocesorów (`linuxcnc`, `grbl`, `fluidnc`, `fanuc`, `mach3`, `mach4`, `centroid`) — dodano wspólną funkcję `should_start_spindle(op, tool)` blokującą uruchomienie wrzeciona `M3`/`M4` dla narzędzia `DiamondDrag` oraz strategii `Diamond Drag` i `Laser Cut / Engrave` nawet przy `spindle_speed > 0`. Dodano test `all_seven_posts_never_start_spindle_for_diamond_drag_or_laser`.
+  3. `openmill-core/src/strategies/decorative_extra.rs` (`Moulding`) — dodano brakujące `tp.finish_pass(pass_start)` + asercję w teście.
+  4. `openmill-core/src/strategies/sketch_drag.rs` (`DiamondDragEngrave`) — dodano `tp.finish_pass(pass_start)` (w tym przy podnoszeniu w ostrych narożnikach) oraz `cancellation::checkpoint()` + test `diamond_drag_records_passes_across_corner_lifts_and_honors_cancellation`.
+
+**Audyt #1 — audyt testów i poprawki (23.12.2026):**
 - `cargo test --workspace --locked`: **685 zaliczonych, 0 błędów, 21 pominiętych** (20/20 testów ignorowanych uruchomiono jawnie + 1 ignorowany doc-test w `traits.rs`).
 - Testy sprzętowe GPU (Vulkan): **8/8 zaliczonych**.
 - Testy STEP/OCP: `step_import` **9/9**, `step_timeout_reaps_adapter_before_retry` **1/1**, UI `step_import_preserves_old_model_and_cam_until_success` **1/1**, `step_bundle_roundtrip_preserves_source` **1/1**, `scripts/test_step_adapter.py` **1/1**.

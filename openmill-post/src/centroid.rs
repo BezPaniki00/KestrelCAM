@@ -13,7 +13,7 @@ use openmill_core::{
 };
 
 use crate::feed_rate::{format_feed, inverse_time_block, unreachable_msg, InverseTimeDialect};
-use crate::traits::{spindle_command_for, PostProcessor};
+use crate::traits::{should_start_spindle, spindle_command_for, PostProcessor};
 
 pub struct CentroidPost;
 
@@ -181,10 +181,10 @@ impl PostProcessor for CentroidPost {
         s
     }
 
-    fn op_preamble(&self, op: &Operation, _tool: &Tool) -> String {
+    fn op_preamble(&self, op: &Operation, tool: &Tool) -> String {
         let mut s = String::new();
         s.push_str(&format!("({})\n", op.name));
-        if op.spindle_speed > 0.0 && op.strategy != "Tapping" {
+        if should_start_spindle(op, tool) && op.strategy != "Tapping" {
             s.push_str(&format!(
                 "{} S{:.0}\n",
                 spindle_command_for(op),

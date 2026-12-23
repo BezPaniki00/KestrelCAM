@@ -141,7 +141,7 @@ impl ToolpathStrategy for ReliefRoughing {
         &self,
         _model: &WorkpieceModel,
         tool: &Tool,
-        machine: &MachineConfig,
+        _machine: &MachineConfig,
         params: &Self::Params,
     ) -> Result<Vec<Toolpath>> {
         self.heightfield.validate()?;
@@ -168,15 +168,18 @@ impl ToolpathStrategy for ReliefRoughing {
             "Relief roughing feed_rate and plunge_rate must be positive"
         );
 
+        ensure!(
+            params.safe_z.is_finite(),
+            "Relief roughing safe_z must be finite"
+        );
         let profile = BottomProfile::from_tool(tool)?;
         let ((bmin_x, bmin_y), (bmax_x, bmax_y)) = effective_bounds(&self.heightfield, self.boundary.as_ref());
         let (z_min, z_max) = self.heightfield.z_range();
         let top_start = z_max + params.stock_to_leave;
         let bot_end = z_min + params.stock_to_leave;
-        let safe_z = params
-            .safe_z
-            .max(top_start + 3.0)
-            .min(machine.travel_limits.z.1);
+        // Never clamp workpiece-space safe_z down to machine-frame travel_limits.z.1
+        // (which is typically 0.0 on routers and would crash rapids through the relief).
+        let safe_z = params.safe_z.max(top_start + 3.0);
 
         let mut slices = Vec::new();
         let mut cur_z = top_start - params.step_down;
@@ -335,7 +338,7 @@ impl ToolpathStrategy for ReliefFinishing {
         &self,
         _model: &WorkpieceModel,
         tool: &Tool,
-        machine: &MachineConfig,
+        _machine: &MachineConfig,
         params: &Self::Params,
     ) -> Result<Vec<Toolpath>> {
         self.heightfield.validate()?;
@@ -358,13 +361,15 @@ impl ToolpathStrategy for ReliefFinishing {
             "Relief finishing feed_rate and plunge_rate must be positive"
         );
 
+        ensure!(
+            params.safe_z.is_finite(),
+            "Relief finishing safe_z must be finite"
+        );
         let profile = BottomProfile::from_tool(tool)?;
         let ((bmin_x, bmin_y), (bmax_x, bmax_y)) = effective_bounds(&self.heightfield, self.boundary.as_ref());
         let (_, z_max) = self.heightfield.z_range();
-        let safe_z = params
-            .safe_z
-            .max(z_max + params.stock_to_leave + 3.0)
-            .min(machine.travel_limits.z.1);
+        // Never clamp workpiece-space safe_z down to machine-frame travel_limits.z.1.
+        let safe_z = params.safe_z.max(z_max + params.stock_to_leave + 3.0);
 
         let angles: Vec<f64> = if params.cross_hatch {
             vec![params.raster_angle_deg, params.raster_angle_deg + 90.0]
@@ -560,6 +565,13 @@ mod tests {
         let profile = BottomProfile::from_tool(&tool).unwrap();
         let mut cut_count = 0usize;
         for pt in &paths[0].points {
+            if pt.move_type == MoveType::Rapid {
+                assert!(
+                    pt.position.z >= 6.5 + 3.0 - 1e-6,
+                    "roughing rapid crashed below relief clearance: z={}",
+                    pt.position.z
+                );
+            }
             if pt.move_type == MoveType::Linear {
                 cut_count += 1;
                 let min_tip = tool_tip_z_on_heightfield(&hf, profile, pt.position.x, pt.position.y, 0.5)
@@ -604,6 +616,14 @@ mod tests {
             let profile = BottomProfile::from_tool(&tool).unwrap();
             let mut max_center_height = 0.0_f64;
             for pt in &paths[0].points {
+                if pt.move_type == MoveType::Rapid {
+                    assert!(
+                        pt.position.z >= 6.0 + 3.0 - 1e-6,
+                        "finishing rapid crashed below relief clearance for {}: z={}",
+                        tool.name,
+                        pt.position.z
+                    );
+                }
                 if pt.move_type == MoveType::Linear {
                     let tip_min =
                         tool_tip_z_on_heightfield(&hf, profile, pt.position.x, pt.position.y, 0.0)

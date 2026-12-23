@@ -252,7 +252,7 @@ impl ToolpathStrategy for Moulding {
         &self,
         _model: &WorkpieceModel,
         tool: &Tool,
-        machine: &MachineConfig,
+        _machine: &MachineConfig,
         params: &Self::Params,
     ) -> Result<Vec<Toolpath>> {
         ensure!(!self.rails.is_empty(), "Moulding requires at least one drive rail");
@@ -282,12 +282,17 @@ impl ToolpathStrategy for Moulding {
         let r_end = params.profile_rz.last().unwrap().0;
         ensure!(r_end > r_start + 1e-6, "Moulding profile must have positive width");
 
+        ensure!(
+            params.safe_z.is_finite(),
+            "Moulding safe_z must be finite"
+        );
         let max_prof_z = params
             .profile_rz
             .iter()
             .map(|(_, z)| *z)
             .fold(f64::NEG_INFINITY, f64::max);
-        let safe_z = params.safe_z.max(max_prof_z + 3.0).min(machine.travel_limits.z.1);
+        // Never clamp workpiece-space safe_z down to machine-frame travel_limits.z.1.
+        let safe_z = params.safe_z.max(max_prof_z + 3.0);
         let n_offsets = (((r_end - r_start) / params.step_over_mm).ceil() as usize).max(1);
 
         let mut tp = Toolpath::new(tool.id, OperationType::Finishing, self.name());
@@ -309,10 +314,12 @@ impl ToolpathStrategy for Moulding {
                     iter_pts.reverse();
                 }
                 push_pt(&mut tp.points, iter_pts[0][0], iter_pts[0][1], safe_z, 0.0, MoveType::Rapid);
+                let pass_start = tp.points.len();
                 push_pt(&mut tp.points, iter_pts[0][0], iter_pts[0][1], z, params.plunge_rate, MoveType::LeadIn);
                 for &pt in &iter_pts[1..] {
                     push_pt(&mut tp.points, pt[0], pt[1], z, params.feed_rate, MoveType::Linear);
                 }
+                tp.finish_pass(pass_start);
                 let last = *iter_pts.last().unwrap();
                 push_pt(&mut tp.points, last[0], last[1], safe_z, 0.0, MoveType::Retract);
             }
@@ -628,6 +635,21 @@ mod tests {
         .unwrap();
 
         let bp = BottomProfile::from_tool(&ball).unwrap();
+        assert!(
+            paths[0].machining_passes().is_some_and(|p| !p.is_empty()),
+            "moulding must record machining passes"
+        );
+        for pt in paths[0]
+            .points
+            .iter()
+            .filter(|p| matches!(p.move_type, MoveType::Rapid | MoveType::Retract))
+        {
+            assert!(
+                pt.position.z >= 13.0 - 1e-6,
+                "moulding rapid/retract crashed below profile clearance: z={}",
+                pt.position.z
+            );
+        }
         for pt in paths[0].points.iter().filter(|p| p.move_type == MoveType::Linear) {
             let d = pt.position.x - 10.0;
             // For d within ball radius (3mm) past the 10->4 step at r=5.0, ball tip stays elevated >= 10 - bottom

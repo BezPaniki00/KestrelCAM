@@ -1,6 +1,15 @@
 use anyhow::Result;
 use openmill_core::{MachineConfig, Operation, PostConfig, Tool, Toolpath};
 
+/// Whether `op_preamble` may spin up the spindle (`M3`/`M4`).
+/// Never start a spindle for lasers, spring-loaded diamond drag scribers,
+/// or zero/non-positive RPM operations.
+pub fn should_start_spindle(op: &Operation, tool: &Tool) -> bool {
+    op.spindle_speed > 0.0
+        && !matches!(tool.shape, openmill_core::ToolShape::DiamondDrag { .. })
+        && !matches!(op.strategy.as_str(), "Laser Cut / Engrave" | "Diamond Drag")
+}
+
 /// Spindle command (`"M3"` clockwise or `"M4"` counter-clockwise) for an
 /// op. Tapping with a left-hand tap uses M4. A thread mill keeps the
 /// same spindle rotation for both thread hands.
@@ -70,4 +79,48 @@ pub trait PostProcessor {
 
     /// Program footer: M5, M30, %, etc.
     fn footer(&self) -> String;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_seven_posts_never_start_spindle_for_diamond_drag_or_laser() {
+        let posts: Vec<Box<dyn PostProcessor>> = vec![
+            Box::new(crate::LinuxCncPost),
+            Box::new(crate::GrblPost),
+            Box::new(crate::FluidNcPost),
+            Box::new(crate::FanucPost),
+            Box::new(crate::Mach3Post),
+            Box::new(crate::Mach4Post),
+            Box::new(crate::CentroidPost),
+        ];
+        let flat = Tool::flat_end(1, "6mm", 6.0, 20.0);
+        let drag = Tool::diamond_drag(2, "Drag 120", 120.0, 0.1, 1.0);
+        let cases = [
+            ("Diamond Drag", &flat),
+            ("Quick Engrave", &drag),
+            ("Laser Cut / Engrave", &flat),
+        ];
+        for (strategy, tool) in cases {
+            let op: Operation = serde_json::from_value(serde_json::json!({
+                "name": "NoSpindle",
+                "tool_id": tool.id,
+                "strategy": strategy,
+                "params": {},
+                "spindle_speed": 12000.0,
+                "enabled": true
+            }))
+            .unwrap();
+            for post in &posts {
+                let preamble = post.op_preamble(&op, tool);
+                assert!(
+                    !preamble.contains("M3") && !preamble.contains("M4"),
+                    "strategy={strategy} tool={} erroneously emitted spindle start:\n{preamble}",
+                    tool.name
+                );
+            }
+        }
+    }
 }
