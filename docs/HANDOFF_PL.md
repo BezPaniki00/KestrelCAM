@@ -1,6 +1,6 @@
 # KestrelCAM (baza: OpenMill) • przekazanie projektu 23.12.2026
 
-**Rebranding i licencja (23.12.2026):** projekt opublikowano pod nazwą **KestrelCAM** (`Bezpaniki/KestrelCAM`, wewnętrzne crate'y `openmill-*` zachowane dla kompatybilności). Licencja: **Apache-2.0** ([LICENSE](../LICENSE)) z obowiązkową atrybucją projektu bazowego **OpenMill** (`charlatanshost/OpenMill`, [NOTICE](../NOTICE)) oraz klauzulą **No-AI-Training / TDM Opt-Out** (art. 4 ust. 3 Dyrektywy UE 2019/790 DSM).
+**Rebranding i licencja (23.12.2026):** projekt opublikowano pod nazwą **KestrelCAM** (`BezPaniki00/KestrelCAM`, wewnętrzne crate'y `openmill-*` zachowane dla kompatybilności). Licencja: **Apache-2.0** ([LICENSE](../LICENSE)) z obowiązkową atrybucją projektu bazowego **OpenMill** (`charlatanshost/OpenMill`, [NOTICE](../NOTICE)) oraz klauzulą **No-AI-Training / TDM Opt-Out** (art. 4 ust. 3 Dyrektywy UE 2019/790 DSM).
 
 **Audyt #2 — poprawki bezpieczeństwa CNC (23.12.2026):**
 - `cargo test --workspace --locked`: **687 zaliczonych, 0 błędów, 21 pominiętych** (+2 nowe testy regresji wobec 685).

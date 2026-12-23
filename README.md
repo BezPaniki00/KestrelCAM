@@ -169,7 +169,7 @@ Full developer extension guide is in [CONTRIBUTING.md](./CONTRIBUTING.md) and [G
 ### Build and Run
 ```bash
 # Clone the repository
-git clone https://github.com/Bezpaniki/KestrelCAM.git
+git clone https://github.com/BezPaniki00/KestrelCAM.git
 cd KestrelCAM
 
 # Build the workspace

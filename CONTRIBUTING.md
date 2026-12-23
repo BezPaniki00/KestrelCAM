@@ -26,7 +26,7 @@ OpenMill is a Rust workspace. To get started:
 
 ```bash
 # Clone and build
-git clone https://github.com/Bezpaniki/KestrelCAM.git
+git clone https://github.com/BezPaniki00/KestrelCAM.git
 cd OpenMill
 cargo build
 
