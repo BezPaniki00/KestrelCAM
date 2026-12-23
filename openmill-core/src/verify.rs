@@ -27,7 +27,7 @@ use crate::surface::error_budget::{
     mesh_f32_error_mm, nc_quantization_error_mm, ErrorBudget, ErrorBudgetReport, ErrorComponent,
 };
 use crate::tool::{holder_collision, Tool};
-use crate::toolpath::{MoveType, Toolpath};
+use crate::toolpath::Toolpath;
 use crate::{Job, Units};
 
 /// Severity of a verification finding.
@@ -401,7 +401,7 @@ fn check_below_part(tp: &Toolpath, tp_idx: usize, model: &WorkpieceModel, issues
     // analysis we can add later.
     let z_floor = model.aabb.mins.z as f64;
     for (i, p) in tp.points.iter().enumerate() {
-        if matches!(p.move_type, MoveType::Linear | MoveType::LeadIn) {
+        if p.move_type.is_cutting() {
             // 0.05 mm fudge so floating-point matches don't trip the check.
             if p.position.z < z_floor - 0.05 {
                 issues.push(
@@ -480,6 +480,7 @@ mod tests {
     use crate::model::{StockShape, WorkpieceModel};
     use crate::strategies::{ThreePlusTwo, ThreePlusTwoParams, ToolpathStrategy};
     use crate::tool::Tool;
+    use crate::toolpath::MoveType;
     use parry3d::math::Point as PPoint;
     use parry3d::shape::TriMesh;
 
@@ -514,6 +515,18 @@ mod tests {
                 margin: nalgebra::Vector3::new(2.0, 2.0, 2.0),
             },
         )
+    }
+
+    #[test]
+    fn audit_lead_out_below_floor_is_reported() {
+        let mut tp = Toolpath::new(1, crate::OperationType::Roughing, "exit");
+        let mut p = crate::ToolpathPoint::rapid(nalgebra::Point3::new(1., 0., -0.1));
+        p.move_type = MoveType::LeadOut;
+        p.feed_rate = 100.;
+        tp.points.push(p);
+        let mut issues = Vec::new();
+        check_below_part(&tp, 0, &unit_cube_model(), &mut issues);
+        assert_eq!(issues.len(), 1);
     }
 
     #[test]

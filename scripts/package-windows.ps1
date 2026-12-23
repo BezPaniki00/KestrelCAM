@@ -1,6 +1,7 @@
 # Package OpenMill Windows x64 portable bundle + SHA256SUMS manifest (Etap E15D)
 param(
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$AuditOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,30 +23,61 @@ if (-not (Test-Path $ExePath)) {
     throw "Executable not found at $ExePath (run without -SkipBuild first)"
 }
 
-$StageDir = Join-Path $Root "dist\staging\OpenMill-windows-x64"
-$ZipPath = Join-Path $Root "dist\OpenMill-windows-x64.zip"
-
-if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
-if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
-New-Item -ItemType Directory -Force -Path "$StageDir\scripts","$StageDir\docs" | Out-Null
-
-Copy-Item $ExePath "$StageDir\openmill.exe"
-Copy-Item "$Root\scripts\step_to_mesh.py" "$StageDir\scripts\step_to_mesh.py" -ErrorAction SilentlyContinue
-Copy-Item "$Root\README.md" "$StageDir\README.md" -ErrorAction SilentlyContinue
-Copy-Item "$Root\docs\STATUS_REALIZACJI_PL.md" "$StageDir\docs\STATUS_REALIZACJI_PL.md" -ErrorAction SilentlyContinue
-foreach ($dir in @("machines", "tools", "examples")) {
-    $src = Join-Path $Root $dir
-    if (Test-Path $src) {
-        Copy-Item $src (Join-Path $StageDir $dir) -Recurse -Force
+# The STEP adapter is compiled into the executable. Include its install list.
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$files = [ordered]@{'openmill.exe' = $ExePath}
+foreach ($name in @('LICENSE','README.md','GUIDE.md','docs/URUCHOMIENIE_PL.md',
+                    'docs/STATUS_REALIZACJI_PL.md','scripts/requirements-step.txt')) {
+    $files[$name] = Join-Path $Root $name
+}
+foreach ($dir in @('machines','tools','examples')) {
+    Get-ChildItem -LiteralPath (Join-Path $Root $dir) -File -Recurse | ForEach-Object {
+        $rel = $_.FullName.Substring($Root.Length + 1).Replace('\','/')
+        if ($rel -notmatch '(^|/)__pycache__/|\.pyc$|\.autosave\.json$') {
+            $files[$rel] = $_.FullName
+        }
     }
 }
 
-$Hashes = Get-ChildItem -Path $StageDir -Recurse -File | ForEach-Object {
-    $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
-    $rel = $_.FullName.Substring($StageDir.Length + 1).Replace("\", "/")
-    "$h  $rel"
-}
-Set-Content -Path "$StageDir\SHA256SUMS.txt" -Value $Hashes -Encoding UTF8
+# Build and verify in memory before touching the destination.
+$buffer = [IO.MemoryStream]::new()
+try {
+    $archive = [IO.Compression.ZipArchive]::new($buffer, 'Create', $true)
+    try {
+        $lines = foreach ($name in $files.Keys) {
+            $path = $files[$name]
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $path, $name)
+            "$hash  $name"
+        }
+        $writer = [IO.StreamWriter]::new($archive.CreateEntry('SHA256SUMS.txt').Open())
+        try { foreach ($line in $lines) { $writer.WriteLine($line) } }
+        finally { $writer.Dispose() }
+    } finally { $archive.Dispose() }
 
-Compress-Archive -Path "$StageDir\*" -DestinationPath $ZipPath -Force
-Write-Host "Packaged portable OpenMill bundle: $ZipPath"
+    $buffer.Position = 0
+    $archive = [IO.Compression.ZipArchive]::new($buffer, 'Read', $true)
+    try {
+        $reader = [IO.StreamReader]::new($archive.GetEntry('SHA256SUMS.txt').Open())
+        try { $manifest = $reader.ReadToEnd().TrimEnd() -split "\r?\n" }
+        finally { $reader.Dispose() }
+        if ($manifest.Count -ne $files.Count -or $archive.Entries.Count -ne $files.Count + 1) {
+            throw 'Unexpected package size or manifest length'
+        }
+        foreach ($line in $manifest) {
+            $expected, $name = $line -split '  ', 2
+            $stream = $archive.GetEntry($name).Open()
+            try { $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+            finally { $stream.Dispose() }
+            if ($actual -ne $expected) { throw "Checksum mismatch for $name" }
+        }
+    } finally { $archive.Dispose() }
+    Write-Host "Verified $($files.Count) files in $($buffer.Length) bytes"
+    if (-not $AuditOnly) {
+        $ZipPath = Join-Path $Root 'dist\OpenMill-windows-x64.zip'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $ZipPath))
+        [IO.File]::WriteAllBytes($ZipPath, $buffer.ToArray())
+        Write-Host "Packaged portable OpenMill bundle: $ZipPath"
+    }
+} finally { $buffer.Dispose() }

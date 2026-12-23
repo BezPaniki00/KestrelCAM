@@ -209,22 +209,25 @@ impl MachineSweep {
                 (maxs[1] - mins[1]) * 0.5,
                 (maxs[2] - mins[2]) * 0.5,
             ];
-            if half.into_iter().all(|h| h.is_finite() && h > 1e-6) {
-                let center = [
-                    (mins[0] + maxs[0]) * 0.5 - self.project_origin.x,
-                    (mins[1] + maxs[1]) * 0.5 - self.project_origin.y,
-                    (mins[2] + maxs[2]) * 0.5 - self.project_origin.z,
-                ];
-                let stock = Fixture::new_box("Stock", half, center);
-                let support = FixtureSupport::from_fixture(&stock)?;
-                let radius = support.radius_about(pivot);
-                obstacles.push(WorkpieceObstacle {
-                    name: "Stock".into(),
-                    support,
-                    center: Point3::from(center),
-                    radius,
-                });
-            }
+            ensure!(
+                half.into_iter().all(|h| h.is_finite() && h > 0.),
+                "Invalid stock bounds for machine collision checks"
+            );
+            let center = [
+                mins[0] + half[0] - self.project_origin.x,
+                mins[1] + half[1] - self.project_origin.y,
+                mins[2] + half[2] - self.project_origin.z,
+            ];
+            let stock = Fixture::new_box("Stock", half, center);
+            let support = FixtureSupport::from_fixture(&stock)?;
+            let radius = support.radius_about(pivot);
+            ensure!(radius.is_finite(), "Invalid stock radius for machine collision checks");
+            obstacles.push(WorkpieceObstacle {
+                name: "Stock".into(),
+                support,
+                center: Point3::from(center),
+                radius,
+            });
         }
         self.workpiece = obstacles;
         Ok(())
@@ -718,6 +721,27 @@ mod tests {
         assert_eq!(hit.body_name, "Spindle housing");
         assert_eq!(hit.other_body, Some((0, "Column".into())));
         assert_eq!(hit.kind, FixtureContactKind::Feed);
+    }
+
+    #[test]
+    fn invalid_stock_cannot_silently_disable_spindle_head_checks() {
+        let mut machine = default_trunnion_config();
+        machine.geometry.bodies = vec![MachineBody {
+            mount: MachineMount::SpindleHead,
+            solid: Fixture::new_cylinder("Head", 2., 4., [0., 0., 10.]),
+            check_tool: false,
+            check_workpiece: true,
+        }];
+        let table = TableTable::new(machine).unwrap();
+        let mut sweep = MachineSweep::new(&table, Vector3::new(10., 0., 0.)).unwrap();
+        sweep.set_workpiece_bounds(&table, &[], Some(([9., -1., 9.], [11., 1., 11.]))).unwrap();
+        for high in [0., -1., f64::NAN, f64::INFINITY] {
+            assert!(sweep.set_workpiece_bounds(&table, &[], Some(([0.; 3], [1., 1., high]))).is_err());
+            assert!(sweep.has_head_checks());
+        }
+        let err = sweep.check_head(&table, [-10.,0.,0.,0.,0.], [10.,0.,0.,0.,0.],
+            TipFrame::Machine, MotionEnvelope::Linear).unwrap_err();
+        assert_eq!(err.downcast_ref::<MachineContact>().unwrap().workpiece_part.as_deref(), Some("Stock"));
     }
 
     #[test]

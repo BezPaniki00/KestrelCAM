@@ -1303,6 +1303,27 @@ fn step_sim_move_advances_and_rewinds_by_single_toolpath_point() {
     assert_eq!(app.sim_progress, 1.0);
 }
 
+#[test]
+fn step_sim_move_forward_during_catchup_never_rewinds_target() {
+    let mut app = OpenMillApp::initial_state(None, None);
+    let mut path = openmill_core::Toolpath::new(1, openmill_core::OperationType::Contour, "cut");
+    for x in 0..5 {
+        path.points.push(openmill_core::ToolpathPoint::rapid(
+            nalgebra::Point3::new(x as f64, 0.0, 0.0),
+        ));
+    }
+    app.toolpaths = vec![vec![path]];
+    app.selected_op = Some(0);
+    app.sim_op_idx = Some(0);
+    app.view_mode = ViewMode::Simulation;
+    // GPU voxel carving is still catching up from 0.0 toward requested target 0.5.
+    app.sim_progress = 0.5;
+    app.sim_prev_progress = 0.0;
+
+    app.step_sim_move(1);
+    assert!((app.sim_progress - 0.75).abs() < 1e-6);
+}
+
 impl OpenMillApp {
     fn replace_document(
         &mut self,
@@ -1412,7 +1433,7 @@ impl OpenMillApp {
             return;
         }
         let max_idx = (total_points - 1) as isize;
-        let current = (self.displayed_sim_progress() * max_idx as f32).round() as isize;
+        let current = (self.sim_progress * max_idx as f32).round() as isize;
         let next = (current + delta).clamp(0, max_idx) as usize;
         self.sim_progress = next as f32 / max_idx as f32;
         self.sim_playback_progress = f64::from(self.sim_progress);

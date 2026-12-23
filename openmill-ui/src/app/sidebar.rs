@@ -1645,6 +1645,12 @@ impl OpenMillApp {
                         ui.selectable_value(&mut op.leads.kind, LeadKind::Arc, "Arc");
                     });
                 if op.leads.kind != LeadKind::None {
+                    ui.checkbox(&mut op.leads.limit_to_stock_xy, tr(lang,
+                        "Ogranicz oś najazdu i odjazdu do prostokąta XY półfabrykatu",
+                        "Keep lead centreline inside stock XY bounding box"))
+                        .on_hover_text(tr(lang,
+                            "Sprawdza położenie osi w prostokącie. Nie uwzględnia promienia frezu, otworów ani kształtu detalu.",
+                            "Checks the axis in the bounding rectangle. Excludes cutter radius, holes and part contours."));
                     let len_prefix = if op.leads.kind == LeadKind::Arc { "R: " } else { "Len: " };
                     ui.add(
                         egui::DragValue::new(&mut op.leads.length_mm)

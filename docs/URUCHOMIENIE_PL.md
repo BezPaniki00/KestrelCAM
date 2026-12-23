@@ -14,6 +14,8 @@ W Eksploratorze plików możesz otworzyć `Start-OpenMill.bat`. Launcher domyśl
 
 ## Na innym komputerze
 
+W paczce przenośnej uruchom `openmill.exe` z rozpakowanego katalogu. Do importu STEP potrzebne jest także środowisko Pythona z zależnościami z `scripts/requirements-step.txt`. Polecenia kompilacji poniżej dotyczą wersji ze źródeł.
+
 Zainstaluj Rust i odpowiedni toolchain Windows, Python 3.11/3.12 oraz sterownik GPU obsługujący wgpu. Następnie:
 
 ```powershell
@@ -64,6 +66,10 @@ Profil 2D przekształca łuki w odcinki przed wyliczeniem ścieżki. Obecny eksp
 
 W **Obróbce CAM** kliknij **Pokaż wynik obróbki**, żeby obejrzeć gotową powierzchnię. W menu **Widok** dobierzesz materiał podglądu, powiększysz miejsce frezowania i włączysz pomiary, model odniesienia lub kolory operacji. Po zatrzymaniu symulacji możesz włączyć również widok frezu.
 
+## Najazdy i odjazdy
+
+Dla strategii obsługujących wspólne wejścia w sekcji **Wejście / Wyjście** możesz ograniczyć przebieg osi narzędzia na najazdach i odjazdach do prostokąta XY półfabrykatu. Opcja jest domyślnie wyłączona i zapisywana w OMP. Kontrola uwzględnia połączenie z torem cięcia. Nie obejmuje promienia frezu, otworów ani dokładnego kształtu półfabrykatu. Pionowy lub zerowy odcinek przy połączeniu nie wyznacza kierunku XY. W takim przypadku zmień wejście albo wyłącz wspólne najazdy.
+
 ## Biblioteka narzędzi
 
 - **Import v1** wczytuje z JSON narzędzia z przypisaniami T dla nazwy maszyny projektu. Pozostawia pozostałe numery w projekcie. Konflikt z używanym narzędziem lub kalibracją Z przerywa cały import. Numer T użyty w operacji, w tym do czyszczenia lub wykańczania, jest chroniony przed zmianą i usunięciem.
@@ -102,6 +108,8 @@ Implementacja stosuje raster z głębokością wyliczoną z odległości od tła
 Rzutowanie wybiera najwyższą powierzchnię w kierunku −Z, zachowuje pionową głębokość i pionową oś frezu. Nie zachowuje stałej szerokości mierzonej po zakrzywionej powierzchni; nie obejmuje podcięć, projekcji po normalnych ani mapowania UV. Weryfikacja jest próbkowana i nie zawiera pełnej kompensacji kontaktu całej bryły frezu na krzywiźnie. Dokładniejszy tryb normalny/UV opisano w specyfikacji jako dalszy rozwój.
 
 ## Testy
+
+W Windows polecenie `./scripts/package-windows.ps1 -SkipBuild -AuditOnly` tworzy paczkę z istniejącego Release w pamięci, odczytuje manifest i sprawdza każdą sumę SHA-256. Plik ZIP w `dist` pozostaje bez zmian. Bez `-AuditOnly` skrypt zapisuje paczkę, zastępując poprzedni ZIP. Przed dystrybucją sprawdź zawartość katalogów `machines`, `tools` i `examples`.
 
 ```powershell
 ./scripts/test.ps1 -Step

@@ -20,11 +20,17 @@ if (Test-Path -LiteralPath $reportPath) {Remove-Item -LiteralPath $reportPath}
 $smokeArgs=@('--smoke-test',('"'+$bundlePath+'"'),('"'+$outputPath+'"'))
 $executable=Join-Path $projectRoot 'target/debug/openmill.exe'
 $previousVectorSource=$env:OPENMILL_SMOKE_VECTOR_SOURCE
+$previousAppData=$env:APPDATA
+$smokeAppData=Join-Path $outputPath 'AppData'
+New-Item -ItemType Directory -Path $smokeAppData -Force | Out-Null
 try {
+    $env:APPDATA=$smokeAppData
     if ($VectorSource) {$env:OPENMILL_SMOKE_VECTOR_SOURCE=(Resolve-Path -LiteralPath $VectorSource).Path}
     else {Remove-Item -LiteralPath Env:OPENMILL_SMOKE_VECTOR_SOURCE -ErrorAction SilentlyContinue}
     $process=Start-Process -FilePath $executable -ArgumentList $smokeArgs -WorkingDirectory $projectRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $outputPath 'stdout.log') -RedirectStandardError (Join-Path $outputPath 'stderr.log') -PassThru
 } finally {
+    if ($null -eq $previousAppData) {Remove-Item -LiteralPath Env:APPDATA -ErrorAction SilentlyContinue}
+    else {$env:APPDATA=$previousAppData}
     if ($null -eq $previousVectorSource) {Remove-Item -LiteralPath Env:OPENMILL_SMOKE_VECTOR_SOURCE -ErrorAction SilentlyContinue}
     else {$env:OPENMILL_SMOKE_VECTOR_SOURCE=$previousVectorSource}
 }

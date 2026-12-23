@@ -59,6 +59,9 @@ pub struct LeadConfig {
     /// the effective step count is raised as needed to stay within tolerance.
     #[serde(default)]
     pub max_chord_error_mm: Option<f64>,
+    /// Limit the lead centreline to the stock's XY bounding rectangle.
+    #[serde(default)]
+    pub limit_to_stock_xy: bool,
 }
 
 impl Default for LeadConfig {
@@ -69,13 +72,14 @@ impl Default for LeadConfig {
             angle_deg: 5.0,
             arc_steps: 8,
             max_chord_error_mm: None,
+            limit_to_stock_xy: false,
         }
     }
 }
 
 impl LeadConfig {
     pub fn is_active(&self) -> bool {
-        self.kind != LeadKind::None && self.length_mm > 1e-6
+        self.kind != LeadKind::None
     }
 
     /// Maximum chord deviation (sagitta) of the quarter-circle arc lead [mm].
@@ -162,6 +166,9 @@ pub fn apply_leads_within_bounds(
     if lead.kind == LeadKind::None {
         return Ok(());
     }
+    super::cancellation::checkpoint()?;
+    ensure!(!lead.limit_to_stock_xy || allowed_xy.is_some(), "Missing stock bounds for constrained lead");
+    ensure!(tp.points.len() <= MAX_LEAD_POINTS, "Input exceeds lead point limit");
     ensure!(
         lead.length_mm.is_finite() && lead.length_mm > 0.,
         "Lead length must be positive"
@@ -209,6 +216,7 @@ pub fn apply_leads_within_bounds(
         .fold(None::<f64>, |acc, z| Some(acc.map_or(z, |m| m.max(z))));
     let mut result = build_with_leads(tp, lead, effective_arc_steps, clearance_z, allowed_xy)?;
     super::blocks::relink_fixed(&mut result)?;
+    super::cancellation::checkpoint()?;
     *tp = result;
     Ok(())
 }
@@ -259,6 +267,9 @@ fn build_with_leads(
     let mut orig_pos = Vec::with_capacity(n);
 
     for i in 0..n {
+        if i % 256 == 0 {
+            super::cancellation::checkpoint()?;
+        }
         let p = &tp.points[i];
         let cur_axis = p.orientation.into_inner();
         let cur_is_cut = matches!(
@@ -273,7 +284,8 @@ fn build_with_leads(
             if prev_is_rapid && is_vertical(&cur_axis) && is_vertical(&prev.orientation.into_inner())
             {
                 if let Some(next_cut) = following_cut(&tp.points, i) {
-                    let dir = cut_direction(&p.position, &tp.points[next_cut].position);
+                    validate_lead_point(p, clearance_z, allowed_xy)?;
+                    let dir = cut_direction(&p.position, &tp.points[next_cut].position)?;
                     let leads = build_lead_in(&p.position, &dir, p.feed_rate, &effective_lead);
                     ensure!(
                         out.len().saturating_add(leads.len()).saturating_add(1) <= MAX_LEAD_POINTS,
@@ -301,7 +313,8 @@ fn build_with_leads(
             if next_is_rapid && is_vertical(&cur_axis) && is_vertical(&next.orientation.into_inner())
             {
                 if let Some(prev_cut) = preceding_cut(&tp.points, i) {
-                    let dir = cut_direction(&tp.points[prev_cut].position, &p.position);
+                    validate_lead_point(p, clearance_z, allowed_xy)?;
+                    let dir = cut_direction(&tp.points[prev_cut].position, &p.position)?;
                     let leads = build_lead_out(&p.position, &dir, p.feed_rate, &effective_lead);
                     ensure!(
                         out.len().saturating_add(leads.len()) <= MAX_LEAD_POINTS,
@@ -336,16 +349,14 @@ fn following_cut(points: &[ToolpathPoint], idx: usize) -> Option<usize> {
     (idx + 1 < points.len() && super::blocks::is_cut(points[idx + 1].move_type)).then_some(idx + 1)
 }
 
-/// 2-D horizontal cut direction (XY only). Returns the +X direction if the
-/// two points are vertically aligned — better than a zero vector that would
-/// collapse the lead onto the entry point.
-fn cut_direction(from: &Point3<f64>, to: &Point3<f64>) -> Vector3<f64> {
+/// A vertical edge has no XY tangent. Never add an arbitrary lateral cut.
+fn cut_direction(from: &Point3<f64>, to: &Point3<f64>) -> Result<Vector3<f64>> {
     let mut d = to - from;
     d.z = 0.0;
-    if d.norm_squared() < 1e-9 {
-        return Vector3::new(1.0, 0.0, 0.0);
-    }
-    d.normalize()
+    let length = d.norm();
+    ensure!(length.is_finite() && length > 1e-9,
+        "No XY tangent for common lead. Disable the lead or change the entry/exit path");
+    Ok(d / length)
 }
 
 /// Build the points of an opt-in lead-in ending exactly at `entry`. The
@@ -500,7 +511,7 @@ mod tests {
             let mut tp = simple_path();
             tp.points[1].feed_rate = 0.0123;
             tp.points[2].feed_rate = 0.0254;
-            let lead = LeadConfig { kind, length_mm: 2., angle_deg: 10., arc_steps: 8, max_chord_error_mm: None };
+            let lead = LeadConfig { kind, angle_deg: 10., ..Default::default() };
             apply_leads(&mut tp, &lead).unwrap();
             let mut seen = [false; 2];
             for p in &tp.points {
@@ -537,6 +548,7 @@ mod tests {
             angle_deg: 10.0,
             arc_steps: 0,
             max_chord_error_mm: None,
+            ..Default::default()
         };
         apply_leads(&mut tp, &lead).unwrap();
         // Lead-in adds one point before the cut entry, lead-out adds one
@@ -563,6 +575,7 @@ mod tests {
             angle_deg: 0.0,
             arc_steps: 8,
             max_chord_error_mm: None,
+            ..Default::default()
         };
         apply_leads(&mut tp, &lead).unwrap();
         // Arc emits (steps - 1) = 7 lead-in points + 7 lead-out points.
@@ -613,6 +626,7 @@ mod tests {
                 angle_deg: 10.0,
                 arc_steps: 0,
                 max_chord_error_mm: None,
+                ..Default::default()
             },
         );
         assert!(result.is_err());
@@ -634,6 +648,7 @@ mod tests {
             angle_deg: 0.0,
             arc_steps: 4,
             max_chord_error_mm: Some(tol),
+            ..Default::default()
         };
         let min_steps = LeadConfig::min_arc_steps_for_tolerance(radius, tol).unwrap();
         assert!(min_steps > 4, "expected auto-subdivision beyond 4 steps");
@@ -668,10 +683,47 @@ mod tests {
             angle_deg: 0.0,
             arc_steps: 8,
             max_chord_error_mm: None,
+            ..Default::default()
         };
         let err = apply_leads(&mut tp, &lead).unwrap_err();
         assert!(err.to_string().contains("clearance plane"));
         assert_eq!(tp.points.len(), before);
+    }
+
+    #[test]
+    fn audit_lead_vertical_segment_never_invents_a_side_cut() {
+        let mut tp = simple_path();
+        tp.points[2].position = Point3::new(0., 0., -1.);
+        let original = serde_json::to_vec(&tp).unwrap();
+        for kind in [LeadKind::Ramp, LeadKind::Arc] {
+            assert!(apply_leads(&mut tp, &LeadConfig { kind, ..Default::default() }).is_err());
+            assert_eq!(serde_json::to_vec(&tp).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn audit_lead_contact_bounds_include_both_pivots() {
+        let mut tp = simple_path();
+        tp.points[3].position.x = 0.5;
+        let lead = LeadConfig { kind: LeadKind::Ramp, ..Default::default() };
+        // Both inserted ends are inside, but the entry pivot is outside.
+        tp.points[1].position.x = 0.8;
+        tp.points[2].position.x = 0.9;
+        tp.points[3].move_type = MoveType::Linear;
+        tp.points[3].feed_rate = 800.;
+        tp.points[3].position.z = 0.;
+        tp.points.push(rapid([0.5, 0., 5.]));
+        assert!(apply_leads_within_bounds(&mut tp, &lead, Some(([-2.,-1.],[0.6,1.]))).is_err());
+    }
+
+    #[test]
+    fn audit_lead_cancellation_is_transactional() {
+        let mut tp = simple_path();
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let lead = LeadConfig { kind: LeadKind::Arc, ..Default::default() };
+        let result = super::super::cancellation::with_cancel_flag(flag, || apply_leads(&mut tp, &lead));
+        assert!(result.is_err());
+        assert_eq!(tp.points.len(), 4);
     }
 
     #[test]
@@ -684,6 +736,7 @@ mod tests {
             angle_deg: 10.0,
             arc_steps: 8,
             max_chord_error_mm: None,
+            ..Default::default()
         };
         // Lead-in starts at x = -2.0, lead-out ends at x = 12.0
         let err = apply_leads_within_bounds(&mut tp, &lead, Some(([0.0, -5.0], [15.0, 5.0])))
@@ -705,6 +758,7 @@ mod tests {
             angle_deg: 10.0,
             arc_steps: 8,
             max_chord_error_mm: None,
+            ..Default::default()
         };
         apply_leads(&mut tp, &lead).unwrap();
         let spans = tp.machining_passes().expect("machining passes preserved");

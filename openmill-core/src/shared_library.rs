@@ -144,7 +144,15 @@ impl SharedLibraryPackage {
             self.package_id
         );
         incoming_lib.validate()?;
+        self.verify_integrity()?;
+        // A conflict between two valid magazines may surface only at seal time.
+        let mut candidate = self.clone();
+        let report = candidate.merge_entries(incoming_lib, incoming_materials)?;
+        *self = candidate;
+        Ok(report)
+    }
 
+    fn merge_entries(&mut self, incoming_lib: &ToolLibraryDocument, incoming_materials: &[Material]) -> Result<MergeReport> {
         let mut report = MergeReport::default();
 
         let existing_tools: HashSet<String> = self
@@ -285,6 +293,25 @@ mod tests {
         // Mutating a field without re-sealing must break verify_integrity
         pkg.library.tools[0].name = "Tampered Name".into();
         assert!(pkg.verify_integrity().is_err());
+    }
+
+    #[test]
+    fn rejected_assignment_merge_preserves_all_local_data() {
+        let mut original = sample_doc("t1", "Local");
+        original.assignments.push(crate::MachineToolAssignment {
+            machine_id: "router".into(), tool_uid: "t1".into(), t_number: 1,
+            assembly_id: None, tool_change_gcode: None,
+        });
+        let mut incoming = original.clone();
+        incoming.assignments[0].t_number = 2;
+        incoming.tools.extend(sample_doc("t2", "New").tools);
+        let mut local = SharedLibraryPackage::new("local", "1", LibraryAccessMode::Editable,
+            "shop", original, vec![]).unwrap();
+        let before = serde_json::to_vec(&local).unwrap();
+        assert!(local.merge_non_destructive(&incoming, &[]).is_err());
+        assert_eq!(local.library.tools.len(), 1);
+        assert_eq!(serde_json::to_vec(&local).unwrap(), before);
+        local.verify_integrity().unwrap();
     }
 
     #[test]

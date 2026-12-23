@@ -1,4 +1,19 @@
-# OpenMill • przekazanie projektu 22.12.2026
+# OpenMill • przekazanie projektu 23.12.2026
+
+**Audyt testów i poprawki (23.12.2026):**
+- `cargo test --workspace --locked`: **685 zaliczonych, 0 błędów, 21 pominiętych** (20/20 testów ignorowanych uruchomiono jawnie + 1 ignorowany doc-test w `traits.rs`).
+- Testy sprzętowe GPU (Vulkan): **8/8 zaliczonych**.
+- Testy STEP/OCP: `step_import` **9/9**, `step_timeout_reaps_adapter_before_retry` **1/1**, UI `step_import_preserves_old_model_and_cam_until_success` **1/1**, `step_bundle_roundtrip_preserves_source` **1/1**, `scripts/test_step_adapter.py` **1/1**.
+- Kompilator i liny: `rustc` **0 ostrzeżeń**, `clippy` (`correctness`/`suspicious`) **0 ostrzeżeń**.
+- Paczka przenośna (`scripts/package-windows.ps1 -SkipBuild -AuditOnly`, PowerShell 5.1): **Verified 73 files in 15 099 652 bytes**.
+- Test GUI smoke (Release, izolowane `APPDATA`): rozeta `passed=True`, `1743` ścieżki, `15 489` pkt, `100%`, `7/7` postów. `check_floor.py` na płaskim dnie: `804 730` próbek GPU, maks. resztka `0.012432 mm`.
+- Naprawione błędy z audytu:
+  1. `scripts/package-windows.ps1` — brakujące `Add-Type -AssemblyName System.IO.Compression` na Windows PowerShell 5.1.
+  2. `openmill-ui/src/viewport.rs` — wyrównanie rysowanej ścieżki CAM do indeksu punktu przy wielu ścieżkach i postojach `MoveType::Dwell` (`toolpath_draw_vertex_count`, test regresji + korekta zaokrąglania `f32` `+ 1e-6`).
+  3. `openmill-ui/src/app/mod.rs` — `step_sim_move` korzysta z `sim_progress`, aby klikanie `◀`/`▶` podczas doganiania GPU nie cofało celu.
+  4. `openmill-post/src/streamer.rs` — `canonical_g_word` zachowuje `G0`/`G00` → `"G0"`, odrzuca błędne/nienumeryczne słowa `G` i normalizuje `expected_offset` (`G054` ↔ `G54`, `G59.10` ↔ `G59.1`).
+  5. `scripts/smoke-test.ps1` — izolacja `APPDATA` procesu testowego do podkatalogu raportu.
+  *(Dodatkowo włączono do commitu wcześniejsze 10 niezatwierdzonych plików po audycie: m.in. atomowość `shared_library.rs`, `checkpoint()` w `outline_vcarve.rs`, twardą walidację `machine_sweep.rs`, opcję `limit_to_stock_xy` i brak bocznego cięcia dla odcinków pionowych w `leads.rs`, sprawdzanie `is_cutting()` dla `LeadOut` w `verify.rs`, kompaktowe parsowanie bloków i blokadę wznowienia po `ALARM` w `streamer.rs` oraz `package-windows.ps1 -AuditOnly`.)*
 
 **Naprawa symulacji „ruch po ruchu”, pełne testy funkcjonalne i publikacja open-source (21–22.12.2026):**
 - `cargo test --workspace --locked`: **674 zaliczonych, 0 błędów, 21 pominiętych** (+3 nowe testy regresji symulacji i kolejności gałęzi `Outline V-Carve`).

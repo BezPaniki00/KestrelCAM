@@ -414,7 +414,7 @@ impl OutlineVCarve {
                 bit.tip_diameter == 0. || branch.points.iter().any(|point| point.depth > 0.)
             })
             .collect();
-        for (index, (branch, branch_passes)) in join_medial_branches(branches, p.step_down)
+        for (index, (branch, branch_passes)) in join_medial_branches(branches, p.step_down)?
             .into_iter()
             .enumerate()
         {
@@ -508,7 +508,7 @@ fn depth_pass_count(depth: f64, step: f64) -> usize {
 fn join_medial_branches(
     branches: Vec<DepthPolyline>,
     step_down: f64,
-) -> Vec<(VecDeque<DepthPoint>, usize)> {
+) -> anyhow::Result<Vec<(VecDeque<DepthPoint>, usize)>> {
     let node = |point: &DepthPoint, passes| {
         let bits = |value: f64| if value == 0. { 0 } else { value.to_bits() };
         (
@@ -521,6 +521,7 @@ fn join_medial_branches(
     let mut endpoints = BTreeMap::<_, VecDeque<(usize, bool)>>::new();
     let mut unused = Vec::with_capacity(branches.len());
     for (index, branch) in branches.into_iter().enumerate() {
+        crate::toolpath::cancellation::checkpoint()?;
         let depth = branch.points.iter().map(|p| p.depth).fold(0., f64::max);
         let passes = depth_pass_count(depth, step_down);
         for (at_start, point) in [
@@ -582,9 +583,10 @@ fn join_medial_branches(
 /// validated medial segments and depths.
 fn order_medial_chains_nearest_neighbor(
     chains: Vec<(VecDeque<DepthPoint>, usize)>,
-) -> Vec<(VecDeque<DepthPoint>, usize)> {
+) -> anyhow::Result<Vec<(VecDeque<DepthPoint>, usize)>> {
+    crate::toolpath::cancellation::checkpoint()?;
     if chains.len() <= 1 {
-        return chains;
+        return Ok(chains);
     }
     let dist_sq = |a: [f64; 2], b: [f64; 2]| {
         let dx = a[0] - b[0];
@@ -638,6 +640,7 @@ fn order_medial_chains_nearest_neighbor(
         ordered.push(first);
 
         for _ in 1..remaining.len() {
+            crate::toolpath::cancellation::checkpoint()?;
             let current_tail = prev_tail.unwrap();
             let mut best_idx = 0usize;
             let mut best_reverse = false;
@@ -669,7 +672,7 @@ fn order_medial_chains_nearest_neighbor(
             ordered.push(next);
         }
     }
-    ordered
+    Ok(ordered)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -770,7 +773,7 @@ mod tests {
                 branch(3., 5., 0.9),
             ],
             0.5,
-        );
+        ).unwrap();
         assert_eq!(chains.len(), 3);
         let (points, passes) = &chains[0];
         assert_eq!(*passes, 1);
@@ -1162,7 +1165,11 @@ mod tests {
             })
             .sum();
 
-        let ordered = join_medial_branches(branches, 1.0);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let cancelled = crate::toolpath::cancellation::with_cancel_flag(flag, ||
+            order_medial_chains_nearest_neighbor(Vec::new()));
+        assert!(cancelled.is_err());
+        let ordered = join_medial_branches(branches, 1.0).unwrap();
         assert_eq!(ordered.len(), 6);
         let ordered_rapid: f64 = ordered
             .windows(2)

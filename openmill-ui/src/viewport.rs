@@ -577,6 +577,8 @@ pub struct Viewport {
 
     path_buffer: Option<wgpu::Buffer>,
     path_count: u32,
+    path_total_points: usize,
+    path_segment_points: Vec<usize>,
     pub plan_tools: Vec<u32>,
     pub plan_only_tool: Option<u32>,
     pub plan_links: bool,
@@ -1010,6 +1012,8 @@ impl Viewport {
             tool_count: 0,
             path_buffer: None,
             path_count: 0,
+            path_total_points: 0,
+            path_segment_points: Vec::new(),
             plan_tools: Vec::new(),
             plan_only_tool: None,
             plan_links: true,
@@ -1796,6 +1800,8 @@ impl Viewport {
         tools: &[openmill_core::Tool],
     ) {
         let mut v = Vec::new();
+        let mut seg_points = Vec::new();
+        let mut offset = 0usize;
         // Test whether a tool-tip point lies within (or just outside) the
         // stock envelope. Tip above the stock top counts as definitely
         // not cutting; tip outside the XY footprint by more than the tool
@@ -1867,7 +1873,9 @@ impl Viewport {
                     } else { color },
                     color,
                 });
+                seg_points.push(offset + i + 1);
             }
+            offset += tp.points.len();
         }
 
         if self.plan_tools != plan_tools || self.path_count != v.len() as u32 {
@@ -1876,6 +1884,8 @@ impl Viewport {
         }
         self.plan_tools = plan_tools;
         self.path_count = v.len() as u32;
+        self.path_total_points = offset;
+        self.path_segment_points = seg_points;
         if v.is_empty() {
             self.path_buffer = None;
             return;
@@ -2258,8 +2268,12 @@ impl Viewport {
                 let draw_count = if params.show_full_path {
                     self.path_count
                 } else {
-                    let c = (self.path_count as f32 * params.sim_progress) as u32;
-                    c - (c % 2)
+                    toolpath_draw_vertex_count(
+                        &self.path_segment_points,
+                        self.path_total_points,
+                        params.sim_progress,
+                    )
+                    .min(self.path_count)
                 };
 
                 if params.show_mesh && draw_count > 0 {
@@ -3138,4 +3152,44 @@ fn build_stock_wireframe_vertices(
         }
     }
     v
+}
+
+fn toolpath_draw_vertex_count(
+    segment_end_points: &[usize],
+    total_points: usize,
+    sim_progress: f32,
+) -> u32 {
+    if segment_end_points.is_empty() || total_points < 2 || !sim_progress.is_finite() {
+        return 0;
+    }
+    let current_point =
+        (f64::from(sim_progress.clamp(0.0, 1.0)) * (total_points - 1) as f64 + 1e-6).floor()
+            as usize;
+    let segments = segment_end_points.partition_point(|&end_pt| end_pt <= current_point);
+    (segments * 2) as u32
+}
+
+#[cfg(test)]
+mod path_sync_tests {
+    use super::toolpath_draw_vertex_count;
+
+    #[test]
+    fn toolpath_draw_vertex_count_stays_aligned_across_multiple_paths_and_dwells() {
+        // Two paths:
+        //   path 0: points 0, 1, 2 (dwell at 2), 3 => emitted ends: [1, 3]
+        //   path 1: points 4, 5, 6                 => emitted ends: [5, 6]
+        // Total points = 7 (max index = 6). No segment across boundary 3->4 or dwell 1->2.
+        let ends = [1usize, 3, 5, 6];
+        assert_eq!(toolpath_draw_vertex_count(&ends, 7, 0.0), 0);
+        assert_eq!(toolpath_draw_vertex_count(&ends, 7, 1.0 / 6.0), 2);
+        // At dwell point 2, still only the first segment (0->1) is drawn.
+        assert_eq!(toolpath_draw_vertex_count(&ends, 7, 2.0 / 6.0), 2);
+        assert_eq!(toolpath_draw_vertex_count(&ends, 7, 3.0 / 6.0), 4);
+        // At start of second path (point 4), no cross-path chord is drawn.
+        assert_eq!(toolpath_draw_vertex_count(&ends, 7, 4.0 / 6.0), 4);
+        assert_eq!(toolpath_draw_vertex_count(&ends, 7, 5.0 / 6.0), 6);
+        assert_eq!(toolpath_draw_vertex_count(&ends, 7, 1.0), 8);
+        assert_eq!(toolpath_draw_vertex_count(&ends, 7, f32::NAN), 0);
+        assert_eq!(toolpath_draw_vertex_count(&[], 0, 0.5), 0);
+    }
 }

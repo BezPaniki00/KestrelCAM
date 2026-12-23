@@ -596,11 +596,20 @@ fn dispatch_in_sequence(
     }
 
     if op.leads.is_active() {
-        for tp in &mut paths {
-            openmill_core::apply_leads(tp, &op.leads)?;
-        }
+        apply_operation_leads(op, model, &mut paths)?;
     }
     Ok(paths)
+}
+
+fn apply_operation_leads(op: &Operation, model: &WorkpieceModel, paths: &mut [Toolpath]) -> anyhow::Result<()> {
+    let bounds = op.leads.limit_to_stock_xy.then(|| {
+        let b = model.stock_aabb();
+        ([b.mins.x as f64, b.mins.y as f64], [b.maxs.x as f64, b.maxs.y as f64])
+    });
+    for path in paths {
+        openmill_core::apply_leads_within_bounds(path, &op.leads, bounds)?;
+    }
+    Ok(())
 }
 
 fn dispatch_strategy(
@@ -1027,6 +1036,36 @@ mod tests {
         job.operations.push(serde_json::from_value(serde_json::json!({"name":"image engraving","tool_id":1,"strategy":"Projected V-Carve","params":params,"spindle_speed":12000.,"enabled":true})).unwrap());
         (job, model)
     }
+    #[test]
+    fn lead_bounds_are_optional_and_use_the_project_stock() {
+        let (mut job, model) = setup();
+        let op = &mut job.operations[0];
+        op.leads.kind = openmill_core::LeadKind::Ramp;
+        op.leads.length_mm = 2.;
+        let b = model.stock_aabb();
+        let mut path = Toolpath::new(1, openmill_core::OperationType::Roughing, "lead");
+        for (x,z) in [(1.,5.), (1.,0.), (3.,0.), (3.,5.)] {
+            let mut p = openmill_core::ToolpathPoint::rapid(nalgebra::Point3::new(
+                b.mins.x as f64 + x, b.center().y as f64, z));
+            if z == 0. {
+                p.move_type = openmill_core::MoveType::Linear;
+                p.feed_rate = 100.;
+            }
+            path.points.push(p);
+        }
+        apply_operation_leads(op, &model, &mut [path.clone()]).unwrap();
+        op.leads.limit_to_stock_xy = true;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("leads.omp");
+        crate::bundle::save_bundle(&file, &job, None).unwrap();
+        let mut restored = crate::bundle::load_bundle(&file).unwrap().job;
+        let op = &mut restored.operations[0];
+        let err = apply_operation_leads(op, &model, &mut [path.clone()]).unwrap_err();
+        assert!(err.to_string().contains("allowed XY contact area"));
+        op.leads.length_mm = 0.5;
+        apply_operation_leads(op, &model, &mut [path]).unwrap();
+    }
+
     #[test]
     fn dispatch_and_worker_generate_embedded_image() {
         let (job, model) = setup();

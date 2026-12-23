@@ -139,11 +139,15 @@ impl<T: MachineTransport> GrblStreamer<T> {
 
     pub fn feed_hold(&mut self) -> Result<()> {
         self.transport.write_byte(b'!')?;
-        self.state = StreamState::Hold;
+        if !matches!(self.state, StreamState::Alarm | StreamState::Disconnected) {
+            self.state = StreamState::Hold;
+        }
         Ok(())
     }
 
     pub fn cycle_start(&mut self) -> Result<()> {
+        ensure!(!matches!(self.state, StreamState::Alarm | StreamState::Disconnected),
+            "Cannot resume after an alarm or disconnect without reset");
         self.transport.write_byte(b'~')?;
         if self.state == StreamState::Hold {
             self.state = StreamState::Running;
@@ -161,14 +165,19 @@ impl<T: MachineTransport> GrblStreamer<T> {
     /// Pre-flight check that any work offset (`G54`–`G59.3`) commanded in the
     /// program matches `expected_offset` when supplied.
     pub fn verify_work_offset(&self, program: &str, expected_offset: Option<&str>) -> Result<()> {
-        let Some(expected) = expected_offset.map(|s| s.trim().to_ascii_uppercase()) else {
+        let Some(raw_expected) = expected_offset else {
             return Ok(());
         };
+        let trimmed = raw_expected.trim().to_ascii_uppercase();
+        let expected = compact_block(&trimmed)
+            .ok()
+            .and_then(|compact| g_words(&compact).next())
+            .unwrap_or(trimmed);
         for raw in program.lines() {
-            let clean = strip_gcode_comment(raw).to_ascii_uppercase();
-            for tok in clean.split_whitespace() {
+            let clean = compact_block(raw)?;
+            for tok in g_words(&clean) {
                 if matches!(
-                    tok,
+                    tok.as_str(),
                     "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3"
                 ) && tok != expected
                 {
@@ -186,8 +195,8 @@ impl<T: MachineTransport> GrblStreamer<T> {
         let mut seen_g20 = false;
         let mut seen_g21 = false;
         for raw in program.lines() {
-            let clean = strip_gcode_comment(raw).to_ascii_uppercase();
-            for tok in clean.split_whitespace() {
+            let clean = compact_block(raw)?;
+            for tok in g_words(&clean) {
                 if tok == "G20" {
                     seen_g20 = true;
                 } else if tok == "G21" {
@@ -221,6 +230,8 @@ impl<T: MachineTransport> GrblStreamer<T> {
         let commands: Vec<String> = program
             .lines()
             .map(strip_gcode_comment)
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
             .filter(|l| !l.is_empty())
             .collect();
         let total = commands.len();
@@ -285,24 +296,99 @@ impl<T: MachineTransport> GrblStreamer<T> {
     }
 }
 
-fn strip_gcode_comment(line: &str) -> String {
-    let before_semi = line.split(';').next().unwrap_or("");
-    let mut out = String::with_capacity(before_semi.len());
+fn strip_gcode_comment(line: &str) -> Result<String> {
+    let mut out = String::with_capacity(line.len());
     let mut in_paren = false;
-    for ch in before_semi.chars() {
+    for ch in line.chars() {
         match ch {
-            '(' => in_paren = true,
-            ')' => in_paren = false,
+            ';' if !in_paren => break,
+            '(' if !in_paren => in_paren = true,
+            ')' if in_paren => in_paren = false,
+            '(' | ')' => bail!("Malformed G-code comment"),
             _ if !in_paren => out.push(ch),
             _ => {}
         }
     }
-    out.trim().to_string()
+    ensure!(!in_paren, "Unterminated G-code comment");
+    Ok(out.trim().to_owned())
+}
+
+fn compact_block(line: &str) -> Result<String> {
+    let mut text = strip_gcode_comment(line)?;
+    text.retain(|c| !c.is_ascii_whitespace());
+    text.make_ascii_uppercase();
+    Ok(text)
+}
+
+fn canonical_g_word(tail: &str) -> Option<String> {
+    let tail = tail.strip_prefix('+').unwrap_or(tail);
+    let number = tail
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()
+        .unwrap_or("");
+    if number.is_empty() || !number.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (integer, fraction) = match number.split_once('.') {
+        Some((int_part, rest)) => {
+            if rest.contains('.') {
+                return None;
+            }
+            (int_part, rest)
+        }
+        None => (number, ""),
+    };
+    let int_norm = if integer.is_empty() {
+        ""
+    } else {
+        let stripped = integer.trim_start_matches('0');
+        if stripped.is_empty() { "0" } else { stripped }
+    };
+    let frac_norm = fraction.trim_end_matches('0');
+    let mut word = String::with_capacity(1 + int_norm.len() + 1 + frac_norm.len());
+    word.push('G');
+    word.push_str(if int_norm.is_empty() { "0" } else { int_norm });
+    if !frac_norm.is_empty() {
+        word.push('.');
+        word.push_str(frac_norm);
+    }
+    Some(word)
+}
+
+fn g_words(block: &str) -> impl Iterator<Item = String> + '_ {
+    block.split('G').skip(1).filter_map(canonical_g_word)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_modal_words_are_checked_before_any_loopback_write() {
+        let mut s = GrblStreamer::new(LoopbackTransport::new(), Units::Metric);
+        for program in ["N10G90G20X1", "G21\ng020.0g1x2", "(note;ok)G20"] {
+            assert!(s.stream_program(program).is_err(), "{program}");
+            assert!(s.transport().sent_lines.is_empty());
+        }
+        assert!(s.verify_work_offset("N20G21G55X1", Some("G54")).is_err());
+        assert!(s.verify_work_offset("G59.1G0X2", Some("G59")).is_err());
+        s.verify_work_offset("G21G54X1 (G55)", Some("G54")).unwrap();
+        s.verify_modal_units("N10G21G0X20 (G20); G20").unwrap();
+    }
+
+    #[test]
+    fn g_words_preserves_g0_and_normalizes_expected_work_offset() {
+        let words: Vec<String> = g_words("N10G0X1G00Y2G+00.00G59.10G").collect();
+        assert_eq!(words, vec!["G0", "G0", "G0", "G59.1"]);
+        assert!(canonical_g_word("1.2.3").is_none());
+        assert!(canonical_g_word("XYZ").is_none());
+
+        let s = GrblStreamer::new(LoopbackTransport::new(), Units::Metric);
+        s.verify_work_offset("G54 X1", Some("G054")).unwrap();
+        s.verify_work_offset("G054 X1", Some("G54")).unwrap();
+        s.verify_work_offset("G59.1 X1", Some("G59.10")).unwrap();
+        assert!(s.verify_work_offset("G55 X1", Some("G054")).is_err());
+    }
 
     #[test]
     fn grbl_streamer_sends_program_queries_status_and_handles_hold_resume() {
@@ -338,6 +424,10 @@ mod tests {
             .expect_err("soft limit ALARM:2 should abort stream");
         assert!(err.to_string().contains("ALARM:2"));
         assert_eq!(s_alarm.state(), StreamState::Alarm);
+        s_alarm.feed_hold().unwrap();
+        assert_eq!(s_alarm.state(), StreamState::Alarm);
+        assert!(s_alarm.cycle_start().is_err());
+        assert!(!s_alarm.transport().sent_realtime.contains(&b'~'));
     }
 
     #[test]
