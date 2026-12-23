@@ -1411,6 +1411,85 @@ impl OpenMillApp {
         }
     }
 
+    pub(super) fn action_optimize_selected_toolpaths(&mut self) {
+        let targets: Vec<usize> = match self.selected_op {
+            Some(i) if self.toolpaths.get(i).is_some_and(|v| !v.is_empty()) => vec![i],
+            _ => self
+                .toolpaths
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| (!v.is_empty()).then_some(i))
+                .collect(),
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let rapid_dist = |paths: &[openmill_core::Toolpath]| -> f64 {
+            let mut d = 0.0;
+            for tp in paths {
+                for w in tp.points.windows(2) {
+                    if matches!(w[1].move_type, openmill_core::MoveType::Rapid | openmill_core::MoveType::Retract) {
+                        d += (w[1].position - w[0].position).norm();
+                    }
+                }
+            }
+            for w in paths.windows(2) {
+                if let (Some(a), Some(b)) = (w[0].points.last(), w[1].points.first()) {
+                    d += (b.position - a.position).norm();
+                }
+            }
+            d
+        };
+        let mut before_total = 0.0;
+        let mut after_total = 0.0;
+        let mut any_changed = false;
+        for idx in targets {
+            let before = rapid_dist(&self.toolpaths[idx]);
+            let safe_z = self.toolpaths[idx]
+                .iter()
+                .flat_map(|p| &p.points)
+                .map(|pt| pt.position.z)
+                .fold(f64::NEG_INFINITY, f64::max)
+                .max(5.0);
+            match openmill_core::merge_and_optimize_toolpaths(&self.toolpaths[idx], safe_z) {
+                Ok(optimized) if !optimized.is_empty() => {
+                    let optimized_vec = vec![optimized];
+                    let after = rapid_dist(&optimized_vec);
+                    before_total += before;
+                    after_total += after;
+                    self.toolpaths[idx] = optimized_vec;
+                    any_changed = true;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    self.log.push(format!("Optimize rapids skipped for op #{}: {err:#}", idx + 1));
+                }
+            }
+        }
+        if any_changed {
+            self.reset_playback();
+            self.job_timing = file_actions::estimate_job_timing(
+                &self.job,
+                self.model.as_ref(),
+                &self.toolpaths,
+            );
+            self.update_sim_gcode();
+            self.update_sim_viewport();
+            let saved = (before_total - after_total).max(0.0);
+            self.log.push(format!(
+                "{} {:.1} mm -> {:.1} mm (-{:.1} mm).",
+                theme::tr(
+                    self.lang,
+                    "Optymalizacja przejazdów G0:",
+                    "Rapid G0 optimization:",
+                ),
+                before_total,
+                after_total,
+                saved
+            ));
+        }
+    }
+
     pub(super) fn displayed_sim_progress(&self) -> f32 {
         if self.view_mode == ViewMode::Simulation
             && self.sim_op_idx == self.selected_op

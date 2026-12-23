@@ -4,6 +4,7 @@ use nalgebra::Point3;
 use openmill_core::TableTable;
 
 pub(crate) struct Block {
+    pub ij: [Option<f64>; 2],
     pub motion: Option<Motion>,
     pub words: [Option<f64>; 5],
     pub feed: Option<f64>,
@@ -12,6 +13,7 @@ pub(crate) struct Block {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Motion {
+    Arc(bool), // true for clockwise
     Rapid,
     Feed,
     Dwell,
@@ -91,6 +93,7 @@ impl Position {
         let mut words = [None; 5];
         let mut feed = None;
         let mut dwell = None;
+        let mut ij = [None; 2];
         for word in line
             .split('(')
             .next()
@@ -104,10 +107,14 @@ impl Position {
                 "G43" | "G49" => self.tcp = false,
                 "G0" => motion = Some(Motion::Rapid),
                 "G1" => motion = Some(Motion::Feed),
+                "G2" | "G02" => motion = Some(Motion::Arc(true)),
+                "G3" | "G03" => motion = Some(Motion::Arc(false)),
                 "G4" => motion = Some(Motion::Dwell),
                 "G33.1" | "G74" | "G84" | "G84.2" | "G84.3" => motion = Some(Motion::Tapping),
                 _ => match word.as_bytes()[0] {
                     b'X' => words[0] = word[1..].parse().ok(),
+                    b'I' => ij[0] = word[1..].parse().ok(),
+                    b'J' => ij[1] = word[1..].parse().ok(),
                     b'Y' => words[1] = word[1..].parse().ok(),
                     b'Z' => words[2] = word[1..].parse().ok(),
                     b'A' => words[3] = word[1..].parse().ok(),
@@ -119,6 +126,7 @@ impl Position {
             }
         }
         Block {
+            ij,
             motion,
             words,
             feed,

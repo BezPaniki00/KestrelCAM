@@ -21,6 +21,12 @@ pub enum LaserMode {
         line_spacing_mm: f64,
         angle_deg: f64,
     },
+    RasterImage {
+        origin: [f64; 2],
+        width_mm: f64,
+        height_mm: f64,
+        threshold: u8,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +34,7 @@ pub enum LaserMode {
 pub struct LaserProcessParams {
     pub vector_ids: Vec<String>,
     pub mode: LaserMode,
+    pub image_asset_id: Option<String>,
     pub power_percent: f64,
     pub max_s_value: f64,
     pub feed_rate: f64,
@@ -44,6 +51,7 @@ impl Default for LaserProcessParams {
         Self {
             vector_ids: Vec::new(),
             mode: LaserMode::Cut,
+            image_asset_id: None,
             power_percent: 80.0,
             max_s_value: 1000.0,
             feed_rate: 1200.0,
@@ -403,6 +411,9 @@ impl ToolpathStrategy for LaserStrategy {
                         }
                     }
                 }
+            }
+            LaserMode::RasterImage { .. } => {
+                bail!("Laser RasterImage mode requires a bitmap asset; call LaserStrategy::generate_raster_image");
             }
         }
 

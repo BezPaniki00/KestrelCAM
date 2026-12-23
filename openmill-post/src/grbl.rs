@@ -16,6 +16,10 @@ use crate::traits::{should_start_spindle, spindle_command_for, PostProcessor};
 pub struct GrblPost;
 
 impl PostProcessor for GrblPost {
+    fn supports_xy_arcs(&self) -> bool {
+        true
+    }
+
     fn header(&self, config: &PostConfig) -> String {
         let unit_code = match config.units {
             Units::Metric => "G21",

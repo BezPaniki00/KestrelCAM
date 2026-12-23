@@ -34,6 +34,10 @@ fn is_indexed_pass(toolpath: &Toolpath) -> bool {
 }
 
 impl PostProcessor for LinuxCncPost {
+    fn supports_xy_arcs(&self) -> bool {
+        true
+    }
+
     fn header(&self, config: &PostConfig) -> String {
         let unit_code = match config.units {
             Units::Metric => "G21",

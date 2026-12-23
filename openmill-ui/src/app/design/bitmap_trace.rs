@@ -247,6 +247,8 @@ impl OpenMillApp {
             .iter()
             .any(|layer| layer.id == layer_id && (layer.locked || !layer.visible));
         let options = &mut self.design.trace;
+        ui.weak(format!("{} × {} px · {:.4} mm/px", image.width, image.height,
+            options.width_mm / image.width as f64));
         if ui
             .checkbox(
                 &mut self.design.picture_underlay,
@@ -388,7 +390,7 @@ impl OpenMillApp {
                 (true, tr(lang, "Drobne detale", "Fine details")),
             ] {
                 if ui.button(label).clicked() {
-                    if let Err(error) = options.auto_adjust(&image, preserve) {
+                    if let Err(error) = options.auto_curves(&image, preserve) {
                         self.design.error = Some(error.to_string());
                     } else {
                         self.design.error = None;
@@ -396,16 +398,22 @@ impl OpenMillApp {
                 }
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(lang, "Motyw", "Foreground"));
+            ui.selectable_value(&mut options.invert, false, tr(lang, "Ciemny", "Dark"));
+            ui.selectable_value(&mut options.invert, true, tr(lang, "Jasny", "Light"));
+        });
+        if ui.checkbox(&mut options.smooth_curves, tr(
+            lang, "Wygładź krzywymi Béziera", "Smooth with Bézier curves",
+        )).changed() && options.smooth_curves && options.smoothing_pixels == 0. {
+            options.smoothing_pixels = 1.;
+        }
         if self.ui_mode >= UiMode::Advanced {
             ui.add(egui::Slider::new(&mut options.threshold, 1..=255).text(tr(
                 lang,
                 "Próg",
                 "Threshold",
             )));
-            ui.checkbox(
-                &mut options.invert,
-                tr(lang, "Jasny motyw", "Light foreground"),
-            );
             trace_pixels(
                 ui,
                 tr(lang, "Usuń drobiny do", "Remove specks up to"),
@@ -418,6 +426,8 @@ impl OpenMillApp {
                 tr(lang, "Wypełnij otwory do", "Fill holes up to"),
                 &mut options.fill_holes_pixels,
             );
+        }
+        if self.ui_mode >= UiMode::Advanced || options.smooth_curves {
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr(lang, "Wygładzenie obrysu", "Outline smoothing"));
                 ui.add(
@@ -426,7 +436,11 @@ impl OpenMillApp {
                         .range(0. ..=10.)
                         .suffix(" px"),
                 );
+                ui.weak(format!("≈ {:.3} mm", options.smoothing_pixels * options.width_mm / image.width as f64));
             });
+            if options.smoothing_pixels == 0. {
+                ui.weak(tr(lang, "0 px zachowuje schodki pikseli.", "0 px preserves pixel steps."));
+            }
         }
         let unchanged = saved.is_some_and(|entity| entity.source_trace.as_ref() == Some(options));
         let preview = &mut self.design.trace_preview;
@@ -454,6 +468,20 @@ impl OpenMillApp {
         );
         match result {
             Some(Ok(trace)) => {
+                let segments = trace.paths.iter().flat_map(|p| &p.segments);
+                let curves = segments.clone().filter(|s| matches!(s,
+                    openmill_core::geometry2d::Curve2::Quadratic { .. })).count();
+                ui.label(format!("{} {} · {} Bézier", segments.count(),
+                    tr(lang, "segmentów", "segments"), curves));
+                if trace.frame_selected {
+                    ui.colored_label(theme::ACCENT_AMBER, tr(lang,
+                        "Zaznaczono całą ramkę obrazu. Jeśli to tło, zmień motyw.",
+                        "The entire image border is selected. Switch foreground if this is the background."));
+                }
+                if trace.curves_fallback {
+                    ui.weak(tr(lang, "Zachowano polilinie po kontroli konturów.",
+                        "Kept polylines after contour validation."));
+                }
                 ui.weak(match lang {
                     theme::Lang::Pl => format!(
                         "Kontury: {} · usunięte piksele: {}",
@@ -513,12 +541,12 @@ impl OpenMillApp {
         &mut self,
         path: &std::path::Path,
     ) -> anyhow::Result<()> {
-        let image = RasterImage::from_path(path)?;
+        let image = RasterImage::from_trace_path(path)?;
         let mut options = TraceOptions {
             tolerance_mm: self.job.vectors.tolerance_mm,
             ..Default::default()
         };
-        options.auto_adjust(&image, false)?;
+        options.auto_curves(&image, false)?;
         self.design.source_image = Some(self.job.assets.insert(image)?);
         self.design.trace = options;
         self.design.selected.clear();

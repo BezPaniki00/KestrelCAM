@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 type GridPoint = (i32, i32);
 mod picture;
+mod smooth;
 pub use picture::{PictureEdit, PreparedPicture};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,6 +24,8 @@ pub struct TraceOptions {
     pub tolerance_mm: f64,
     /// Maximum outline approximation error measured in source pixels.
     pub smoothing_pixels: f64,
+    /// Old projects keep the original polygonal tracing mode.
+    pub smooth_curves: bool,
     #[serde(skip_serializing_if = "PictureEdit::is_default")]
     pub picture: PictureEdit,
 }
@@ -38,6 +41,7 @@ impl Default for TraceOptions {
             rotation_deg: 0.,
             tolerance_mm: 0.01,
             smoothing_pixels: 0.,
+            smooth_curves: false,
             picture: PictureEdit::default(),
         }
     }
@@ -109,6 +113,15 @@ impl TraceOptions {
         };
         self.fill_holes_pixels = 0;
         self.smoothing_pixels = if preserve_details { 0.50 } else { 0.8 };
+        self.smooth_curves = false;
+        Ok(())
+    }
+
+    /// Automatic editable outlines. Keep auto_adjust available for polygon-only clients.
+    pub fn auto_curves(&mut self, image: &RasterImage, preserve_details: bool) -> Result<()> {
+        self.auto_adjust(image, preserve_details)?;
+        self.smoothing_pixels = if preserve_details { 0.8 } else { 1.0 };
+        self.smooth_curves = true;
         Ok(())
     }
 }
@@ -119,6 +132,8 @@ pub struct TraceResult {
     pub black_pixels: usize,
     pub removed_pixels: usize,
     pub filled_pixels: usize,
+    pub frame_selected: bool,
+    pub curves_fallback: bool,
 }
 pub fn trace_image(image: &RasterImage, options: &TraceOptions) -> Result<TraceResult> {
     trace_image_with_preview(image, options, |_| {})
@@ -251,17 +266,26 @@ pub fn trace_image_with_preview(
         }
     }
     let region = Region2::new(rings, options.tolerance_mm)?;
-    let region = if options.smoothing_pixels > 0. {
-        simplify_region(&region, pitch * options.smoothing_pixels)?.region
+    let frame_selected = (0..w).all(|x| black(x,0) && black(x,h-1))
+        && (0..h).all(|y| black(0,y) && black(w-1,y));
+    let fit = options.smooth_curves && options.smoothing_pixels > 0.;
+    let fitted = fit.then(|| smooth::fit(&region, pitch, pitch * options.smoothing_pixels)).transpose();
+    let curves_fallback = fitted.is_err();
+    let (paths,region) = if let Ok(Some(outlines)) = fitted {
+        outlines
     } else {
-        region
+        let region = if options.smoothing_pixels > 0. {
+            simplify_region(&region, pitch * options.smoothing_pixels)?.region
+        } else {
+            region
+        };
+        let paths = region.rings.iter().map(|ring| Path2::polyline(ring.clone(), true))
+            .collect::<Result<Vec<_>>>()?;
+        (paths,region)
     };
-    let paths = region
-        .rings
-        .iter()
-        .map(|ring| Path2::polyline(ring.clone(), true))
-        .collect::<Result<Vec<_>>>()?;
     Ok(TraceResult {
+        frame_selected,
+        curves_fallback,
         paths,
         region,
         black_pixels,
@@ -363,6 +387,63 @@ fn filter_components(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trace_import_keeps_more_detail_than_machining_raster() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("detail.png");
+        image::GrayImage::new(1536, 384).save(&file).unwrap();
+        let fine = RasterImage::from_trace_path(&file).unwrap();
+        fine.validate().unwrap();
+        assert_eq!((fine.width, fine.height), (1024, 256));
+        assert_eq!(RasterImage::from_path(&file).unwrap().width, 512);
+    }
+
+    #[test]
+    fn smooth_trace_preserves_nested_curves_polarity_and_preview() {
+        use crate::geometry2d::Curve2;
+        let ring = RasterImage {
+            width: 96, height: 96,
+            pixels: (0..96*96).map(|i| {
+                let d = ((i%96) as f64-47.5).hypot((i/96) as f64-47.5);
+                if (15.0..36.0).contains(&d) { 0 } else { 255 }
+            }).collect(),
+        };
+        let mut opt = TraceOptions::default();
+        opt.auto_curves(&ring, false).unwrap();
+        let result = trace_image(&ring, &opt).unwrap();
+        assert!(!result.frame_selected && !result.curves_fallback);
+        assert_eq!(result.paths.len(), 2);
+        assert!(!result.region.contains([10.,10.]));
+        assert!(result.region.contains([15.,10.]));
+        assert!(result.paths.iter().all(|p| p.closed &&
+            p.segments.iter().any(|s| matches!(s,Curve2::Quadratic{..}))));
+        let rings = result.paths.iter().map(|p|
+            p.flatten(opt.tolerance_mm,Affine2::default()).unwrap()).collect();
+        assert_eq!(Region2::new(rings,opt.tolerance_mm).unwrap().rings,result.region.rings);
+        let serialized = serde_json::to_string(&opt).unwrap();
+        assert_eq!(serde_json::from_str::<TraceOptions>(&serialized).unwrap(),opt);
+        opt.invert = true;
+        assert!(trace_image(&ring,&opt).unwrap().frame_selected);
+        opt.invert = false;
+        opt.smoothing_pixels = 0.;
+        let exact = trace_image(&ring,&opt).unwrap();
+        assert!(exact.paths.iter().flat_map(|p| &p.segments).all(|s| matches!(s,Curve2::Line{..})));
+        assert!(result.paths.iter().map(|p| p.segments.len()).sum::<usize>()
+            < exact.paths.iter().map(|p| p.segments.len()).sum::<usize>());
+    }
+
+    #[test]
+    fn smooth_trace_preserves_one_pixel_gap_and_square_corners() {
+        let stripes = image(&[".........",".###.###.",".###.###.",".###.###.","........."]);
+        let mut options = TraceOptions { width_mm: 9., ..Default::default() };
+        options.auto_curves(&stripes, false).unwrap();
+        let result = trace_image(&stripes, &options).unwrap();
+        assert_eq!(result.paths.len(),2);
+        assert_eq!(result.region.area(),18.);
+        assert!(!result.region.contains([4.5,2.5]));
+        let diagonal = trace_image(&image(&["#.",".#"]), &options).unwrap();
+        assert_eq!(diagonal.paths.len(),2);
+    }
     fn image(rows: &[&str]) -> RasterImage {
         RasterImage {
             width: rows[0].len(),

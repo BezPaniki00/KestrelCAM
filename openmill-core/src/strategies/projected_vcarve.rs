@@ -50,6 +50,16 @@ impl RasterImage {
     }
     /// Import and embed a bounded grayscale image. Transparent areas are white.
     pub fn from_path(path: &std::path::Path) -> Result<Self> {
+        Self::read_scaled(path, 512)
+    }
+
+    /// Vector tracing can use the full asset resolution without changing
+    /// row counts or toolpaths in raster machining strategies.
+    pub fn from_trace_path(path: &std::path::Path) -> Result<Self> {
+        Self::read_scaled(path, 1024)
+    }
+
+    fn read_scaled(path: &std::path::Path, side: u32) -> Result<Self> {
         let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(16384);
@@ -63,8 +73,8 @@ impl RasterImage {
             decoded.width() > 0 && decoded.height() > 0,
             "Image dimensions must be positive"
         );
-        let rgba = if decoded.width() > 512 || decoded.height() > 512 {
-            decoded.thumbnail(512, 512).to_rgba8()
+        let rgba = if decoded.width() > side || decoded.height() > side {
+            decoded.thumbnail(side, side).to_rgba8()
         } else {
             decoded.to_rgba8()
         };

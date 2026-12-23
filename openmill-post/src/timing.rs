@@ -175,6 +175,7 @@ impl<'a> ProgramTimer<'a> {
             let mut tap_cycles = 0;
             let mut cursor = first;
             for (block, point) in &program.lines[portion.lines] {
+                let previous_cursor = cursor;
                 let before = metrics.total_minutes();
                 if let Some(point) = point {
                     ensure!(point.point_index < path.points.len(), "Invalid NC point index");
@@ -211,7 +212,15 @@ impl<'a> ProgramTimer<'a> {
                     }
                 }
                 if let Some(times) = times.as_mut() {
-                    times[cursor] += metrics.total_minutes() - before;
+                    let elapsed = metrics.total_minutes() - before;
+                    if cursor > previous_cursor + 1 && (block.starts_with("G02 ") || block.starts_with("G03 ")) {
+                        let steps = previous_cursor+1..=cursor;
+                        let length = |i: usize| path.points[i-first-1].distance_to(&path.points[i-first]);
+                        let total: f64 = steps.clone().map(length).sum();
+                        for i in steps { times[i] += elapsed * length(i) / total; }
+                    } else {
+                        times[cursor] += elapsed;
+                    }
                 }
             }
             if feed_motion && ranges.is_none() {
@@ -247,12 +256,14 @@ impl<'a> ProgramTimer<'a> {
         source_distance: Option<f64>,
         metrics: &mut ToolpathMetrics,
     ) -> Result<MeasuredMotion> {
+        let block = position.read(line);
         let Block {
             motion,
             words,
             feed,
             dwell,
-        } = position.read(line);
+            ..
+        } = block;
         let Some(motion) = motion else {
             return Ok(MeasuredMotion::Stationary);
         };
@@ -273,6 +284,13 @@ impl<'a> ProgramTimer<'a> {
         }
 
         let scale = units_scale(self.machine.post_config.units);
+        if matches!(motion, Motion::Arc(_)) {
+            let arc = crate::arcs::Arc::read(&block, position, scale)?;
+            position.move_to(&self.table, words, scale)?;
+            metrics.cut_distance_mm += arc.length();
+            metrics.cut_minutes += arc.length() * scale / feed.context("Missing arc feed")?;
+            return Ok(MeasuredMotion::Feed);
+        }
         let start = position.complete();
         position.move_to(&self.table, words, scale)?;
         let travel = start.zip(position.complete()).map(|(from, to)| Distance {

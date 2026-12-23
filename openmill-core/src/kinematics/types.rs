@@ -79,6 +79,9 @@ pub enum Units {
 /// Top-level configuration for G-code output.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PostConfig {
+    /// Opt in to bounded planar arc fitting for supported milling posts.
+    #[serde(default)]
+    pub xy_arcs: bool,
     /// Program number (O-word) for controls that require one.
     pub program_number: u32,
     /// Work coordinate offset code, e.g. `"G54"`, `"G55"`.
@@ -105,6 +108,7 @@ pub struct PostConfig {
 impl Default for PostConfig {
     fn default() -> Self {
         PostConfig {
+            xy_arcs: false,
             program_number: 1000,
             work_offset: "G54".into(),
             units: Units::Metric,

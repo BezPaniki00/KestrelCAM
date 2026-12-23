@@ -1,3 +1,4 @@
+mod arcs;
 pub mod centroid;
 pub mod fanuc;
 pub mod feed_rate;

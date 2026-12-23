@@ -596,20 +596,60 @@ fn dispatch_in_sequence(
     }
 
     if op.leads.is_active() {
-        apply_operation_leads(op, model, &mut paths)?;
+        apply_operation_leads(op, model, tool, vectors, &mut paths)?;
     }
     Ok(paths)
 }
 
-fn apply_operation_leads(op: &Operation, model: &WorkpieceModel, paths: &mut [Toolpath]) -> anyhow::Result<()> {
-    let bounds = op.leads.limit_to_stock_xy.then(|| {
+fn apply_operation_leads(
+    op: &Operation,
+    model: &WorkpieceModel,
+    tool: &Tool,
+    vectors: &openmill_core::geometry2d::VectorDocument,
+    paths: &mut [Toolpath],
+) -> anyhow::Result<()> {
+    let stock_xy = op.leads.limit_to_stock_xy.then(|| {
         let b = model.stock_aabb();
         ([b.mins.x as f64, b.mins.y as f64], [b.maxs.x as f64, b.maxs.y as f64])
     });
+    let cutter_radius_mm = if op.leads.check_cutter_radius {
+        tool.shape.diameter() * 0.5
+    } else {
+        0.0
+    };
+    let region_ids: Vec<String> = op
+        .params
+        .get("boundary_vector_ids")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let allowed_region = if op.leads.limit_to_stock_xy && !region_ids.is_empty() {
+        Some(vectors.region(&region_ids)?)
+    } else {
+        None
+    };
+    let contact = openmill_core::LeadContactBounds {
+        stock_xy,
+        cutter_radius_mm,
+        allowed_region: allowed_region.as_ref(),
+    };
     for path in paths {
-        openmill_core::apply_leads_within_bounds(path, &op.leads, bounds)?;
+        openmill_core::apply_leads_with_contact_bounds(path, &op.leads, &contact)?;
     }
     Ok(())
+}
+
+pub(crate) fn quick_engrave_source(
+    vectors: &openmill_core::geometry2d::VectorDocument,
+    ids: &[String],
+    pattern: openmill_core::QuickEngravePattern,
+) -> anyhow::Result<openmill_core::Profile2DSource> {
+    use openmill_core::{Profile2DSource, QuickEngravePattern};
+    Ok(match pattern {
+        QuickEngravePattern::Fill | QuickEngravePattern::CrossHatch => {
+            Profile2DSource::Region(vectors.region(ids)?)
+        }
+        QuickEngravePattern::Outline => Profile2DSource::Paths(vectors.profile_paths(ids)?),
+    })
 }
 
 fn dispatch_strategy(
@@ -743,15 +783,7 @@ fn dispatch_strategy(
                 "Quick Engrave uses dedicated contour/hatch entries; disable common leads"
             );
             let p: openmill_core::QuickEngraveParams = openmill_core::decode_params(&params)?;
-            let source = match p.pattern {
-                openmill_core::QuickEngravePattern::Fill
-                | openmill_core::QuickEngravePattern::CrossHatch => {
-                    openmill_core::Profile2DSource::Region(vectors.region(&p.vector_ids)?)
-                }
-                openmill_core::QuickEngravePattern::Outline => {
-                    openmill_core::Profile2DSource::Paths(vectors.profile_paths(&p.vector_ids)?)
-                }
-            };
+            let source = quick_engrave_source(vectors, &p.vector_ids, p.pattern)?;
             openmill_core::QuickEngrave { source }.generate(model, tool, machine, &p)
         }
         "Profile Inlay" => {
@@ -832,6 +864,29 @@ fn dispatch_strategy(
                 "Laser Cut / Engrave uses dedicated kerf/overscan entry moves; disable common leads"
             );
             let p: openmill_core::LaserProcessParams = openmill_core::decode_params(&params)?;
+            if let openmill_core::LaserMode::RasterImage {
+                origin,
+                width_mm,
+                height_mm,
+                threshold,
+            } = p.mode
+            {
+                let id = p
+                    .image_asset_id
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Laser RasterImage mode requires a loaded bitmap asset"))?;
+                let img = assets.get(id)?;
+                let tp = openmill_core::LaserStrategy::generate_raster_image(
+                    img.as_ref(),
+                    tool,
+                    &p,
+                    origin,
+                    width_mm,
+                    height_mm,
+                    threshold,
+                )?;
+                return Ok(vec![tp]);
+            }
             let source = match p.mode {
                 openmill_core::LaserMode::FillHatch { .. } => {
                     openmill_core::Profile2DSource::Region(vectors.region(&p.vector_ids)?)
@@ -1053,17 +1108,67 @@ mod tests {
             }
             path.points.push(p);
         }
-        apply_operation_leads(op, &model, &mut [path.clone()]).unwrap();
+        let tool = job.tools[0].clone();
+        let vectors = job.vectors.clone();
+        apply_operation_leads(op, &model, &tool, &vectors, &mut [path.clone()]).unwrap();
         op.leads.limit_to_stock_xy = true;
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("leads.omp");
         crate::bundle::save_bundle(&file, &job, None).unwrap();
         let mut restored = crate::bundle::load_bundle(&file).unwrap().job;
         let op = &mut restored.operations[0];
-        let err = apply_operation_leads(op, &model, &mut [path.clone()]).unwrap_err();
+        let err = apply_operation_leads(op, &model, &tool, &vectors, &mut [path.clone()]).unwrap_err();
         assert!(err.to_string().contains("allowed XY contact area"));
         op.leads.length_mm = 0.5;
-        apply_operation_leads(op, &model, &mut [path]).unwrap();
+        apply_operation_leads(op, &model, &tool, &vectors, &mut [path]).unwrap();
+    }
+
+    #[test]
+    fn dispatches_laser_raster_image_mode_with_embedded_asset() {
+        let (mut job, model) = setup();
+        let img_id = job
+            .assets
+            .insert(openmill_core::RasterImage {
+                width: 4,
+                height: 2,
+                pixels: vec![0, 255, 0, 255, 255, 0, 255, 0],
+            })
+            .unwrap();
+        let params = openmill_core::LaserProcessParams {
+            mode: openmill_core::LaserMode::RasterImage {
+                origin: [0.0, 0.0],
+                width_mm: 20.0,
+                height_mm: 10.0,
+                threshold: 128,
+            },
+            image_asset_id: Some(img_id),
+            overscan_mm: 2.0,
+            ..Default::default()
+        };
+        let op: Operation = serde_json::from_value(serde_json::json!({
+            "name": "Laser Raster",
+            "tool_id": job.tools[0].id,
+            "strategy": "Laser Cut / Engrave",
+            "params": params,
+            "spindle_speed": 0.0,
+            "enabled": true
+        }))
+        .unwrap();
+        let paths = dispatch_strategy(
+            &op,
+            &model,
+            &job.tools[0],
+            &job.machine,
+            &job.assets,
+            &job.vectors,
+            &job.tools,
+            &job.relief,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].laser.is_some());
+        assert!(paths[0].machining_passes().is_some_and(|p| !p.is_empty()));
     }
 
     #[test]
@@ -1942,6 +2047,21 @@ mod tests {
         )
         .unwrap();
         assert!(!sc_paths.is_empty());
+    }
+
+    #[test]
+    fn quick_engrave_selection_requires_closed_fill_and_hatch() {
+        use openmill_core::{geometry2d::Path2, QuickEngravePattern::*};
+        let (mut job, _) = setup();
+        let line = [job.vectors.add("line", vec![
+            Path2::polyline(vec![[0., 0.], [10., 0.]], false).unwrap(),
+        ])];
+        let plate = [job.vectors.add("plate", vec![Path2::rectangle(0., 0., 10., 10.).unwrap()])];
+        assert!(quick_engrave_source(&job.vectors, &line, Outline).is_ok());
+        for pattern in [Fill, CrossHatch] {
+            assert!(quick_engrave_source(&job.vectors, &line, pattern).is_err());
+            assert!(quick_engrave_source(&job.vectors, &plate, pattern).is_ok());
+        }
     }
 
     #[test]

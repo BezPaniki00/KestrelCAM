@@ -40,6 +40,11 @@ pub fn spindle_command_for(op: &Operation) -> &'static str {
 /// Steps 1–4 repeat per operation. [`header`] runs once at program start and
 /// [`footer`] once at program end.
 pub trait PostProcessor {
+    /// Supports G17, G91.1 and incremental IJ arc centres.
+    fn supports_xy_arcs(&self) -> bool {
+        false
+    }
+
     /// Decimal places used for linear coordinates in the output units.
     fn linear_precision(&self, _units: openmill_core::Units) -> usize {
         4

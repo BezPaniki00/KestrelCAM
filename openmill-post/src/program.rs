@@ -218,9 +218,22 @@ pub(crate) fn assemble_operation(
                 }
             }
         }
-        let lines = post
+        let mut lines = post
             .process_program_toolpath(&nc_path, machine, rotary_program)
             .with_context(|| format!("Cannot post path '{}' with T{}", path.name, tool.id))?;
+        if machine.post_config.xy_arcs && post.supports_xy_arcs() && !rotary_program
+            && matches!(operation.strategy.as_str(), "2D Profile" | "2D Pocket")
+            && operation.gcode_command.trim().is_empty()
+            && tool.tool_change_gcode.as_deref().is_none_or(|s| s.trim().is_empty())
+            && path.laser.is_none()
+            && matches!(path.operation, OperationType::Contour | OperationType::Roughing | OperationType::Finishing)
+        {
+            let tolerance = operation.params.get("tolerance_mm")
+                .map_or(0.01, |v| v.as_f64().unwrap_or(0.));
+            crate::arcs::compress(
+                &mut lines, path, crate::validation::units_scale(machine.post_config.units), tolerance,
+            );
+        }
         let start = output.len();
         output.extend(lines.into_iter().map(|(line, index)| {
             (

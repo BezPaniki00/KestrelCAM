@@ -270,6 +270,14 @@ impl OpenMillApp {
                                     machine.post_config.units = Units::Imperial;
                                 }
                             });
+                            if matches!(machine.post_processor.as_str(), "GRBL" | "FluidNC" | "LinuxCNC") {
+                                ui.checkbox(
+                                    &mut machine.post_config.xy_arcs,
+                                    tr(lang, "Łuki G02/G03 w XY (0,01 mm)", "XY arcs G02/G03 (0.01 mm)"),
+                                ).on_hover_text(tr(lang,
+                                    "Profil i kieszeń 2D, stałe Z i posuw. Bez osi obrotowych, własnych komend i kontroli resztek.",
+                                    "2D profile and pocket, fixed Z and feed. Excludes rotary programs, custom commands and rest checks."));
+                            }
                             if machine.post_processor == "Mach3" {
                                 ui.checkbox(
                                     &mut machine.post_config.mach3_dwell_in_ms,

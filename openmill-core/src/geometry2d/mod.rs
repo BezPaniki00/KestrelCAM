@@ -1,9 +1,11 @@
 //! Millimetre, f64 vector geometry. Source curves survive flattening; region
 //! operations use an explicit even/odd fill rule and bounded approximation.
+pub mod bezier_fit;
 pub mod cad_ops;
 mod envelope;
 mod trim;
 pub mod export;
+pub use bezier_fit::{fit_cubic_beziers, fit_entity_beziers};
 pub use envelope::deform_selection;
 pub mod floor;
 mod join;

@@ -1458,6 +1458,24 @@ impl OpenMillApp {
                         self.sim_show_path = false;
                         self.sim_progress = 1.0;
                     }
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 24.0],
+                            egui::Button::new(tr(
+                                lang,
+                                "Optymalizuj przejazdy (Z + NN)",
+                                "Optimize rapids (Z + NN)",
+                            )),
+                        )
+                        .on_hover_text(tr(
+                            lang,
+                            "Grupuje warstwy Z od góry w dół i skraca przejazdy szybkie metodą najbliższego sąsiada.",
+                            "Groups Z layers top-down and minimizes rapid links via nearest-neighbor ordering.",
+                        ))
+                        .clicked()
+                    {
+                        self.action_optimize_selected_toolpaths();
+                    }
                 }
             }
             if let Some(problem) = &self.generation_problem {
@@ -1649,8 +1667,19 @@ impl OpenMillApp {
                         "Ogranicz oś najazdu i odjazdu do prostokąta XY półfabrykatu",
                         "Keep lead centreline inside stock XY bounding box"))
                         .on_hover_text(tr(lang,
-                            "Sprawdza położenie osi w prostokącie. Nie uwzględnia promienia frezu, otworów ani kształtu detalu.",
-                            "Checks the axis in the bounding rectangle. Excludes cutter radius, holes and part contours."));
+                            "Sprawdza położenie osi w prostokącie. Nie uwzględnia otworów ani kształtu detalu bez wybranej granicy wektorowej.",
+                            "Checks the axis in the bounding rectangle. Excludes holes and part contours unless a boundary vector is set."));
+                    ui.add_enabled(
+                        op.leads.limit_to_stock_xy,
+                        egui::Checkbox::new(
+                            &mut op.leads.check_cutter_radius,
+                            tr(
+                                lang,
+                                "Uwzględnij promień frezu przy kontroli najazdu",
+                                "Include cutter radius in lead bounds",
+                            ),
+                        ),
+                    );
                     let len_prefix = if op.leads.kind == LeadKind::Arc { "R: " } else { "Len: " };
                     ui.add(
                         egui::DragValue::new(&mut op.leads.length_mm)
@@ -1734,7 +1763,13 @@ impl OpenMillApp {
                 if ui.add_enabled(selection_count > 0, egui::Button::new(tr(
                     lang, "Użyj zaznaczonych konturów", "Use selected outlines",
                 ))).clicked() {
-                    let check = if needs_region {
+                    let check = if op.strategy == "Quick Engrave" {
+                        decode_params::<QuickEngraveParams>(&op.params).and_then(|params| {
+                            crate::generate::quick_engrave_source(
+                                &self.job.vectors, &self.design.selected, params.pattern,
+                            ).map(|_| ())
+                        })
+                    } else if needs_region {
                         self.job.vectors.region(&self.design.selected).map(|_| ())
                     } else {
                         self.job.vectors.profile_paths(&self.design.selected).map(|_| ())

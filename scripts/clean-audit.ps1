@@ -61,7 +61,11 @@ $files = while ($pending.Count) {
         if ($info.LastWriteTimeUtc -gt $cutoff -or $info.Length -gt 2MB) { continue }
         try { $data = Get-Content -LiteralPath $report -Raw -Encoding utf8 | ConvertFrom-Json } catch { continue }
         if ($data.passed -isnot [bool] -or $null -eq $data.log) { continue }
-        $items = @($entries | Where-Object { $_.Name -in $payload })
+        $allowed = $payload
+        if ($data.passed -and $data.bitmap_preview_matches_saved_paths -eq $true) {
+            $allowed += @('bitmap-beginner.ppm', 'bitmap-advanced.ppm')
+        }
+        $items = @($entries | Where-Object { $_.Name -in $allowed })
     }
     foreach ($item in $items) {
         if (-not $item.PSIsContainer -and $item.LastWriteTimeUtc -le $cutoff -and (Test-OpenMillAuditPath $item.FullName)) {

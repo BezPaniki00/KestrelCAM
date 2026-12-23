@@ -57,7 +57,13 @@ OpenMill odczytuje siatki, składniki i kopie z listy `build` w jednym pliku mod
 
 ## Zapis projektu i eksport NC
 
-Profil 2D przekształca łuki w odcinki przed wyliczeniem ścieżki. Obecny eksport zapisuje je jako G1. Dla okręgu Ø20 mm przy tolerancji rysunku 0,01 mm powstają 84 odcinki przed offsetem i zaokrągleniem współrzędnych. Eksport i kontrola NC nie obsługują jeszcze interpolacji kołowej G2/G3.
+### Łuki G02 i G03
+
+W **Maszyny → Post-Processor** wybierz GRBL, FluidNC albo LinuxCNC. Zaznacz **Łuki G02/G03 w XY (0,01 mm)** i kliknij **Użyj w projekcie**. Opcja jest domyślnie wyłączona. Przed eksportem sprawdź podgląd w **Symulacja i NC**. Ustawienie zapisuje się w OMP.
+
+Dla 2D Profile i 2D Pocket postprocesor próbuje zastąpić co najmniej pięć kolejnych ruchów liniowych łukiem do 90°. Zachowuje stałe Z i posuw. Polecenia G17, G90, G91.1 i G94 określają płaszczyznę XY, bezwzględne punkty końcowe, środek I/J względem początku i posuw na minutę. Odchyłkę od polilinii CAM ogranicza mniejsza z wartości 0,01 mm i tolerancji operacji. Dokładność rysunku, ustawienia sterownika i mechanika maszyny pozostają niezależne.
+
+G1 pozostaje przy braku dopasowania, w ruchach ze zmianą Z, programach obrotowych, przy własnych komendach operacji lub zmiany narzędzia i w zadaniach z kontrolą resztek projekcji. Kontrola NC próbuje łuk z odchyłką cięciwy do 0,0005 mm i uwzględnia ekstrema X/Y. Widok CAM nadal pokazuje polilinię. Krótszy plik nie gwarantuje krótszego cyklu.
 
 - Zapisz projekt jako `.omp`, aby przenieść model, relief i jego obrazy w jednym pliku. Zapis `.json` może utworzyć obok projektu plik modelu `model-*.stl`, `model-*.3mf` lub `model-*.step`. Przenoś wtedy oba pliki razem.
 - Eksport NC wymaga ścieżek dla każdej włączonej operacji. Po wygenerowaniu sprawdź je w zakładce **Symulacja i NC**. W tej zakładce możesz przełączyć operację i przejść do ruchu kliknięciem wiersza programu.
@@ -91,6 +97,13 @@ Dla strategii obsługujących wspólne wejścia w sekcji **Wejście / Wyjście**
 
 Wyłączenie projekcji generuje grawerowanie na płaszczyźnie **Reference Z**.
 
+## Projekt 2D · wektoryzacja bitmap
+
+1. W **Projekt 2D → Trasowanie bitmapy** zaimportuj oryginalny PNG, JPEG lub BMP. Dłuższy bok ma maksymalnie 1024 px. Przy ponownym otwarciu dawnego OMP pozostaje osadzona rozdzielczość. Aby odzyskać detale, ponownie zaimportuj oryginał. Oddzielny import do obróbki rastrowej zachowuje limit 512 px.
+2. Dla czarnej plecionki na białym tle wybierz **Automatycznie** i sprawdź **Motyw → Ciemny**. Jeśli pojawia się ramka wokół całego obrazu, sprawdź polaryzację. Program pozostawia możliwość celowego zaznaczenia tła.
+3. **Wygładź krzywymi Béziera** łagodzi schodki i tworzy edytowalne łuki kwadratowe. **Automatycznie** stosuje 1 px, **Drobne detale** 0,8 px bez usuwania drobin. Przy 0 px zachowane są krawędzie pikseli po progowaniu i odszumianiu. Panel podaje przybliżony odpowiednik w mm. Przy zmianie topologii program może powrócić do polilinii.
+4. Porównaj oryginał i kontury, sprawdź prześwity i otwory, następnie wybierz **Utwórz kontury** lub **Zaktualizuj kontury**. Przelicz powiązane operacje CAM. Krzywe rysunku i kołowe ruchy G02/G03 to oddzielne funkcje.
+
 ## Projekt 2D · od rysunku do serii tabliczek
 
 1. Wybierz widoczną, odblokowaną warstwę. W **Rysunku wektorowym** można dodawać punkty myszą albo wpisywać X i Y. Przytrzymanie Alt wyłącza przyciąganie. **Prowadnice i wymiary** pozwalają ustawić linie odniesienia. Po dwóch kliknięciach narzędzia **Zmierz** wybierz **Zapisz wymiar**. Wymiar zachowuje współrzędne punktów z chwili pomiaru.
@@ -109,7 +122,7 @@ Rzutowanie wybiera najwyższą powierzchnię w kierunku −Z, zachowuje pionową
 
 ## Testy
 
-W Windows polecenie `./scripts/package-windows.ps1 -SkipBuild -AuditOnly` tworzy paczkę z istniejącego Release w pamięci, odczytuje manifest i sprawdza każdą sumę SHA-256. Plik ZIP w `dist` pozostaje bez zmian. Bez `-AuditOnly` skrypt zapisuje paczkę, zastępując poprzedni ZIP. Przed dystrybucją sprawdź zawartość katalogów `machines`, `tools` i `examples`.
+W Windows polecenie `./scripts/package-windows.ps1 -SkipBuild -AuditOnly` tworzy paczkę z istniejącego Release w pamięci, odczytuje manifest i sprawdza każdą sumę SHA-256. Plik ZIP w `dist` pozostaje bez zmian. Bez `-AuditOnly` skrypt zapisuje paczkę, zastępując poprzedni ZIP. Z katalogów `machines`, `tools` i `examples` dołączane są wyłącznie pozycje z [listy zasobów](../scripts/windows-assets.txt). Przy dodawaniu przykładu do wydania dopisz jego ścieżki względem katalogu projektu, po jednej na wiersz, używając separatora `/`. Zmiany lokalne w wymienionych plikach także trafią do ZIP.
 
 ```powershell
 ./scripts/test.ps1 -Step

@@ -62,6 +62,10 @@ pub struct LeadConfig {
     /// Limit the lead centreline to the stock's XY bounding rectangle.
     #[serde(default)]
     pub limit_to_stock_xy: bool,
+    /// When constraining leads to stock/region bounds, shrink allowed XY by the
+    /// cutter radius so the full tool disk stays inside the safe area.
+    #[serde(default)]
+    pub check_cutter_radius: bool,
 }
 
 impl Default for LeadConfig {
@@ -73,6 +77,7 @@ impl Default for LeadConfig {
             arc_steps: 8,
             max_chord_error_mm: None,
             limit_to_stock_xy: false,
+            check_cutter_radius: false,
         }
     }
 }
@@ -155,6 +160,18 @@ pub fn apply_leads(tp: &mut Toolpath, lead: &LeadConfig) -> Result<()> {
     apply_leads_within_bounds(tp, lead, None)
 }
 
+/// Optional geometric bounds enforced on inserted lead-in / lead-out moves.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LeadContactBounds<'a> {
+    /// Optional stock XY bounding rectangle `(min_xy, max_xy)`.
+    pub stock_xy: Option<([f64; 2], [f64; 2])>,
+    /// Cutter radius `[mm]`; shrinks allowed stock bounds and requires at least
+    /// this clearance to `allowed_region` boundaries and holes.
+    pub cutter_radius_mm: f64,
+    /// Optional closed machining region (outer contours + holes/islands).
+    pub allowed_region: Option<&'a crate::geometry2d::Region2>,
+}
+
 /// Apply leads transactionally while enforcing clearance height, total point
 /// budget, optional arc chord error tolerance, and an optional allowed XY
 /// contact bounding box `(min_xy, max_xy)`.
@@ -163,11 +180,37 @@ pub fn apply_leads_within_bounds(
     lead: &LeadConfig,
     allowed_xy: Option<([f64; 2], [f64; 2])>,
 ) -> Result<()> {
+    apply_leads_with_contact_bounds(
+        tp,
+        lead,
+        &LeadContactBounds {
+            stock_xy: allowed_xy,
+            cutter_radius_mm: 0.0,
+            allowed_region: None,
+        },
+    )
+}
+
+/// Apply leads transactionally while enforcing clearance height, point budget,
+/// cutter-radius clearance against stock bounds, and optional hole/island checks
+/// against a closed [`crate::geometry2d::Region2`].
+pub fn apply_leads_with_contact_bounds(
+    tp: &mut Toolpath,
+    lead: &LeadConfig,
+    bounds: &LeadContactBounds<'_>,
+) -> Result<()> {
     if lead.kind == LeadKind::None {
         return Ok(());
     }
     super::cancellation::checkpoint()?;
-    ensure!(!lead.limit_to_stock_xy || allowed_xy.is_some(), "Missing stock bounds for constrained lead");
+    ensure!(
+        bounds.cutter_radius_mm.is_finite() && bounds.cutter_radius_mm >= 0.0,
+        "Lead cutter radius must be finite and non-negative"
+    );
+    ensure!(
+        !lead.limit_to_stock_xy || bounds.stock_xy.is_some(),
+        "Missing stock bounds for constrained lead"
+    );
     ensure!(tp.points.len() <= MAX_LEAD_POINTS, "Input exceeds lead point limit");
     ensure!(
         lead.length_mm.is_finite() && lead.length_mm > 0.,
@@ -194,14 +237,23 @@ pub fn apply_leads_within_bounds(
             );
         }
     }
-    if let Some((min_xy, max_xy)) = allowed_xy {
+    let r = bounds.cutter_radius_mm;
+    let effective_xy = if let Some((min_xy, max_xy)) = bounds.stock_xy {
         ensure!(
             min_xy.into_iter().chain(max_xy).all(f64::is_finite)
                 && min_xy[0] <= max_xy[0]
                 && min_xy[1] <= max_xy[1],
             "Invalid allowed XY contact bounds"
         );
-    }
+        let shrunk = ([min_xy[0] + r, min_xy[1] + r], [max_xy[0] - r, max_xy[1] - r]);
+        ensure!(
+            shrunk.0[0] <= shrunk.1[0] && shrunk.0[1] <= shrunk.1[1],
+            "Allowed XY contact bounds are too small for cutter radius {r:.3} mm"
+        );
+        Some(shrunk)
+    } else {
+        None
+    };
     ensure!(
         tp.points
             .iter()
@@ -214,10 +266,50 @@ pub fn apply_leads_within_bounds(
         .filter(|p| !super::blocks::is_cut(p.move_type))
         .map(|p| p.position.z)
         .fold(None::<f64>, |acc, z| Some(acc.map_or(z, |m| m.max(z))));
-    let mut result = build_with_leads(tp, lead, effective_arc_steps, clearance_z, allowed_xy)?;
+    let mut result = build_with_leads(
+        tp,
+        lead,
+        effective_arc_steps,
+        clearance_z,
+        effective_xy,
+        bounds.allowed_region,
+        r,
+    )?;
     super::blocks::relink_fixed(&mut result)?;
     super::cancellation::checkpoint()?;
     *tp = result;
+    Ok(())
+}
+
+fn validate_lead_segment_region(
+    from: [f64; 2],
+    to: [f64; 2],
+    region: &crate::geometry2d::Region2,
+    cutter_radius_mm: f64,
+) -> Result<()> {
+    let dist = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
+    let samples = ((dist / 0.25).ceil() as usize).clamp(4, 512);
+    for s in 0..=samples {
+        let t = s as f64 / samples as f64;
+        let pt = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
+        ensure!(
+            region.contains(pt),
+            "Lead move ({:.3}, {:.3}) enters hole/island or leaves allowed region",
+            pt[0],
+            pt[1]
+        );
+        if cutter_radius_mm > 0.0 {
+            let clearance = region.boundary_distance(pt);
+            ensure!(
+                clearance >= cutter_radius_mm - 1e-6,
+                "Lead move ({:.3}, {:.3}) violates cutter-radius clearance ({:.3} mm < {:.3} mm)",
+                pt[0],
+                pt[1],
+                clearance,
+                cutter_radius_mm
+            );
+        }
+    }
     Ok(())
 }
 
@@ -254,6 +346,8 @@ fn build_with_leads(
     effective_arc_steps: usize,
     clearance_z: Option<f64>,
     allowed_xy: Option<([f64; 2], [f64; 2])>,
+    allowed_region: Option<&crate::geometry2d::Region2>,
+    cutter_radius_mm: f64,
 ) -> Result<Toolpath> {
     let mut effective_lead = *lead;
     effective_lead.arc_steps = effective_arc_steps;
@@ -291,9 +385,28 @@ fn build_with_leads(
                         out.len().saturating_add(leads.len()).saturating_add(1) <= MAX_LEAD_POINTS,
                         "Toolpath with leads exceeds {MAX_LEAD_POINTS} point limit"
                     );
+                    let mut prev_xy: Option<[f64; 2]> = None;
                     for lp in leads {
                         validate_lead_point(&lp, clearance_z, allowed_xy)?;
+                        let cur_xy = [lp.position.x, lp.position.y];
+                        if let Some(region) = allowed_region {
+                            validate_lead_segment_region(
+                                prev_xy.unwrap_or(cur_xy),
+                                cur_xy,
+                                region,
+                                cutter_radius_mm,
+                            )?;
+                        }
+                        prev_xy = Some(cur_xy);
                         out.push(lp);
+                    }
+                    if let (Some(region), Some(last_xy)) = (allowed_region, prev_xy) {
+                        validate_lead_segment_region(
+                            last_xy,
+                            [p.position.x, p.position.y],
+                            region,
+                            cutter_radius_mm,
+                        )?;
                     }
                 }
             }
@@ -320,8 +433,14 @@ fn build_with_leads(
                         out.len().saturating_add(leads.len()) <= MAX_LEAD_POINTS,
                         "Toolpath with leads exceeds {MAX_LEAD_POINTS} point limit"
                     );
+                    let mut prev_xy = [p.position.x, p.position.y];
                     for lp in leads {
                         validate_lead_point(&lp, clearance_z, allowed_xy)?;
+                        let cur_xy = [lp.position.x, lp.position.y];
+                        if let Some(region) = allowed_region {
+                            validate_lead_segment_region(prev_xy, cur_xy, region, cutter_radius_mm)?;
+                        }
+                        prev_xy = cur_xy;
                         out.push(lp);
                     }
                 }
@@ -771,5 +890,79 @@ mod tests {
                 .all(|p| p.move_type.is_cutting()),
             "all moves inside preserved span must be cutting moves"
         );
+    }
+
+    #[test]
+    fn lead_contact_bounds_enforces_cutter_radius_against_stock_edges() {
+        let mut tp = simple_path();
+        let lead = LeadConfig {
+            kind: LeadKind::Ramp,
+            length_mm: 2.0,
+            angle_deg: 10.0,
+            check_cutter_radius: true,
+            ..Default::default()
+        };
+        // Centreline fits in [-2.5, 12.5], but with R=2.0 mm cutter disk overflows edges.
+        let err = apply_leads_with_contact_bounds(
+            &mut tp,
+            &lead,
+            &LeadContactBounds {
+                stock_xy: Some(([-2.5, -5.0], [12.5, 5.0])),
+                cutter_radius_mm: 2.0,
+                allowed_region: None,
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("allowed XY contact area"));
+        assert_eq!(tp.points.len(), 4);
+
+        apply_leads_with_contact_bounds(
+            &mut tp,
+            &lead,
+            &LeadContactBounds {
+                stock_xy: Some(([-4.5, -5.0], [14.5, 5.0])),
+                cutter_radius_mm: 2.0,
+                allowed_region: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(tp.points.len(), 6);
+    }
+
+    #[test]
+    fn lead_contact_bounds_rejects_lead_encroaching_into_island_hole() {
+        use crate::geometry2d::Region2;
+        // Outer square [-10, 20] x [-10, 10] with an island hole at [-3, -0.5] x [-2, 2]
+        // directly behind the ramp lead-in starting at x = -2.0.
+        let region = Region2::new(
+            vec![
+                vec![[-10.0, -10.0], [20.0, -10.0], [20.0, 10.0], [-10.0, 10.0]],
+                vec![[-3.0, -2.0], [-0.5, -2.0], [-0.5, 2.0], [-3.0, 2.0]],
+            ],
+            0.01,
+        )
+        .unwrap();
+        let mut tp = simple_path();
+        let lead = LeadConfig {
+            kind: LeadKind::Ramp,
+            length_mm: 2.0,
+            angle_deg: 10.0,
+            ..Default::default()
+        };
+        let err = apply_leads_with_contact_bounds(
+            &mut tp,
+            &lead,
+            &LeadContactBounds {
+                stock_xy: None,
+                cutter_radius_mm: 0.5,
+                allowed_region: Some(&region),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("hole/island") || err.to_string().contains("clearance"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(tp.points.len(), 4);
     }
 }

@@ -106,8 +106,9 @@ pub use tool_library::{
     ToolLibraryDocument, TOOL_LIBRARY_SCHEMA_VERSION,
 };
 pub use toolpath::{
-    aggregate_metrics, apply_leads, apply_leads_within_bounds, LaserPowerConfig, LeadConfig, LeadKind, MoveType,
-    OperationType, TappingProcess, Toolpath, ToolpathMetrics, ToolpathPoint, ToolpathProcess,
+    aggregate_metrics, apply_leads, apply_leads_with_contact_bounds, apply_leads_within_bounds,
+    LaserPowerConfig, LeadConfig, LeadContactBounds, LeadKind, MoveType, OperationType,
+    TappingProcess, Toolpath, ToolpathMetrics, ToolpathPoint, ToolpathProcess,
 };
 pub use toolpath::{
     map_toolpath_uv, project_toolpath_normal, project_toolpath_z, wrap_toolpath_cylinder,

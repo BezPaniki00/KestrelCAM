@@ -830,6 +830,7 @@ pub(super) fn show_strategy_params(
                     LaserMode::Cut => "Cut (with optional kerf)",
                     LaserMode::Score => "Score / Line engrave",
                     LaserMode::FillHatch { .. } => "Fill Hatch (raster + overscan)",
+                    LaserMode::RasterImage { .. } => "Raster Image (bitmap)",
                 })
                 .show_ui(ui, |ui| {
                     changed |= ui
@@ -850,6 +851,18 @@ pub(super) fn show_strategy_params(
                                 angle_deg: 0.0,
                             },
                             "Fill Hatch (raster + overscan)",
+                        )
+                        .changed();
+                    changed |= ui
+                        .selectable_value(
+                            &mut p.mode,
+                            LaserMode::RasterImage {
+                                origin: [0.0, 0.0],
+                                width_mm: 50.0,
+                                height_mm: 50.0,
+                                threshold: 128,
+                            },
+                            "Raster Image (bitmap)",
                         )
                         .changed();
                 });
@@ -877,6 +890,40 @@ pub(super) fn show_strategy_params(
                 } => {
                     changed |= drag(ui, "Hatch spacing", line_spacing_mm, 0.02, "mm");
                     changed |= drag(ui, "Hatch angle", angle_deg, 1.0, "deg");
+                    changed |= drag(ui, "Overscan run-in", &mut p.overscan_mm, 0.2, "mm");
+                }
+                LaserMode::RasterImage {
+                    origin,
+                    width_mm,
+                    height_mm,
+                    threshold,
+                } => {
+                    let mut preview_img = None;
+                    let (img_changed, fit) = bitmap_source(
+                        ui,
+                        lang,
+                        assets,
+                        op,
+                        &mut p.image_asset_id,
+                        &mut preview_img,
+                        model_aabb,
+                        0.0,
+                    );
+                    changed |= img_changed;
+                    if let Some((fit_origin, fit_w, fit_h)) = fit {
+                        *origin = fit_origin;
+                        *width_mm = fit_w;
+                        *height_mm = fit_h;
+                    }
+                    ui.horizontal(|ui| {
+                        changed |= drag(ui, "Origin X", &mut origin[0], 0.5, "mm");
+                        changed |= drag(ui, "Y", &mut origin[1], 0.5, "mm");
+                    });
+                    changed |= drag(ui, "Width", width_mm, 1.0, "mm");
+                    changed |= drag(ui, "Height", height_mm, 1.0, "mm");
+                    changed |= ui
+                        .add(egui::Slider::new(threshold, 0..=255).text("Threshold"))
+                        .changed();
                     changed |= drag(ui, "Overscan run-in", &mut p.overscan_mm, 0.2, "mm");
                 }
             }
@@ -1721,6 +1768,67 @@ fn edit_holes(
         changed = true;
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton};
+
+    #[test]
+    fn advanced_panels_drag_values_and_keep_selected_vectors() {
+        for (strategy, label, key) in [
+            ("Chamfer 2D", "Szerokość fazy:", "chamfer_width_mm"),
+            ("Quick Engrave", "Głębokość:", "depth_mm"),
+            ("Profile Inlay", "Luz pasowania:", "clearance_mm"),
+        ] {
+            let ctx = egui::Context::default();
+            let mut op: Operation = serde_json::from_value(serde_json::json!({
+                "name": strategy, "strategy": strategy, "enabled": true,
+                "tool_id": 1, "spindle_speed": 0.0, "params": default_params_for(strategy)
+            })).unwrap();
+            op.params["vector_ids"] = serde_json::json!(["test-contour"]);
+            let before = op.params.clone();
+            let mut assets = AssetStore::default();
+            let mut frame = |events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO, egui::vec2(640., 800.),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_strategy_params(
+                            ui, &mut op, None, &mut assets, &[], Lang::Pl, UiMode::Advanced,
+                        );
+                    });
+                })
+            };
+            frame(vec![]);
+            let labels: Vec<_> = frame(vec![]).shapes.into_iter().filter_map(|s| {
+                if let egui::Shape::Text(t) = s.shape {
+                    Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                } else {
+                    None
+                }
+            }).collect();
+            let (_, row) = labels.iter().find(|(text, _)| text == label).expect(label);
+            let (_, start) = labels.iter().find(|(text, pos)| {
+                text.ends_with(" mm") && (pos.y - row.y).abs() < 3. && pos.x > row.x
+            }).expect(strategy);
+            let button = |pos, pressed| Event::PointerButton {
+                pos, pressed, button: PointerButton::Primary, modifiers: Default::default(),
+            };
+            frame(vec![Event::PointerMoved(*start), button(*start, true)]);
+            let end = *start + egui::vec2(16., 0.);
+            frame(vec![Event::PointerMoved(end)]);
+            frame(vec![button(end, false)]);
+            assert_ne!(op.params[key], before[key], "{strategy}");
+            assert_eq!(op.params["vector_ids"], before["vector_ids"]);
+        }
+    }
 }
 
 fn drag(ui: &mut egui::Ui, label: &str, value: &mut f64, speed: f64, suffix: &str) -> bool {

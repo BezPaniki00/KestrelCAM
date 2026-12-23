@@ -456,6 +456,41 @@ impl OpenMillApp {
             &self.job,
             self.model.as_ref(),
         );
+        if openmill_post::requires_rotary(&all_paths) {
+            if let Ok(tt) = openmill_core::TableTable::new(self.job.machine.clone()) {
+                let limits = openmill_core::JointDynamicsLimits::default();
+                let mut dyn_violations = 0usize;
+                for (tp_idx, tp) in all_paths.iter().enumerate() {
+                    if !openmill_post::requires_rotary(std::iter::once(tp)) {
+                        continue;
+                    }
+                    if let Ok(report) = openmill_core::check_joint_dynamics(&tt, tp, &limits) {
+                        for v in report.violations.iter().take(5) {
+                            dyn_violations += 1;
+                            issues.push(openmill_core::verify::Issue {
+                                level: openmill_core::IssueLevel::Warning,
+                                message: format!(
+                                    "Joint dynamics {} exceeded at point {}: {} ({:.1} > {:.1})",
+                                    v.metric, v.point_index, v.axis, v.value, v.limit
+                                ),
+                                toolpath_idx: Some(tp_idx),
+                                point_idx: Some(v.point_index),
+                            });
+                        }
+                    }
+                }
+                if dyn_violations == 0 {
+                    self.log.push(
+                        tr(
+                            self.lang,
+                            "Dynamika osi obrotowych (A/C): OK — brak przekroczeń.",
+                            "Rotary joint dynamics (A/C): OK — no limit violations.",
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
         if let Some(budget_issue) =
             openmill_core::check_error_budget_issue(&self.job, self.model.as_ref())
         {
@@ -916,10 +951,17 @@ fn nc_coordinates<'a>(
     } else {
         nalgebra::Vector3::zeros()
     };
-    if origin == nalgebra::Vector3::zeros() && job.machine_travel_reference.is_none() {
+    // Residual verification requires a one-to-one mapping to the CAM points.
+    // Custom blocks may also leave a different modal state for later operations.
+    let disable_arcs = job.machine.post_config.xy_arcs && (
+        job.operations.iter().any(|op| op.enabled && (requires_rest_check(op) || !op.gcode_command.trim().is_empty()))
+        || job.tools.iter().any(|tool| tool.tool_change_gcode.as_deref().is_some_and(|s| !s.trim().is_empty()))
+    );
+    if !disable_arcs && origin == nalgebra::Vector3::zeros() && job.machine_travel_reference.is_none() {
         return Ok((origin, Cow::Borrowed(&job.machine)));
     }
     let mut machine = job.machine.clone();
+    machine.post_config.xy_arcs &= !disable_arcs;
     // Keep motion and rotary compensation in the same translated frame.
     machine.pivot_offset -= origin;
     machine.travel_limits.x.0 -= origin.x;
@@ -1214,6 +1256,78 @@ mod tests {
             loaded.model.unwrap().position.as_slice(),
             &job.model_position
         );
+    }
+
+    #[test]
+    fn omp_profile_arc_export_and_rest_fallback() {
+        use openmill_core::{geometry2d::Path2, Profile2DParams, ProfileSide};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("arc.omp");
+        let mut job = Job {
+            stock: StockDef::FixedBox { width: 80., depth: 60., height: 30. },
+            work_origin: WorkOriginPreset::BottomFrontLeft,
+            program_uses_work_origin: true,
+            ..Job::default()
+        };
+        assert!(!job.machine.post_config.xy_arcs);
+        job.machine.post_processor = "GRBL".into();
+        job.machine.post_config.xy_arcs = true;
+        job.tools[0] = Tool::flat_end(1, "Flat", 2., 12.);
+        let id = job.vectors.add("circle", vec![Path2::ellipse([0.,0.], [10.,10.])]);
+        let params = Profile2DParams {
+            vector_ids: vec![id],
+            side: ProfileSide::OnLine,
+            start_z: 0.,
+            cut_depth_mm: 1.,
+            step_down_mm: 1.,
+            ..Default::default()
+        };
+        job.operations.push(serde_json::from_value(serde_json::json!({
+            "name":"Circle","tool_id":1,"strategy":"2D Profile",
+            "params":params,"spindle_speed":9000.,"enabled":true
+        })).unwrap());
+        bundle::save_bundle(&file, &job, None).unwrap();
+        let mut job = bundle::load_bundle(&file).unwrap().job;
+        let blank = crate::generate::blank_stock_model(&job.stock).unwrap();
+        let paths = vec![crate::generate::dispatch_with_document(
+            &job.operations[0], &blank, &job.tools[0], &job.machine,
+            &job.assets, &job.vectors, &job.tools,
+        ).unwrap()];
+        let post = get_post("GRBL");
+        let export = |job: &Job| build_nc_program(post.as_ref(), job, None, &paths).unwrap().text;
+        let nc = export(&job);
+        assert!(nc.contains("G02 ") || nc.contains("G03 "), "{nc}");
+        job.machine.post_config.xy_arcs = false;
+        let linear = export(&job);
+        assert!(!linear.contains("G02 ") && !linear.contains("G03 "));
+        assert!(nc.len() < linear.len()/2);
+        println!("OMP GRBL {} -> {} bytes, G1 {} -> {}, arcs {}", linear.len(), nc.len(),
+            linear.matches("G1 ").count(), nc.matches("G1 ").count(),
+            nc.matches("G02 ").count()+nc.matches("G03 ").count());
+        job.machine.post_config.xy_arcs = true;
+        let mut pocket = job.clone();
+        pocket.operations[0].strategy = "2D Pocket".into();
+        pocket.operations[0].params = serde_json::to_value(openmill_core::Pocket2DParams {
+            vector_ids: vec![pocket.vectors.entities[0].id.clone()],
+            cut_depth_mm: 1., step_down_mm: 1., ..Default::default()
+        }).unwrap();
+        let passes = vec![crate::generate::dispatch_with_document(
+            &pocket.operations[0], &blank, &pocket.tools[0], &pocket.machine,
+            &pocket.assets, &pocket.vectors, &pocket.tools,
+        ).unwrap()];
+        let compact = build_nc_program(post.as_ref(), &pocket, None, &passes).unwrap().text;
+        pocket.machine.post_config.xy_arcs = false;
+        let original = build_nc_program(post.as_ref(), &pocket, None, &passes).unwrap().text;
+        println!("Pocket GRBL {} -> {} bytes, G1 {} -> {}, arcs {}", original.len(), compact.len(),
+            original.matches("G1 ").count(), compact.matches("G1 ").count(),
+            compact.matches("G02 ").count()+compact.matches("G03 ").count());
+        assert!(compact.contains("G02 ") || compact.contains("G03 "));
+        assert!(compact.len() < original.len());
+        let mut finish = job.operations[0].clone();
+        finish.strategy = "Outline V-Carve".into();
+        finish.params = serde_json::json!({"surface_projection":{"enabled":true,"finish":{}}});
+        job.operations.push(finish);
+        assert!(!nc_coordinates(&job, None).unwrap().1.post_config.xy_arcs);
     }
 
     #[test]

@@ -871,7 +871,7 @@ impl OpenMillApp {
                                 let text = code.trim_end();
                                 let color = match focused {
                                     Some((row, color)) if row == index => color,
-                                    None if *point == Some(current) => ACCENT_YELLOW,
+                                    None if *point == Some(current) || self.nc_follow.rows.get(current) == Some(&index) => ACCENT_YELLOW,
                                     _ => TEXT_PRIMARY,
                                 };
                                 let response = ui
@@ -1020,7 +1020,16 @@ pub(super) struct NcFollow {
 impl NcFollow {
     pub(super) fn new(lines: &[(String, Option<usize>)], count: usize) -> Self {
         let mut rows = vec![usize::MAX; count];
-        for (row, (_, source)) in lines.iter().enumerate() {
+        let mut previous = None;
+        for (row, (line, source)) in lines.iter().enumerate() {
+            if let (Some(start), Some(end)) = (previous, *source) {
+                if end > start && end < count && (line.starts_with("G02 ") || line.starts_with("G03 ")) {
+                    rows[start + 1..=end].fill(row);
+                }
+            }
+            if source.is_some() {
+                previous = *source;
+            }
             if let Some(slot) = source.and_then(|point| rows.get_mut(point)) {
                 *slot = (*slot).min(row);
             }
@@ -1035,6 +1044,13 @@ impl NcFollow {
         let row = *self.rows.get(current)?;
         (row != usize::MAX && !self.visible.contains(&row)).then_some(row)
     }
+}
+
+#[test]
+fn nc_follow_maps_an_arc_to_all_covered_points() {
+    let lines = [("G1 X1".into(),Some(0)), ("G17".into(),None), ("G03 X0 Y1 I-1 J0".into(),Some(6))];
+    let follow = NcFollow::new(&lines,7);
+    assert_eq!(follow.rows, vec![0,2,2,2,2,2,2]);
 }
 
 #[test]

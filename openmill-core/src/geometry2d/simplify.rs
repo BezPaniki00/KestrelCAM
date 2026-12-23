@@ -57,7 +57,7 @@ pub fn simplify_region(source: &Region2, tolerance_mm: f64) -> Result<Simplified
         removed_vertices: 0,
     })
 }
-fn contact_vertices(region: &Region2) -> Vec<BTreeSet<usize>> {
+pub(super) fn contact_vertices(region: &Region2) -> Vec<BTreeSet<usize>> {
     let max = region
         .rings
         .iter()

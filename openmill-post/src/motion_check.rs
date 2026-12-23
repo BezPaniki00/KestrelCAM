@@ -340,11 +340,33 @@ impl<'a> MotionCheckedProgram<'a> {
         travel: Option<&AxisTravel<'_>>,
         line: &str,
     ) -> Result<()> {
-        let Block { motion, words, .. } = position.read(line);
+        let block = position.read(line);
+        let Block { motion, words, .. } = block;
         let Some(motion) = motion else { return Ok(()) };
         if motion == Motion::Dwell {
             return Ok(());
         }
+        let scale = units_scale(self.machine.post_config.units);
+        if matches!(motion, Motion::Arc(_)) {
+            let arc = crate::arcs::Arc::read(&block, position, scale)?;
+            for xy in arc.samples() {
+                let axes = [Some(xy.x*scale), Some(xy.y*scale), None, None, None];
+                self.check_segment(position, assembly, tool, travel, Motion::Feed, axes)?;
+            }
+            return Ok(());
+        }
+        self.check_segment(position, assembly, tool, travel, motion, words)
+    }
+
+    fn check_segment(
+        &mut self,
+        position: &mut Position,
+        assembly: Option<&AxialAssembly>,
+        tool: &Tool,
+        travel: Option<&AxisTravel<'_>>,
+        motion: Motion,
+        words: [Option<f64>; 5],
+    ) -> Result<()> {
         let scale = units_scale(self.machine.post_config.units);
         let start = position.complete();
         let start_angles = position.rotary_angles();

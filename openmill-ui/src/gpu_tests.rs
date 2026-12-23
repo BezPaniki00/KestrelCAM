@@ -298,6 +298,108 @@ fn gpu_stock_mesh_preserves_box_and_blind_drill_geometry() {
     println!("blank volume {blank_volume:.3} mm³, hole volume {carved_volume:.3} mm³, tip Z {deepest:.3} mm");
 }
 
+#[test]
+#[ignore = "requires a GPU adapter; explicit hardware validation"]
+fn gpu_partial_progress_stock_mesh_rewind_and_reimport_stl() {
+    let instance = wgpu::Instance::default();
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .expect("GPU adapter required");
+    let (device, queue) =
+        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)).unwrap();
+    let viewport_layout = shader_test_viewport_layout(&device);
+    let resolution = [32, 24, 32];
+    let volume = VoxelVolume::new(
+        &device,
+        resolution,
+        &viewport_layout,
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    let mut surface = crate::marching_cubes::MarchingCubes::with_vertex_capacity(&device, 6000);
+    surface.bind_voxel(&device, &volume.view, &volume.uniform_buffer);
+
+    let mut base_uniforms = VoxelUniforms {
+        stock_min: [-4., -4.5, -1., 0.],
+        stock_max: [4., 4.5, 7., 0.],
+        tool_start: [0., 0., 5., 0.],
+        tool_end: [0., 0., 5., 0.],
+        tool_axis_start: [0., 0., 1., 0.],
+        tool_axis_end: [0., 0., 1., 0.],
+        tool_params: [0.; 4],
+        op_info: [0.; 4],
+        dispatch_origin: [0; 4],
+        sdf_min: [0.; 4],
+        sdf_max: [0.; 4],
+    };
+    base_uniforms.set_cutter(
+        &ToolShape::FlatEnd {
+            diameter: 2.0,
+            flute_length: 8.0,
+        },
+        0,
+    );
+
+    let carve_seg = |u: &mut VoxelUniforms, x0: f32, x1: f32| {
+        u.tool_start = [x0, 0.0, 4.0, 0.0];
+        u.tool_end = [x1, 0.0, 4.0, 0.0];
+        let [sx, sy, sz] = u.swept_region(resolution).unwrap();
+        queue.write_buffer(&volume.uniform_buffer, 0, bytemuck::bytes_of(u));
+        let bind = volume.bind(&device, true);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&volume.compute_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(sx.div_ceil(4), sy.div_ceil(4), sz.div_ceil(4));
+        }
+        queue.submit([encoder.finish()]);
+    };
+
+    let mut export_reimport_volume = |u: &VoxelUniforms, tag: &str| -> f64 {
+        queue.write_buffer(&volume.uniform_buffer, 0, bytemuck::bytes_of(u));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(format!("{tag}.stl"));
+        let mut raw_vertices = Vec::new();
+        let tri_count = crate::stl_export::write_binary_stl(&path, |writer| {
+            surface.for_each_export_batch(&device, &queue, resolution, |batch| {
+                raw_vertices.extend_from_slice(batch);
+                writer.append(batch)
+            })
+        })
+        .unwrap();
+        assert!(tri_count > 0, "{tag} STL must not be empty");
+        let vol = check_stock_mesh(&raw_vertices, u);
+        let bytes = std::fs::read(&path).unwrap();
+        let reimported = openmill_core::import_stl_reader(&mut std::io::Cursor::new(bytes))
+            .expect("exported partial STL must reimport cleanly");
+        assert_eq!(reimported.mesh.indices().len(), tri_count);
+        for axis in 0..3 {
+            assert!((reimported.aabb.mins[axis] - u.stock_min[axis]).abs() < 1e-3);
+            assert!((reimported.aabb.maxs[axis] - u.stock_max[axis]).abs() < 1e-3);
+        }
+        vol
+    };
+
+    // Blank stock
+    volume.reset(&queue);
+    let v_blank = export_reimport_volume(&base_uniforms, "blank");
+
+    // 100% (two segments: -2..0 and 0..2)
+    carve_seg(&mut base_uniforms, -2.0, 0.0);
+    carve_seg(&mut base_uniforms, 0.0, 2.0);
+    let v_100 = export_reimport_volume(&base_uniforms, "full_100");
+
+    // Rewind and replay only 50% (segment 1 only: -2..0)
+    volume.reset(&queue);
+    carve_seg(&mut base_uniforms, -2.0, 0.0);
+    let v_50 = export_reimport_volume(&base_uniforms, "partial_50");
+
+    assert!(
+        v_100 + 2.0 < v_50 && v_50 + 2.0 < v_blank,
+        "expected v_100 < v_50 < v_blank, got v_100={v_100:.3}, v_50={v_50:.3}, v_blank={v_blank:.3}"
+    );
+    println!("partial STL rewind OK: blank={v_blank:.3}, 50%={v_50:.3}, 100%={v_100:.3} mm³");
+}
+
 fn check_stock_mesh(vertices: &[f32], uniforms: &VoxelUniforms) -> f64 {
     use std::collections::BTreeMap;
 

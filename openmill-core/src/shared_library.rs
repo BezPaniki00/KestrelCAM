@@ -23,7 +23,7 @@ pub struct MergeReport {
     pub preserved_existing: usize,
 }
 
-/// Signed/checksummed portable team package wrapping a [`ToolLibraryDocument`]
+/// Checksummed portable team package wrapping a [`ToolLibraryDocument`]
 /// and optional custom [`Material`] presets.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SharedLibraryPackage {
@@ -36,6 +36,25 @@ pub struct SharedLibraryPackage {
     pub materials: Vec<Material>,
     /// 64-bit FNV-1a integrity digest hex (`16` chars) sealed over serialized payload fields.
     pub fnv1a64_checksum: String,
+}
+
+// Legacy documents may omit the stable ID. Keep the first entry for a
+// given display name or explicit ID, including within a single batch.
+fn new_materials<'a>(
+    existing: &[Material],
+    incoming: &'a [Material],
+) -> impl Iterator<Item = &'a Material> {
+    let mut names: HashSet<_> = existing.iter().map(|m| m.name.to_ascii_lowercase()).collect();
+    let mut ids: HashSet<_> = existing.iter().map(|m| m.id.clone()).collect();
+    incoming.iter().filter(move |m| {
+        let name = m.name.to_ascii_lowercase();
+        if names.contains(&name) || (!m.id.is_empty() && ids.contains(&m.id)) {
+            return false;
+        }
+        names.insert(name);
+        ids.insert(m.id.clone());
+        true
+    })
 }
 
 fn fnv1a64_hex(bytes: &[u8]) -> String {
@@ -216,16 +235,11 @@ impl SharedLibraryPackage {
             }
         }
 
-        let existing_mats: HashSet<String> =
-            self.materials.iter().map(|m| m.name.clone()).collect();
-        for m in incoming_materials {
-            if existing_mats.contains(&m.name) {
-                report.preserved_existing += 1;
-            } else {
-                self.materials.push(m.clone());
-                report.added_materials += 1;
-            }
-        }
+        let additions = new_materials(&self.materials, incoming_materials);
+        let before = self.materials.len();
+        self.materials.extend(additions.cloned());
+        report.added_materials = self.materials.len() - before;
+        report.preserved_existing += incoming_materials.len() - report.added_materials;
 
         self.seal()?;
         Ok(report)
@@ -242,11 +256,8 @@ impl SharedLibraryPackage {
     /// Export package materials alongside built-in defaults into a combined [`MaterialLibrary`].
     pub fn merged_material_library(&self) -> MaterialLibrary {
         let mut lib = MaterialLibrary::default();
-        for m in &self.materials {
-            if !lib.materials.iter().any(|e| e.id == m.id) {
-                lib.materials.push(m.clone());
-            }
-        }
+        let additions = new_materials(&lib.materials, &self.materials);
+        lib.materials.extend(additions.cloned());
         lib
     }
 }
@@ -293,6 +304,36 @@ mod tests {
         // Mutating a field without re-sealing must break verify_integrity
         pkg.library.tools[0].name = "Tampered Name".into();
         assert!(pkg.verify_integrity().is_err());
+    }
+
+    #[test]
+    fn material_merge_keeps_first_id_and_distinct_legacy_names() {
+        let mut local = SharedLibraryPackage::new(
+            "local", "1", LibraryAccessMode::Editable, "shop",
+            sample_doc("t1", "Local"), vec![],
+        ).unwrap();
+        let material = |id: &str, name: &str| Material {
+            id: id.into(),
+            name: name.into(),
+            ..MaterialLibrary::default().materials[0].clone()
+        };
+        let batch = [
+            material("custom-1", "First"),
+            material("custom-1", "Renamed"),
+            material("", "Legacy A"),
+            material("", "legacy a"),
+            material("", "Legacy B"),
+        ];
+        let report = local.merge_non_destructive(&ToolLibraryDocument::default(), &batch).unwrap();
+        assert_eq!((report.added_materials, report.preserved_existing), (3, 2));
+        assert_eq!(local.materials[0].name, "First");
+        let combined = local.merged_material_library();
+        assert!(combined.find_by_id_or_name("Legacy A").is_some());
+        assert!(combined.find_by_id_or_name("Legacy B").is_some());
+        assert_eq!(combined.find_by_id_or_name("custom-1").unwrap().name, "First");
+        let repeat = local.merge_non_destructive(&ToolLibraryDocument::default(), &batch).unwrap();
+        assert_eq!((repeat.added_materials, repeat.preserved_existing), (0, 5));
+        local.verify_integrity().unwrap();
     }
 
     #[test]

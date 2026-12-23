@@ -592,6 +592,43 @@ impl OpenMillApp {
                 })();
                 self.design_result(result);
             }
+            if ui
+                .button(tr(
+                    lang,
+                    "Dopasuj krzywe Béziera (kopia)",
+                    "Fit Bezier curves (copy)",
+                ))
+                .clicked()
+            {
+                let result = (|| -> anyhow::Result<()> {
+                    let tol = self.design.simplify_tolerance.max(0.01);
+                    let mut new_entities = Vec::new();
+                    let mut new_ids = Vec::new();
+                    let mut before_segs = 0usize;
+                    let mut after_segs = 0usize;
+                    for entity in &self.job.vectors.entities {
+                        if !selected.contains(&entity.id) {
+                            continue;
+                        }
+                        for p in &entity.paths {
+                            before_segs += p.flatten(tol * 0.25, openmill_core::geometry2d::Affine2::default())?.len();
+                        }
+                        let fitted =
+                            openmill_core::geometry2d::fit_entity_beziers(entity, tol, 45.0)?;
+                        after_segs += fitted.paths.iter().map(|p| p.segments.len()).sum::<usize>();
+                        new_ids.push(fitted.id.clone());
+                        new_entities.push(fitted);
+                    }
+                    anyhow::ensure!(!new_entities.is_empty(), "Select at least one vector object.");
+                    self.job.vectors.entities.extend(new_entities);
+                    self.design.selected = new_ids;
+                    self.log.push(format!(
+                        "Fit Bezier curves: {before_segs} polyline segments -> {after_segs} curve segments (tol {tol:.3} mm)."
+                    ));
+                    Ok(())
+                })();
+                self.design_result(result);
+            }
         });
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -1112,6 +1149,151 @@ impl OpenMillApp {
                             Ok(())
                         });
                     self.design_result(res);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let sel_count = selected.len();
+                let has_comps = !self.job.relief.components.is_empty();
+                let mut make_grid: Option<(&'static str, anyhow::Result<openmill_core::Heightfield>, bool)> = None;
+                let pts_bounds = |pts: &[[f64; 2]]| -> ([f64; 2], f64, f64) {
+                    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+                    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for p in pts {
+                        min_x = min_x.min(p[0]);
+                        max_x = max_x.max(p[0]);
+                        min_y = min_y.min(p[1]);
+                        max_y = max_y.max(p[1]);
+                    }
+                    let pad = 2.0;
+                    (
+                        [min_x - pad, min_y - pad],
+                        (max_x - min_x + 2.0 * pad).max(4.0),
+                        (max_y - min_y + 2.0 * pad).max(4.0),
+                    )
+                };
+                if ui
+                    .add_enabled(sel_count >= 2, egui::Button::new("Two Rail Sweep").small())
+                    .on_hover_text(tr(lang, "Zaznacz min. 2 wektory jako szyny.", "Select at least 2 vectors as drive rails."))
+                    .clicked()
+                {
+                    let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
+                        let paths = self.job.vectors.profile_paths(&selected)?;
+                        anyhow::ensure!(paths.len() >= 2, "Select at least 2 rail vectors.");
+                        let mut all_pts = paths[0].0.clone();
+                        all_pts.extend_from_slice(&paths[1].0);
+                        let (origin, width_mm, height_mm) = pts_bounds(&all_pts);
+                        let prof: Vec<(f64, f64)> = (0..=8)
+                            .map(|i| {
+                                let t = i as f64 / 8.0;
+                                (t, (t * std::f64::consts::PI).sin() * 4.0)
+                            })
+                            .collect();
+                        openmill_core::two_rail_sweep_multi(
+                            &paths[0].0,
+                            &paths[1].0,
+                            &[(0.0, prof)],
+                            true,
+                            origin,
+                            width_mm,
+                            height_mm,
+                            0.5,
+                        )
+                    })();
+                    make_grid = Some(("Two Rail Sweep", res, false));
+                }
+                if ui
+                    .add_enabled(sel_count >= 1, egui::Button::new("Extrude & Weave").small())
+                    .on_hover_text(tr(lang, "Wyciąga profil wzdłuż zaznaczonego wektora z modulacją Z.", "Extrudes a dome profile along the selected vector with Z weave."))
+                    .clicked()
+                {
+                    let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
+                        let paths = self.job.vectors.profile_paths(&selected)?;
+                        anyhow::ensure!(!paths.is_empty(), "Select a drive vector.");
+                        let (origin, width_mm, height_mm) = pts_bounds(&paths[0].0);
+                        let prof: Vec<(f64, f64)> = (0..=8)
+                            .map(|i| {
+                                let t = i as f64 / 8.0;
+                                (t, (t * std::f64::consts::PI).sin() * 3.0)
+                            })
+                            .collect();
+                        openmill_core::extrude_and_weave(
+                            &paths[0].0,
+                            &prof,
+                            3.0,
+                            0.5,
+                            2.0,
+                            [origin[0] - 3.0, origin[1] - 3.0],
+                            width_mm + 6.0,
+                            height_mm + 6.0,
+                            0.5,
+                        )
+                    })();
+                    make_grid = Some(("Extrude & Weave", res, false));
+                }
+                if ui
+                    .add_enabled(sel_count >= 1, egui::Button::new("Turn / Spin 360°").small())
+                    .on_hover_text(tr(lang, "Obraca zaznaczony profil (X=promień, Y=wysokość) wokół osi.", "Revolves the selected profile (X=radius, Y=height) 360°."))
+                    .clicked()
+                {
+                    let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
+                        let paths = self.job.vectors.profile_paths(&selected)?;
+                        anyhow::ensure!(!paths.is_empty(), "Select a profile vector.");
+                        let min_x = paths[0].0.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+                        let min_y = paths[0].0.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+                        let mut prof: Vec<(f64, f64)> = paths[0]
+                            .0
+                            .iter()
+                            .map(|p| ((p[0] - min_x).max(0.0), p[1] - min_y))
+                            .collect();
+                        prof.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        let max_r = prof.last().map(|p| p.0).unwrap_or(5.0).max(1.0);
+                        let side = (max_r + 2.0) * 2.0;
+                        openmill_core::turn_spin_profile(
+                            [0.0, 0.0],
+                            &prof,
+                            [-side * 0.5, -side * 0.5],
+                            side,
+                            side,
+                            0.5,
+                        )
+                    })();
+                    make_grid = Some(("Turn / Spin", res, false));
+                }
+                if ui
+                    .add_enabled(has_comps && sel_count >= 1, egui::Button::new("Clip to Vector").small())
+                    .on_hover_text(tr(lang, "Przytnij aktywny relief do zaznaczonego zamkniętego wektora.", "Clip active relief heightfield to the selected closed vector."))
+                    .clicked()
+                {
+                    let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
+                        let region = self.job.vectors.region(&selected)?;
+                        let mut hf = self.job.relief.bake(&self.job.vectors, &self.job.assets)?;
+                        openmill_core::clip_heightfield_to_region(&mut hf, &region, true, 0.0)?;
+                        Ok(hf)
+                    })();
+                    make_grid = Some(("Clipped Relief", res, true));
+                }
+                if let Some((label, res, replace)) = make_grid {
+                    let wrapped = res.map(|hf| {
+                        let comp = ReliefComponent {
+                            id: openmill_core::job::new_entity_id(),
+                            name: label.into(),
+                            enabled: true,
+                            combine: CombineMode::MergeHigh,
+                            source: ReliefSource::BakedGrid {
+                                heightfield: hf,
+                                base_height_mm: 0.0,
+                            },
+                            tilt_fade: Default::default(),
+                            z_scale: 1.0,
+                        };
+                        if replace {
+                            self.job.relief.components = vec![comp];
+                        } else {
+                            self.job.relief.components.push(comp);
+                        }
+                        self.log.push(format!("Created relief component: {label}."));
+                    });
+                    self.design_result(wrapped);
                 }
             });
             ui.label(format!(

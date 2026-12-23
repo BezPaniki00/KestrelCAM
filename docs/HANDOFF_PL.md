@@ -1,5 +1,43 @@
 # KestrelCAM (baza: OpenMill) • przekazanie projektu 23.12.2026
 
+**Realizacja luk E0.6, E5.2, E6.2/E8.2, E11.1–11.2, E12.3, E13.2 i E15A (23.12.2026)**
+
+- `cargo test --workspace --locked`: **704 zaliczonych, 0 błędów, 22 pominiętych**.
+- Testy sprzętowe GPU (Vulkan, Intel Iris Xe): `cargo test --locked -p openmill-ui gpu_ -- --ignored --test-threads=1` = **9/9 zaliczonych** (dodany test częściowego odczytu STL i cofania `gpu_partial_progress_stock_mesh_rewind_and_reimport_stl`).
+- `cargo check --workspace --all-targets --locked`: **0 ostrzeżeń**.
+- `cargo clippy --workspace --all-targets --locked -- -A clippy::all -W clippy::correctness -W clippy::suspicious`: **0 ostrzeżeń**.
+- `cargo build --locked --release -p openmill-ui`: **OK**.
+- `scripts/package-windows.ps1 -SkipBuild -AuditOnly` (Windows PowerShell 5.1): **Verified 74 files in 15 143 706 bytes**.
+- Zrealizowane luki i integracje UI:
+  1. **E0.6** (`openmill-ui/src/gpu_tests.rs`): test GPU `gpu_partial_progress_stock_mesh_rewind_and_reimport_stl` sprawdzający pełny cykl pusty półfabrykat → 100% → cofnięcie → 50% eksport/reimport binarnego STL (zgodne AABB, zamknięte krawędzie manifold, `v_100 < v_50 < v_blank`).
+  2. **E5.2** (`openmill-core/src/toolpath/leads.rs`, `openmill-ui/src/app/sidebar.rs`, `openmill-ui/src/generate.rs`): opcja `LeadConfig::check_cutter_radius`, `LeadContactBounds`, `apply_leads_with_contact_bounds` i walidacja próbkująca odcinki najazdów/odjazdów pod kątem promienia narzędzia oraz wysp/otworów (`boundary_vector_ids`). Dodano 2 testy jednostkowe.
+  3. **E6.2 / E8.2** (`openmill-core/src/geometry2d/bezier_fit.rs`, `openmill-ui/src/app/design.rs`): automatyczne dopasowanie kubicznych krzywych Béziera (`fit_cubic_beziers`, `fit_entity_beziers`, detekcja narożników, parametryzacja cięciwowa Schneidera, rekurencyjny podział do tolerancji) oraz przycisk w UI „Dopasuj krzywe Béziera (kopia)”. Dodano 3 testy jednostkowe.
+  4. **E11.1–11.2 UI** (`openmill-ui/src/app/design.rs`): podłączono przyciski `Two Rail Sweep`, `Extrude & Weave`, `Turn / Spin 360°` i `Clip to Vector` do istniejących funkcji w `relief_ops.rs`.
+  5. **E12.3 UI** (`openmill-ui/src/app/sidebar.rs`, `openmill-ui/src/app/mod.rs`): przycisk „Optymalizuj przejazdy (Z + NN)” wywołujący `merge_and_optimize_toolpaths(&paths, safe_z)`, przeliczający czas pracy (`estimate_job_timing`), resetujący odtwarzanie i raportujący oszczędność dystansu G0.
+  6. **E13.2 UI** (`openmill-ui/src/app/file_actions.rs`): w `verify_paths()` podpięto `check_joint_dynamics` dla ścieżek obrotowych, zgłaszający do 5 ostrzeżeń na ścieżkę (lub log `OK`).
+  7. **E15A UI** (`openmill-core/src/strategies/laser.rs`, `openmill-ui/src/app/strategy_params.rs`, `openmill-ui/src/generate.rs`): tryb `LaserMode::RasterImage` + `image_asset_id`, formularz UI „Raster Image (bitmap)” oraz dispatch do `LaserStrategy::generate_raster_image` (z testem jednostkowym).
+- **Dalej otwarte:** odbiór interaktywny nowych kontrolek w oknie Windows, pełne drzewo/nazwy/kolory/B-rep STEP, wielokolorowe trasowanie bitmap, ogólne szablony projektów i biblioteka clipartów, instalatory Linux/macOS, formaty własnościowe (CRV3D/V3M) oraz testy na fizycznych maszynach CNC/laserze (nie uruchamiać CNC bez ręcznej weryfikacji i próby na sucho).
+
+**Audyt #4 — wektoryzacja i łuki NC (23.12.2026)**
+
+- Standardowy `target/release/openmill.exe` zbudowany przez `cargo build --release --locked -p openmill-ui`. Test GUI z `OPENMILL_SMOKE_PREVIEW_DEPTHS=1` osiągnął **100%** na tej samej bitmapie. Raport `target/audit/vector-2312-full/report.json` potwierdza zgodność podglądu z zapisem i te same 616 ścieżek. Wszystkie 7 plików NC zgodne bajtowo z próbą 40%. Po podglądzie skrypt usunął dodatkowe 129 560 485 B. Paczka `-AuditOnly` zweryfikowała 74 pliki (15 474 621 B), bez wymiany ZIP.
+- **698 zaliczonych, 0 błędów, 21 pominiętych** w `cargo test --locked --workspace -- --quiet --test-threads=3`. Dodatkowo 20/20 testów STEP i GPU w `cargo test --locked --workspace --lib --bins --tests -- --ignored --test-threads=1`. Razem 718, pozostaje pominięty przykład dokumentacyjny. Oddzielny test OMP po rozszerzeniu o kieszeń także przeszedł. Instrukcja obsługi obu opcji jest w [URUCHOMIENIE_PL.md](URUCHOMIENIE_PL.md).
+- E6.1–3. Nowo importowana bitmapa do trasowania ma maks. 1024 px na dłuższym boku. Stary OMP zachowuje osadzoną rozdzielczość i polilinie. Tryb automatyczny w UI łagodzi schodki i wstawia krzywe kwadratowe. Wybór motywu oraz ostrzeżenie o ramce pomagają odróżnić tło. Przy 0 px pozostaje dokładny obrys maski.
+- Miniatura ze zrzutu, 350 × 75 px przy szerokości 20 mm, ciemny motyw. Dla 31 konturów próba dała 2909 jawnych segmentów bez wygładzania, 1016 w automacie (448 krzywych) i 1416 dla drobnych detali. Dawne uproszczenie polilinii 0,8 px dawało 613 segmentów bez krzywych. Pola wyniosły odpowiednio 35,2588 / 34,9850 / 35,2432 / 35,7763 mm². To pomiar miniatury. Oryginał nie był załączony.
+- Test natywny Release `target/release/kestrelcam-vector.exe` z izolowanym APPDATA na `examples/rosette-vcarve/proba-trasowania.png` potwierdził podgląd i zapis, 616 ścieżek, 4007 punktów, 40% symulacji i 7 plików NC. Raport w `target/audit/vector-2312/report.json`. Usunięto 5 PPM (113 400 085 B) przez skrypt po podglądzie. Dwie dodatkowe bitmapy podlegają sprzątaniu tylko po pozytywnej weryfikacji podglądu i zapisu.
+- E0.7/E5.1. Opcjonalne G02/G03 po zaokrągleniu NC, XY z I/J, stałe +Z i posuw. Domyślnie wyłączone. GRBL, LinuxCNC i FluidNC. ProgramTimer liczy długość łuków, kontrola NC próbkuje je ze skrajnymi punktami osi, terminal mapuje ruch na wiele punktów CAM. Pozostawiono G1 m.in. dla V-Carve, zmiennego Z, kontroli resztek, ruchu obrotowego i innych sterowników. Test profilu Ø20 mm z OMP w GRBL dał 3555 → 407 B (85 G1 → 1 G1 i 4 łuki), kieszeni 34 896 → 3396 B (850 G1 → 10 G1 i 40 łuków). Bez pomiaru na maszynie.
+- **Dalej** sprawdzić oryginał plecionki, dokładność po zmianie skali i zewnętrzny odczyt NC. Rozszerzenia na pozostałe sterowniki wymagają osobnych testów trybu środka i walidacji. Nadal otwarte są punkty GUI i integracji z audytu #3. Nie uruchamiać CNC.
+
+**Audyt #3 — biblioteki, panele CAM i dystrybucja (23.12.2026, baza `23c13ab`)**
+
+- Release `target/release/openmill.exe` zbudowany. PowerShell 7.7.0, `./scripts/package-windows.ps1 -SkipBuild -AuditOnly` zweryfikował SHA-256 dla 74 plików (15 460 945 B w pamięci).
+- `cargo test --locked --workspace -- --quiet --test-threads=3` zakończono z wynikiem **690 zaliczonych, 0 błędów, 21 pominiętych**. Serie składowe obejmowały 101 testów postprocesorów i 97 UI. Nie doliczać ich ponownie. Jawne testy STEP i GPU opisano w audycie #1.
+- E10.1–2. Test egui przeciąga trzy pola w trybie zaawansowanym (faza, grawer, luz wkładki) i potwierdza zachowanie zaznaczenia. W Quick Engrave panel sprawdza zamknięcie konturów dla Fill i CrossHatch tą samą funkcją co generator. Zmiana wzoru po wybraniu geometrii podlega ponownej kontroli przy generowaniu.
+- E15C.1. Przed poprawką import dodawał 5 z 5 materiałów, w tym 2 duplikaty. Teraz dodaje 3, a powtórzenie importu 0. Identyfikator i nazwa chronią istniejący wpis. Starsze materiały bez ID o różnych nazwach pozostają widoczne.
+- E15D.1. Próba pakowania obejmowała lokalny plik `tools/tool_5.json`. [Lista](../scripts/windows-assets.txt) ogranicza zasoby do 63 przykładów i plików pomocniczych, 2 narzędzi i 1 maszyny. Plik użytkownika pozostawiono na dysku. W Windows PowerShell 5.1 parser nie wykazał błędów, polityka wykonywania zablokowała uruchomienie skryptu. Archiwum w `dist` z 09.12 jest starsze i pozostało bez zmian.
+- Przegląd istniejących raportów GUI objął cztery przebiegi i 28 zgodnych nazw plików NC. Rozeta występuje dwukrotnie, projekt projected odtworzono do 40%. W trzech różnych zestawach po 7 postprocesorów naliczono 120 085 wierszy rozpoczynających ruch G1 i 0 G2/G3. Po podglądzie `clean-audit.ps1` usunięto 14 obrazów i map głębokości (287 982 115 B), zachowując raporty i NC.
+- **Dalej** przeprowadzić odbiór paneli w oknie Windows, w tym import FormTool i BakedGrid/Draft/Offset/Smooth. Sprawdzić integrację dynamiki osi, optymalizacji kolejności ścieżek i rastra laserowego. Testy transmisji ograniczono do Loopback. Nie uruchamiać CNC.
+
 **Rebranding i licencja (23.12.2026):** projekt opublikowano pod nazwą **KestrelCAM** (`BezPaniki00/KestrelCAM`, wewnętrzne crate'y `openmill-*` zachowane dla kompatybilności). Licencja: **Apache-2.0** ([LICENSE](../LICENSE)) z obowiązkową atrybucją projektu bazowego **OpenMill** (`charlatanshost/OpenMill`, [NOTICE](../NOTICE)) oraz klauzulą **No-AI-Training / TDM Opt-Out** (art. 4 ust. 3 Dyrektywy UE 2019/790 DSM).
 
 **Audyt #2 — poprawki bezpieczeństwa CNC (23.12.2026):**

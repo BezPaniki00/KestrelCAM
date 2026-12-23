@@ -13,7 +13,10 @@ pub use surface_map::{
 };
 pub use uv_map::{map_toolpath_uv, UvDistortionReport, UvMapParams, UvSurfacePatch};
 
-pub use leads::{apply_leads, apply_leads_within_bounds, LeadConfig, LeadKind};
+pub use leads::{
+    apply_leads, apply_leads_with_contact_bounds, apply_leads_within_bounds, LeadConfig,
+    LeadContactBounds, LeadKind,
+};
 pub use types::{
     aggregate_metrics, LaserPowerConfig, MachiningSpan, MoveType, OperationType, TappingProcess, Toolpath, ToolpathMetrics,
     PartialOutline, ToolpathPoint, ToolpathProcess,

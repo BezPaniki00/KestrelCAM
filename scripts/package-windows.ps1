@@ -31,13 +31,14 @@ foreach ($name in @('LICENSE','NOTICE','README.md','GUIDE.md','docs/URUCHOMIENIE
                     'docs/STATUS_REALIZACJI_PL.md','scripts/requirements-step.txt')) {
     $files[$name] = Join-Path $Root $name
 }
-foreach ($dir in @('machines','tools','examples')) {
-    Get-ChildItem -LiteralPath (Join-Path $Root $dir) -File -Recurse | ForEach-Object {
-        $rel = $_.FullName.Substring($Root.Length + 1).Replace('\','/')
-        if ($rel -notmatch '(^|/)__pycache__/|\.pyc$|\.autosave\.json$') {
-            $files[$rel] = $_.FullName
-        }
+# These folders also hold private user projects and tool definitions.
+foreach ($rel in (Get-Content -LiteralPath "$PSScriptRoot\windows-assets.txt" -Encoding UTF8)) {
+    if ($rel -notmatch '^(machines|tools|examples)/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$' -or $files.Contains($rel)) {
+        throw "Invalid or duplicate package asset: $rel"
     }
+    $path = Join-Path $Root $rel
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing package asset: $rel" }
+    $files[$rel] = $path
 }
 
 # Build and verify in memory before touching the destination.
