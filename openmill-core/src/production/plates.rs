@@ -307,6 +307,7 @@ impl PlateTemplate {
                     name: format!("{} · {}/{}", self.name, i / capacity + 1, sheets),
                     visible: i == 0,
                     locked: false,
+                    color: None,
                 });
                 batch.plates.sheets.push(Sheet {
                     layer: id.clone(),

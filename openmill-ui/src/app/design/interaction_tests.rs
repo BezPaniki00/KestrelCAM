@@ -304,3 +304,219 @@ fn rotated_drag_respects_layer_lock_and_undo() {
         .is_err());
     assert_eq!(c.app.job.vectors.entities.len(), 1);
 }
+
+#[test]
+fn clipart_and_layer_color_roundtrip_and_export_svg() {
+    use openmill_core::geometry2d::export::DrawingFormat;
+    let mut app = OpenMillApp::initial_state(None, None);
+    let paths = openmill_core::instantiate_clipart("gear_12", 60.0, [0.0, 0.0]).unwrap();
+    let id = app.add_design_paths("Gear 12Z", paths).unwrap();
+    app.job.vectors.layers[0].color = Some([210, 80, 20]);
+    app.design.selected = vec![id];
+
+    let ctx = egui::Context::default();
+    let _ = ctx.run(Default::default(), |ctx| app.show_design_tab(ctx));
+
+    let svg = String::from_utf8(
+        app.job
+            .vectors
+            .export_drawing(DrawingFormat::Svg, None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(svg.contains(r##"stroke="#d25014""##), "{svg}");
+}
+
+#[test]
+fn bezier_fit_and_templates_and_multicolor_trace_ui_integration() {
+    let mut app = OpenMillApp::initial_state(None, None);
+    let circle_pts: Vec<[f64; 2]> = (0..64)
+        .map(|i| {
+            let a = (i as f64) * std::f64::consts::TAU / 64.0;
+            [20.0 * a.cos(), 20.0 * a.sin()]
+        })
+        .collect();
+    let id = app
+        .add_design_paths("PolyCircle", vec![Path2::polyline(circle_pts, true).unwrap()])
+        .unwrap();
+    let entity = app
+        .job
+        .vectors
+        .entities
+        .iter()
+        .find(|e| e.id == id)
+        .unwrap()
+        .clone();
+    let fitted = openmill_core::geometry2d::fit_entity_beziers(&entity, 0.05, 45.0).unwrap();
+    assert!(fitted.paths[0].segments.len() < 32);
+
+    let tpl_job = openmill_core::create_job_from_template("laser_plaque").unwrap();
+    assert_eq!(tpl_job.vectors.layers.len(), 2);
+    assert_eq!(tpl_job.vectors.layers[0].color, Some([220, 40, 40]));
+    assert_eq!(tpl_job.vectors.layers[1].color, Some([40, 120, 230]));
+    app.replace_document(tpl_job, None, None);
+
+    // Build a temporary 2-color 24-bit BMP on a white background and trace it via UI helper.
+    let dir = tempfile::tempdir().unwrap();
+    let bmp_path = dir.path().join("two_color.bmp");
+    let (w, h) = (24u32, 16u32);
+    let row_bytes = (w * 3) as usize;
+    let padded_row = (row_bytes + 3) & !3;
+    let pixel_size = padded_row * h as usize;
+    let file_size = 54 + pixel_size;
+    let mut bmp = vec![0u8; file_size];
+    bmp[0..2].copy_from_slice(b"BM");
+    bmp[2..6].copy_from_slice(&(file_size as u32).to_le_bytes());
+    bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+    bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+    bmp[18..22].copy_from_slice(&w.to_le_bytes());
+    bmp[22..26].copy_from_slice(&h.to_le_bytes());
+    bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+    bmp[28..30].copy_from_slice(&24u16.to_le_bytes());
+    bmp[34..38].copy_from_slice(&(pixel_size as u32).to_le_bytes());
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let (r, g, b) = if (3..13).contains(&y) && (3..10).contains(&x) {
+                (220u8, 30u8, 30u8)
+            } else if (3..13).contains(&y) && (14..21).contains(&x) {
+                (30u8, 70u8, 220u8)
+            } else {
+                (255u8, 255u8, 255u8)
+            };
+            let off = 54 + (h as usize - 1 - y) * padded_row + x * 3;
+            bmp[off] = b;
+            bmp[off + 1] = g;
+            bmp[off + 2] = r;
+        }
+    }
+    std::fs::write(&bmp_path, bmp).unwrap();
+
+    app.design.color_trace_count = 3;
+    app.design.color_trace_ignore_bg = true;
+    let created = app.import_multicolor_trace(&bmp_path).unwrap();
+    assert_eq!(created, 2);
+    assert_eq!(app.design.selected.len(), 2);
+}
+
+#[test]
+fn relief_ops_rapid_optimizer_laser_raster_and_joint_dynamics_ui_acceptance() {
+    use nalgebra::{Point3, Unit, Vector3};
+    use openmill_core::{
+        LaserMode, LaserProcessParams, MoveType, OperationType, Toolpath, ToolpathPoint,
+    };
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    let blank = crate::generate::blank_stock_model(&app.job.stock).unwrap();
+    app.model = Some(blank.clone());
+
+    // 1. Rapid G0 optimizer: two far-apart segments separated by another segment.
+    let make_tp = |name: &str, x: f64, z: f64| {
+        let mut tp = Toolpath::new(1, OperationType::Contour, name);
+        tp.points.push(ToolpathPoint::rapid(Point3::new(x, 0.0, 10.0)));
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(x, 0.0, z),
+            orientation: Vector3::z_axis(),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(x + 2.0, 0.0, z),
+            orientation: Vector3::z_axis(),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+        tp.points
+            .push(ToolpathPoint::retract(Point3::new(x + 2.0, 0.0, 10.0)));
+        tp.finish_pass(0);
+        tp
+    };
+    app.job.operations.push(
+        serde_json::from_value(serde_json::json!({
+            "name": "OptTest",
+            "tool_id": 1,
+            "strategy": "2D Profile",
+            "params": openmill_core::Profile2DParams::default(),
+            "spindle_speed": 10000.0,
+            "enabled": true
+        }))
+        .unwrap(),
+    );
+    app.toolpaths.push(vec![
+        make_tp("A", 0.0, -1.0),
+        make_tp("B", 100.0, -1.0),
+        make_tp("C", 4.0, -1.0),
+    ]);
+    app.selected_op = Some(0);
+    app.action_optimize_selected_toolpaths();
+    assert_eq!(app.toolpaths[0].len(), 1);
+    assert!(app.log.iter().any(|l| l.contains("G0")));
+
+    // 2. Laser Raster Image UI rendering & dispatch.
+    let img = openmill_core::RasterImage {
+        width: 4,
+        height: 4,
+        pixels: vec![0, 0, 255, 255].repeat(4),
+    };
+    let asset_id = app.job.assets.insert(img).unwrap();
+    let laser_params = LaserProcessParams {
+        mode: LaserMode::RasterImage {
+            origin: [0.0, 0.0],
+            width_mm: 8.0,
+            height_mm: 8.0,
+            threshold: 128,
+        },
+        image_asset_id: Some(asset_id),
+        overscan_mm: 1.0,
+        ..Default::default()
+    };
+    let mut laser_op: openmill_core::Operation = serde_json::from_value(serde_json::json!({
+        "name": "LaserRaster",
+        "tool_id": 1,
+        "strategy": "Laser Cut / Engrave",
+        "params": laser_params,
+        "spindle_speed": 0.0,
+        "enabled": true
+    }))
+    .unwrap();
+    let ctx = egui::Context::default();
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            crate::app::strategy_params::show_strategy_params(
+                ui,
+                &mut laser_op,
+                Some(&blank.aabb),
+                &mut app.job.assets,
+                &app.job.tools,
+                app.lang,
+                app.ui_mode,
+            );
+        });
+    });
+    let generated = crate::generate::dispatch_with_document(
+        &laser_op,
+        &blank,
+        &app.job.tools[0],
+        &app.job.machine,
+        &app.job.assets,
+        &app.job.vectors,
+        &app.job.tools,
+    )
+    .unwrap();
+    assert!(!generated.is_empty());
+
+    // 3. Rotary joint dynamics check executes cleanly through verify_paths().
+    let mut rotary_tp = Toolpath::new(1, OperationType::Finishing, "RotaryCheck");
+    rotary_tp
+        .points
+        .push(ToolpathPoint::rapid(Point3::new(0.0, 0.0, 10.0)));
+    rotary_tp.points.push(ToolpathPoint {
+        position: Point3::new(5.0, 0.0, 5.0),
+        orientation: Unit::new_normalize(Vector3::new(0.5, 0.0, 0.8660254)),
+        feed_rate: 600.0,
+        move_type: MoveType::Linear,
+    });
+    rotary_tp.finish_pass(0);
+    app.toolpaths[0] = vec![rotary_tp];
+    let _ = app.verify_paths();
+    assert!(app.log.iter().any(|l| l.contains("A/C") || l.contains("Verif")));
+}

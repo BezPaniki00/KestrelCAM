@@ -439,7 +439,7 @@ impl OpenMillApp {
         }
     }
 
-    fn verify_paths(&mut self) -> bool {
+    pub(super) fn verify_paths(&mut self) -> bool {
         let all_paths: Vec<openmill_core::Toolpath> = self
             .toolpaths
             .iter()

@@ -3,6 +3,7 @@
 Requires cadquery-ocp==7.8.1.1.post1. All geometry is transferred in millimetres.
 No input is evaluated as Python. Paths and tolerances are separate argv values.
 """
+import json
 import math
 import struct
 import sys
@@ -62,6 +63,124 @@ def limit_memory(size):
         api.CloseHandle(job)
 
 
+def _xcaf_load(source):
+    """Attempt XCAF load to recover solid/face names and RGB colors.
+    Returns (shape, solid_meta, face_color_fn) or None on fallback.
+    """
+    from OCP.BRep import BRep_Builder
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.Quantity import Quantity_Color
+    from OCP.STEPCAFControl import STEPCAFControl_Reader
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.TDF import TDF_Label, TDF_LabelSequence
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS_Compound
+    from OCP.XCAFDoc import (
+        XCAFDoc_ColorCurv,
+        XCAFDoc_ColorGen,
+        XCAFDoc_ColorSurf,
+        XCAFDoc_DocumentTool,
+    )
+
+    doc = TDocStd_Document(TCollection_ExtendedString("MDTV-XCAF"))
+    caf = STEPCAFControl_Reader()
+    caf.SetNameMode(True)
+    caf.SetColorMode(True)
+    caf.SetLayerMode(True)
+    if caf.ReadFile(source) != IFSelect_RetDone:
+        return None
+    caf.ChangeReader().SetSystemLengthUnit(1.0)
+    if not caf.Transfer(doc):
+        return None
+
+    st = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    ct = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
+    roots = TDF_LabelSequence()
+    st.GetFreeShapes(roots)
+    if roots.Length() == 0:
+        return None
+
+    def label_name(lbl):
+        if lbl.IsNull():
+            return None
+        attr = TDataStd_Name()
+        if lbl.FindAttribute(TDataStd_Name.GetID_s(), attr):
+            text = attr.Get().ToExtString().strip()
+            return text if text else None
+        return None
+
+    def shape_color(sh):
+        if sh.IsNull():
+            return None
+        qc = Quantity_Color()
+        for kind in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen, XCAFDoc_ColorCurv):
+            if ct.GetColor(sh, kind, qc):
+                return [
+                    max(0, min(255, int(round(qc.Red() * 255.0)))),
+                    max(0, min(255, int(round(qc.Green() * 255.0)))),
+                    max(0, min(255, int(round(qc.Blue() * 255.0)))),
+                ]
+        return None
+
+    # Record (name, color) keyed by TopoDS_Shape hash/IsSame lookup list.
+    solid_entries = []
+
+    def walk(lbl, loc, parent_name, parent_color):
+        if lbl.IsNull():
+            return
+        local_name = label_name(lbl)
+        local_sh = st.GetShape_s(lbl)
+        local_col = shape_color(local_sh) or parent_color
+        if st.IsReference_s(lbl):
+            ref_loc = loc.Multiplied(st.GetLocation_s(lbl))
+            target = TDF_Label()
+            if st.GetReferredShape_s(lbl, target) and not target.IsNull():
+                ref_name = label_name(target)
+                chosen_name = ref_name if (ref_name and (not local_name or local_name.isdigit())) else (local_name or parent_name)
+                walk(target, ref_loc, chosen_name, local_col)
+            return
+        if st.IsAssembly_s(lbl):
+            comps = TDF_LabelSequence()
+            st.GetComponents_s(lbl, comps)
+            name = local_name or parent_name
+            for i in range(1, comps.Length() + 1):
+                walk(comps.Value(i), loc, name, local_col)
+            return
+        if local_sh.IsNull():
+            return
+        located = local_sh.Moved(loc)
+        name = local_name or parent_name
+        exp = TopExp_Explorer(located, TopAbs_SOLID)
+        while exp.More():
+            s = exp.Current()
+            col = shape_color(s) or local_col
+            solid_entries.append((s, name, col))
+            exp.Next()
+
+    builder = BRep_Builder()
+    compound = TopoDS_Compound()
+    builder.MakeCompound(compound)
+    for i in range(1, roots.Length() + 1):
+        root = roots.Value(i)
+        rshape = st.GetShape_s(root)
+        if not rshape.IsNull():
+            builder.Add(compound, rshape)
+            walk(root, TopLoc_Location(), None, None)
+
+    def lookup_solid_meta(solid_shape):
+        for s, name, col in solid_entries:
+            if s.IsSame(solid_shape):
+                return name, col
+        return None, None
+
+    # Keep `doc`, `caf`, `st`, and `ct` alive while callers read colors via `shape_color`.
+    return compound, lookup_solid_meta, shape_color, (doc, caf, st, ct)
+
+
 def convert(source, destination, linear, angular, max_triangles):
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Surface
@@ -74,13 +193,26 @@ def convert(source, destination, linear, angular, max_triangles):
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
 
-    reader = STEPControl_Reader()
-    if reader.ReadFile(source) != IFSelect_RetDone:
-        raise ValueError("Open CASCADE could not read this STEP file")
-    reader.SetSystemLengthUnit(1.0)  # OCCT length unit expressed in mm
-    if reader.TransferRoots() == 0:
-        raise ValueError("STEP contains no transferable geometry")
-    shape = reader.OneShape()
+    xcaf = None
+    try:
+        xcaf = _xcaf_load(source)
+    except Exception:
+        xcaf = None
+
+    if xcaf is not None:
+        shape, lookup_solid_meta, lookup_face_color, _xcaf_keepalive = xcaf
+    else:
+        reader = STEPControl_Reader()
+        if reader.ReadFile(source) != IFSelect_RetDone:
+            raise ValueError("Open CASCADE could not read this STEP file")
+        reader.SetSystemLengthUnit(1.0)  # OCCT length unit expressed in mm
+        if reader.TransferRoots() == 0:
+            raise ValueError("STEP contains no transferable geometry")
+        shape = reader.OneShape()
+        lookup_solid_meta = lambda _s: (None, None)
+        lookup_face_color = lambda _f: None
+        _xcaf_keepalive = None
+
     if shape.IsNull():
         raise ValueError("STEP contains an empty shape")
     mesher = BRepMesh_IncrementalMesh(shape, linear, False, angular, True)
@@ -91,10 +223,27 @@ def convert(source, destination, linear, angular, max_triangles):
     TopExp.MapShapes_s(shape, TopAbs_SOLID, solids)
     owners = TopTools_IndexedDataMapOfShapeListOfShape()
     TopExp.MapShapesAndAncestors_s(shape, TopAbs_FACE, TopAbs_SOLID, owners)
+    solid_tree = []
+    solid_colors = {}
+    for s_idx in range(1, solids.Extent() + 1):
+        s_shape = solids.FindKey(s_idx)
+        s_name, s_col = lookup_solid_meta(s_shape)
+        if not s_name:
+            s_name = f"Solid {s_idx}"
+        solid_colors[s_idx] = s_col
+        solid_tree.append({
+            "id": s_idx,
+            "name": s_name,
+            "color_rgb": s_col,
+            "face_count": 0,
+            "triangle_count": 0,
+        })
+
     kinds = {"GeomAbs_Plane": 1, "GeomAbs_Cylinder": 2, "GeomAbs_Cone": 3,
              "GeomAbs_Sphere": 4, "GeomAbs_Torus": 5, "GeomAbs_BSplineSurface": 6,
              "GeomAbs_BezierSurface": 7}
     count = 0
+    face_colors = []
     with open(destination, "wb") as output, open(destination + ".faces", "wb") as catalog:
         output.write(b"OpenMill STEP / Open CASCADE; units=mm".ljust(80, b"\0"))
         output.write(struct.pack("<I", 0))
@@ -112,6 +261,11 @@ def convert(source, destination, linear, angular, max_triangles):
             parents = owners.FindFromKey(face)
             solid = solids.FindIndex(parents.First()) if parents.Size() == 1 else 0
             kind = kinds.get(BRepAdaptor_Surface(face).GetType().name, 0)
+            f_col = lookup_face_color(face) or (solid_colors.get(solid) if solid != 0 else None)
+            face_colors.append(f_col)
+            if 1 <= solid <= len(solid_tree):
+                solid_tree[solid - 1]["face_count"] += 1
+                solid_tree[solid - 1]["triangle_count"] += triangles
             # One record per face in traversal order. Zero means no unique solid owner.
             catalog.write(struct.pack("<IIB", triangles, solid, kind))
             for index in range(1, triangles + 1):
@@ -129,6 +283,9 @@ def convert(source, destination, linear, angular, max_triangles):
             raise ValueError("STEP contains no meshable faces")
         output.seek(80)
         output.write(struct.pack("<I", count))
+
+    with open(destination + ".tree.json", "w", encoding="utf-8") as tree_out:
+        json.dump({"solids": solid_tree, "face_colors": face_colors}, tree_out)
 
 
 if __name__ == "__main__":

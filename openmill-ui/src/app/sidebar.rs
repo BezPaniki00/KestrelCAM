@@ -1981,6 +1981,42 @@ impl OpenMillApp {
                 ui.weak(format!("STEP · {} · {}", model.step_faces.len(), tr(lang,
                     "ścian. Włącz „Wskaż ścianę” i użyj Shift + klik, aby sprawdzić ścianę i bryłę w dzienniku.",
                     "faces. Enable Pick Face and Shift + click to inspect the face and solid in the log.")));
+                if !model.step_solids.is_empty() {
+                    ui.collapsing(tr(lang, "Drzewo STEP", "STEP Model Tree"), |ui| {
+                        for solid in model.step_solids.iter() {
+                            let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+                            for f in model.step_faces.iter().filter(|f| f.solid == Some(solid.id)) {
+                                *counts.entry(f.surface).or_default() += 1;
+                            }
+                            let kinds = counts
+                                .into_iter()
+                                .map(|(k, n)| format!("{k}:{n}"))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some([r, g, b]) = solid.color_rgb {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(10.0, 10.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        2.0,
+                                        egui::Color32::from_rgb(r, g, b),
+                                    );
+                                }
+                                ui.label(format!(
+                                    "#{} {} ({} / {} Δ{})",
+                                    solid.id,
+                                    solid.name,
+                                    solid.face_count,
+                                    kinds,
+                                    solid.triangle_count
+                                ));
+                            });
+                        }
+                    });
+                }
             }
             ui.horizontal(|ui| {
                 let was_on = self.pick_face_mode;

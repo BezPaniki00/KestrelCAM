@@ -44,6 +44,8 @@ pub struct VectorLayer {
     pub name: String,
     pub visible: bool,
     pub locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VectorEntity {
@@ -99,6 +101,7 @@ impl Default for VectorDocument {
                 name: "Drawing".into(),
                 visible: true,
                 locked: false,
+                color: None,
             }],
             entities: vec![],
             tolerance_mm: 0.01,

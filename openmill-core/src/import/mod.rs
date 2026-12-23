@@ -9,7 +9,8 @@ pub use fonts::{
 };
 pub use step::{
     import_step, import_step_reader, import_step_reader_cancellable,
-    import_step_reader_with_options, import_step_with_options, StepImportOptions,
+    import_step_reader_with_options, import_step_with_options, StepFace, StepImportOptions,
+    StepSolid,
 };
 pub use stl::{import_stl, import_stl_reader};
 pub use threemf::{import_3mf, import_3mf_reader};

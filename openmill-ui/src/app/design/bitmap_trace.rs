@@ -212,6 +212,30 @@ impl OpenMillApp {
                 self.design_result(result);
             }
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(lang, "Kolory:", "Colors:"));
+            ui.add(egui::DragValue::new(&mut self.design.color_trace_count).range(2..=8));
+            ui.checkbox(
+                &mut self.design.color_trace_ignore_bg,
+                tr(lang, "Pomiń tło", "Ignore background"),
+            );
+        });
+        if ui
+            .button(tr(
+                lang,
+                "Trasuj wielokolorowo (PNG/JPEG/BMP)...",
+                "Trace multicolor (PNG/JPEG/BMP)...",
+            ))
+            .clicked()
+        {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("PNG / JPEG / BMP", &["png", "jpg", "jpeg", "bmp"])
+                .pick_file()
+            {
+                let result = self.import_multicolor_trace(&path).map(|_| ());
+                self.design_result(result);
+            }
+        }
         let Some(source) = self.design.source_image.clone() else {
             return;
         };
@@ -535,6 +559,60 @@ impl OpenMillApp {
             let result = self.create_outline_from_selection();
             self.design_result(result);
         }
+    }
+
+    pub(super) fn import_multicolor_trace(
+        &mut self,
+        path: &std::path::Path,
+    ) -> anyhow::Result<usize> {
+        use openmill_core::geometry2d::trace::{
+            trace_color_image, ColorRasterImage, ColorTraceOptions,
+        };
+        let image = ColorRasterImage::from_path(path, 1024)?;
+        let options = ColorTraceOptions {
+            color_count: self.design.color_trace_count.clamp(2, 12),
+            ignore_background: self.design.color_trace_ignore_bg,
+            trace: TraceOptions {
+                tolerance_mm: self.job.vectors.tolerance_mm,
+                width_mm: self.design.trace.width_mm.max(1.0),
+                origin: self.design.trace.origin,
+                rotation_deg: self.design.trace.rotation_deg,
+                remove_specks_pixels: self.design.trace.remove_specks_pixels,
+                fill_holes_pixels: self.design.trace.fill_holes_pixels,
+                smooth_curves: true,
+                smoothing_pixels: 0.8,
+                ..Default::default()
+            },
+        };
+        let layers = trace_color_image(&image, &options)?;
+        let mut selected = Vec::with_capacity(layers.len());
+        let created = layers.len();
+        for cl in layers {
+            let layer_id = openmill_core::job::new_entity_id();
+            self.job.vectors.layers.push(VectorLayer {
+                id: layer_id.clone(),
+                name: cl.name.clone(),
+                visible: true,
+                locked: false,
+                color: Some(cl.color),
+            });
+            let entity_id = self.job.vectors.add(cl.name, cl.trace.paths);
+            if let Some(entity) = self.job.vectors.entities.last_mut() {
+                entity.layer_id = layer_id;
+            }
+            selected.push(entity_id);
+        }
+        self.design.selected = selected;
+        self.design.fit = true;
+        self.log.push(format!(
+            "{} {created}",
+            tr(
+                self.lang,
+                "Utworzono warstwy kolorów z bitmapy:",
+                "Created color-traced layers:",
+            )
+        ));
+        Ok(created)
     }
 
     pub(in crate::app) fn import_trace_bitmap(

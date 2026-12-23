@@ -56,6 +56,8 @@ pub struct WorkpieceModel {
     pub mesh_orig: TriMesh,
     /// Face numbers are local to this import, preserved across rigid transforms.
     pub step_faces: std::sync::Arc<[crate::import::step::StepFace]>,
+    /// Solid metadata (name, optional RGB color, counts) extracted from STEP XCAF.
+    pub step_solids: std::sync::Arc<[crate::import::step::StepSolid]>,
     /// Translation applied to `mesh_orig` to place the part in the work
     /// area. Defaults to zero. Use [`set_position`] / [`set_transform`] to update —
     /// that rebuilds `mesh` and `aabb` from `mesh_orig`.
@@ -102,6 +104,7 @@ impl WorkpieceModel {
             stock,
             mesh_orig: mesh,
             step_faces: Default::default(),
+            step_solids: Default::default(),
             position: Vector3::zeros(),
             rotation_deg: [0.0, 0.0, 0.0],
         }

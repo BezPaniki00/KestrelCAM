@@ -7,8 +7,10 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 type GridPoint = (i32, i32);
+mod color;
 mod picture;
 mod smooth;
+pub use color::{trace_color_image, ColorRasterImage, ColorTraceLayer, ColorTraceOptions};
 pub use picture::{PictureEdit, PreparedPicture};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,37 +167,53 @@ pub fn trace_image_with_preview(
     );
     let pixels = options.picture.prepare(image)?;
     preview(&pixels);
-    let mut mask: Vec<bool> = pixels
+    let mask: Vec<bool> = pixels
         .gray
         .iter()
         .enumerate()
         .map(|(i, v)| pixels.contains(i) && ((*v < options.threshold) ^ options.invert))
         .collect();
-    let removed = filter_components(
-        &mut mask,
+    trace_mask(
         image.width,
         image.height,
+        mask,
+        pixels.visible.as_deref(),
+        options,
+    )
+}
+
+pub(super) fn trace_mask(
+    width: usize,
+    height: usize,
+    mut mask: Vec<bool>,
+    visible: Option<&[bool]>,
+    options: &TraceOptions,
+) -> Result<TraceResult> {
+    let removed = filter_components(
+        &mut mask,
+        width,
+        height,
         true,
         options.remove_specks_pixels,
         None,
     );
     let filled = filter_components(
         &mut mask,
-        image.width,
-        image.height,
+        width,
+        height,
         false,
         options.fill_holes_pixels,
-        pixels.visible.as_deref(),
+        visible,
     );
     let black_pixels = mask.iter().filter(|v| **v).count();
     ensure!(
         black_pixels > 0,
         "Image threshold produced no filled regions"
     );
-    let w = image.width as i32;
-    let h = image.height as i32;
+    let w = width as i32;
+    let h = height as i32;
     let black = |x: i32, y: i32| {
-        x >= 0 && y >= 0 && x < w && y < h && mask[(h - 1 - y) as usize * image.width + x as usize]
+        x >= 0 && y >= 0 && x < w && y < h && mask[(h - 1 - y) as usize * width + x as usize]
     };
     let mut edges: BTreeSet<(GridPoint, GridPoint)> = BTreeSet::new();
     for y in 0..h {
@@ -221,7 +239,7 @@ pub fn trace_image_with_preview(
             );
         }
     }
-    let pitch = options.width_mm / image.width as f64;
+    let pitch = options.width_mm / width as f64;
     let transform = Affine2::scale(pitch, pitch)
         .then(Affine2::rotate(options.rotation_deg))
         .then(Affine2::translate(options.origin[0], options.origin[1]));

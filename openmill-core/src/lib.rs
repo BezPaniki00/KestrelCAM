@@ -35,6 +35,7 @@ pub mod shared_library;
 pub mod stock_grid;
 pub mod strategies;
 pub mod surface;
+pub mod templates;
 pub mod tool;
 pub mod tool_library;
 pub mod toolpath;
@@ -51,7 +52,8 @@ pub use import::{
 pub use import::{import_3mf, import_3mf_reader, import_stl, import_stl_reader};
 pub use import::{
     import_step, import_step_reader, import_step_reader_cancellable,
-    import_step_reader_with_options, import_step_with_options, StepImportOptions,
+    import_step_reader_with_options, import_step_with_options, StepFace, StepImportOptions,
+    StepSolid,
 };
 pub use job::{
     Job, JobSettings, MachineTravelReference, Operation, ProjectDocument, StockDef, WorkOriginPreset,
@@ -96,6 +98,10 @@ pub use strategies::{
     Chamfer2D, Chamfer2DParams, DiamondDragEngrave, DiamondDragParams, ProfileInlay,
     ProfileInlayParams, ProjectedVCarve, ProjectedVCarveParams, QuickEngrave, QuickEngraveParams,
     QuickEngravePattern, RasterImage, SketchCarve, SketchCarveParams,
+};
+pub use templates::{
+    builtin_cliparts, builtin_templates, create_job_from_template, instantiate_clipart,
+    ClipartItem, ProjectTemplate,
 };
 pub use tool::{
     holder_collision, starter_presets_for, Coolant, FeedSpeedPreset, HolderOrigin, Tool,

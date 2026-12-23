@@ -158,9 +158,13 @@ fn svg(doc: &VectorDocument, items: &[Item<'_>]) -> Result<String> {
             continue;
         }
         let name = xml(&l.name);
+        let stroke_attr = l
+            .color
+            .map(|[r, g, b]| format!(r##" stroke="#{r:02x}{g:02x}{b:02x}""##))
+            .unwrap_or_default();
         writeln!(
             out,
-            r#"<g id="layer{}" inkscape:label="{name}" transform="scale(1 -1)"><title>{name}</title>"#,
+            r#"<g id="layer{}" inkscape:label="{name}"{stroke_attr} transform="scale(1 -1)"><title>{name}</title>"#,
             layer + 1
         )?;
         for (i, item) in items.iter().enumerate().filter(|(_, e)| e.layer == layer) {
@@ -318,11 +322,24 @@ mod tests {
             name: "hidden".into(),
             visible: false,
             locked: false,
+            color: None,
         });
         d.add("omit", vec![Path2::rectangle(0., 0., 500., 500.).unwrap()]);
         d.entities[1].layer_id = "hidden".into();
         d
     }
+    #[test]
+    fn svg_export_emits_layer_stroke_color_and_roundtrips_json() {
+        let mut d = VectorDocument::default();
+        d.layers[0].color = Some([0xd9, 0x38, 0x1e]);
+        d.add("Colored", vec![Path2::rectangle(0., 0., 10., 10.).unwrap()]);
+        let json = serde_json::to_string(&d).unwrap();
+        let back: VectorDocument = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.layers[0].color, Some([0xd9, 0x38, 0x1e]));
+        let svg = String::from_utf8(back.export_drawing(DrawingFormat::Svg, None).unwrap()).unwrap();
+        assert!(svg.contains(r##"stroke="#d9381e""##), "{svg}");
+    }
+
     #[test]
     fn dxf_round_trip_preserves_world_mm_open_paths_and_closed_loops() {
         let d = drawing();

@@ -41,6 +41,45 @@ impl OpenMillApp {
                             }
                             ui.close_menu();
                         }
+                        ui.menu_button(tr(lang, "Nowy z szablonu", "New from Template"), |ui| {
+                            for tpl in openmill_core::builtin_templates() {
+                                let name = tr(lang, tpl.name_pl, tpl.name_en);
+                                let desc = tr(lang, tpl.description_pl, tpl.description_en);
+                                if ui.button(name).on_hover_text(desc).clicked() {
+                                    if self.confirm_replace_job() {
+                                        match openmill_core::create_job_from_template(tpl.id) {
+                                            Ok(mut job) => {
+                                                if job.tools.is_empty() {
+                                                    job.tools = self.job.tools.clone();
+                                                }
+                                                self.replace_document(job, None, None);
+                                                self.history.reset(&self.job);
+                                                self.autosave.mark_saved(&self.job);
+                                                self.design.fit = true;
+                                                let tab = if tpl.id == "rotary_cylinder" {
+                                                    AppTab::Setup
+                                                } else {
+                                                    AppTab::Design
+                                                };
+                                                self.switch_workflow_tab(tab);
+                                                self.log.push(format!(
+                                                    "{} {name}",
+                                                    tr(
+                                                        lang,
+                                                        "Utworzono z szablonu:",
+                                                        "Created from template:"
+                                                    )
+                                                ));
+                                            }
+                                            Err(e) => {
+                                                self.log.push(format!("Template error: {e}"));
+                                            }
+                                        }
+                                    }
+                                    ui.close_menu();
+                                }
+                            }
+                        });
                         if ui
                             .button(tr(lang, "Otwórz projekt (.json)...", "Open Job (.json)..."))
                             .clicked()

@@ -37,6 +37,13 @@ fn step_mm_and_inch_units_are_converted_to_mm() {
 fn step_preserves_assembly_locations() {
     let mut model = import_step(&fixture("assembly.step")).unwrap();
     assert_eq!(model.step_faces.len(), 12);
+    assert_eq!(model.step_solids.len(), 2);
+    for solid in &*model.step_solids {
+        assert!(!solid.name.is_empty());
+        assert_eq!(solid.face_count, 6);
+    }
+    let tree_tris: usize = model.step_solids.iter().map(|s| s.triangle_count).sum();
+    assert_eq!(tree_tris, model.mesh.indices().len());
     for solid in [1, 2] {
         assert_eq!(model.step_faces.iter().filter(|f| f.solid == Some(solid)).count(), 6);
     }
@@ -51,6 +58,60 @@ fn step_preserves_assembly_locations() {
     model.set_position(nalgebra::Vector3::new(100., 0., 0.));
     assert!(model.pick_step_face(ray.origin, ray.dir).is_none());
     assert_eq!(model.pick_step_face(Point3::new(132., 3., 30.), ray.dir).unwrap().id, right.id);
+}
+
+#[test]
+#[ignore = "requires Python and cadquery-ocp; run explicitly"]
+fn step_xcaf_extracts_solid_names_and_colors() {
+    let python = std::env::var_os("OPENMILL_PYTHON")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("python"));
+    let dir = tempfile::tempdir().unwrap();
+    let out_step = dir.path().join("named_colored.step");
+    let script = r#"
+import sys
+from OCP.STEPCAFControl import STEPCAFControl_Writer
+from OCP.STEPControl import STEPControl_AsIs
+from OCP.XCAFDoc import XCAFDoc_DocumentTool, XCAFDoc_ColorGen
+from OCP.TDocStd import TDocStd_Document
+from OCP.TCollection import TCollection_ExtendedString
+from OCP.TDataStd import TDataStd_Name
+from OCP.Quantity import Quantity_Color, Quantity_TOC_RGB
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+
+doc = TDocStd_Document(TCollection_ExtendedString("MDTV-XCAF"))
+st = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+ct = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
+box = BRepPrimAPI_MakeBox(10.0, 20.0, 5.0).Shape()
+lbl = st.AddShape(box, False)
+TDataStd_Name.Set_s(lbl, TCollection_ExtendedString("KestrelBlock"))
+ct.SetColor(lbl, Quantity_Color(220/255.0, 100/255.0, 30/255.0, Quantity_TOC_RGB), XCAFDoc_ColorGen)
+w = STEPCAFControl_Writer()
+w.SetNameMode(True)
+w.SetColorMode(True)
+w.Transfer(doc, STEPControl_AsIs)
+assert w.Write(sys.argv[1]) == 1
+"#;
+    let status = std::process::Command::new(python)
+        .args(["-c", script])
+        .arg(&out_step)
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to write colored STEP fixture");
+
+    let model = import_step(&out_step).unwrap();
+    assert_eq!(model.step_solids.len(), 1);
+    let solid = &model.step_solids[0];
+    assert_eq!(solid.name, "KestrelBlock");
+    let col = solid.color_rgb.expect("expected RGB color from XCAF");
+    assert!(
+        (col[0] as i32 - 220).abs() <= 2
+            && (col[1] as i32 - 100).abs() <= 2
+            && (col[2] as i32 - 30).abs() <= 2,
+        "unexpected color: {col:?}"
+    );
+    assert_eq!(solid.face_count, 6);
+    assert!(model.step_faces.iter().all(|f| f.color_rgb == Some(col)));
 }
 #[test]
 #[ignore = "requires Python and cadquery-ocp; run explicitly"]

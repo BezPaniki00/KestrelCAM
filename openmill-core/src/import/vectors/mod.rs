@@ -79,6 +79,7 @@ impl VectorImport {
                 name: source.name.clone(),
                 visible: source.visible,
                 locked: source.locked,
+                color: None,
             });
         }
         let mut ids = Vec::new();
@@ -92,6 +93,7 @@ impl VectorImport {
                         name: source.layer.clone(),
                         visible: true,
                         locked: false,
+                        color: None,
                     });
                     id
                 })

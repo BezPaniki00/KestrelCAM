@@ -1,5 +1,22 @@
 # KestrelCAM (baza: OpenMill) • przekazanie projektu 23.12.2026
 
+**Realizacja luk E3.4 (XCAF), E6.1 (kolor), E8.2 (kolory warstw), E8.4 (szablony/cliparty) i testów akceptacyjnych egui (23.12.2026)**
+
+- `cargo test --workspace --locked -- --quiet`: **716 zaliczonych, 0 błędów, 23 pominiętych**.
+- Testy STEP / Open CASCADE (`step_import -- --ignored --test-threads=1`): **10/10 zaliczonych** (w tym nowy `step_xcaf_extracts_solid_names_and_colors` oraz konwersja jednostek mm/cale).
+- Testy sprzętowe GPU (Vulkan, Intel Iris Xe, `gpu_ -- --ignored --test-threads=1`): **9/9 zaliczonych**.
+- `cargo check --workspace --all-targets --locked`: **0 ostrzeżeń**.
+- `cargo clippy --workspace --all-targets --locked -- -A clippy::all -W clippy::correctness -W clippy::suspicious`: **0 ostrzeżeń**.
+- `cargo build --locked --release -p openmill-ui`: **OK** (2 min 34 s).
+- `scripts/package-windows.ps1 -SkipBuild -AuditOnly` (Windows PowerShell 5.1): **Verified 74 files in 15 199 137 bytes**.
+- Zrealizowane punkty:
+  1. **E8.2** (`openmill-core/src/geometry2d/mod.rs`, `export.rs`, `openmill-ui/src/app/design.rs`): pole `VectorLayer::color: Option<[u8; 3]>` (wstecznie kompatybilne JSON), wybór koloru i reset „×” w panelu warstw, kolorowanie konturów na płótnie (z zachowaniem żółtego zaznaczenia) oraz `stroke="#rrggbb"` w eksporcie SVG (+1 test).
+  2. **E6.1** (`openmill-core/src/geometry2d/trace.rs`, `trace/color.rs`, `openmill-ui/src/app/design/bitmap_trace.rs`): wielokolorowe trasowanie bitmap PNG/JPEG/BMP przez deterministyczną kwantyzację k-means RGB (`ColorRasterImage`, `trace_color_image`, 2..=12 kolorów, pomijanie koloru tła), automatyczne tworzenie kolorowych warstw wektorowych i przycisk w UI (+3 testy).
+  3. **E8.4** (`openmill-core/src/templates.rs`, `openmill-ui/src/app/menu.rs`, `design.rs`): 8 parametrycznych clipartów CNC (`star_5`, `shield`, `badge_frame`, `gear_12`, `arrow_sign`, `keyhole_slot`, `heart`, `corner_rosette`) oraz 5 gotowych szablonów projektów (`signboard_vcarve`, `coaster_set`, `inlay_blank`, `rotary_cylinder`, `laser_plaque`) w menu `Plik → Nowy z szablonu` i sekcji `Biblioteka clipartów` (+2 testy).
+  4. **E3.4** (`openmill-core/src/import/step_mesh.py`, `step.rs`, `model.rs`, `openmill-ui/src/app/sidebar.rs`): odczyt drzewa brył, nazw i kolorów RGB przez `STEPCAFControl_Reader` / XCAF z fallbackiem do `STEPControl_Reader` (zachowanie żywotności dokumentu `doc` podczas odczytu kolorów i strażniki `IsNull()`), `StepSolid`, `WorkpieceModel::step_solids`, zwijane „Drzewo STEP” z próbką koloru i podsumowaniem ścian w panelu Cechy 3D (+1 test integracyjny).
+  5. **Testy akceptacyjne UI (headless egui)** (`openmill-ui/src/app/design/interaction_tests.rs`): 3 nowe testy obejmujące kolor warstwy + clipart + eksport SVG, dopasowanie krzywych Béziera + szablon `laser_plaque` + wielokolorowe trasowanie 24-bit BMP oraz optymalizator przejazdów G0 + `LaserMode::RasterImage` + `verify_paths()` dla ścieżki obrotowej.
+- **Dalej otwarte:** pełna geometria B-rep i naprawa powierzchni STEP, interaktywny odbiór ręczny nowych paneli w oknie Windows, instalatory Linux/macOS, formaty własnościowe CRV3D/V3M, usługi współdzielonej biblioteki w chmurze oraz testy na fizycznych maszynach CNC/laserze (nie uruchamiać CNC bez ręcznej weryfikacji i próby na sucho).
+
 **Realizacja luk E0.6, E5.2, E6.2/E8.2, E11.1–11.2, E12.3, E13.2 i E15A (23.12.2026)**
 
 - `cargo test --workspace --locked`: **704 zaliczonych, 0 błędów, 22 pominiętych**.

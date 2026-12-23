@@ -34,7 +34,7 @@ pub(super) struct DesignState {
     pan: egui::Vec2,
     box_start: Option<egui::Pos2>,
     zoom: f64,
-    fit: bool,
+    pub(super) fit: bool,
     edit_nodes: bool,
     node_drag: nodes::NodeDrag,
     inspection: Option<(String, Option<Point2>)>,
@@ -84,6 +84,9 @@ pub(super) struct DesignState {
     nest_margin: f64,
     nest_clearance: f64,
     nest_allow_rotate: bool,
+    color_trace_count: usize,
+    color_trace_ignore_bg: bool,
+    clipart_width_mm: f64,
     trace_preview: bitmap_trace::TracePreview,
 }
 impl Default for DesignState {
@@ -144,6 +147,9 @@ impl Default for DesignState {
             nest_margin: 5.0,
             nest_clearance: 4.0,
             nest_allow_rotate: true,
+            color_trace_count: 4,
+            color_trace_ignore_bg: true,
+            clipart_width_mm: 50.0,
             trace_preview: Default::default(),
         }
     }
@@ -324,6 +330,37 @@ impl OpenMillApp {
             );
         });
         ui.add_enabled_ui(editable, |ui| self.drawing_controls(ui));
+        ui.collapsing(tr(lang, "Biblioteka clipartów", "Clipart Library"), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr(lang, "Szerokość:", "Width:"));
+                ui.add(
+                    egui::DragValue::new(&mut self.design.clipart_width_mm)
+                        .speed(1.0)
+                        .range(5.0..=500.0)
+                        .suffix(" mm"),
+                );
+            });
+            ui.add_enabled_ui(editable, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for item in openmill_core::builtin_cliparts() {
+                        let label = tr(lang, item.name_pl, item.name_en);
+                        let cat = tr(lang, item.category_pl, item.category_en);
+                        if ui.button(label).on_hover_text(cat).clicked() {
+                            let res = openmill_core::instantiate_clipart(
+                                item.id,
+                                self.design.clipart_width_mm,
+                                [0.0, 0.0],
+                            )
+                            .and_then(|paths| self.add_design_paths(label, paths));
+                            if res.is_ok() {
+                                self.design.fit = true;
+                            }
+                            self.design_result(res.map(|_| ()));
+                        }
+                    }
+                });
+            });
+        });
         self.lettering_controls(ui);
         self.plate_controls(ui);
         ui.separator();
@@ -332,7 +369,19 @@ impl OpenMillApp {
             ui.horizontal_wrapped(|ui| {
                 ui.radio_value(&mut self.design.layer, layer.id.clone(), "");
                 ui.checkbox(&mut layer.visible, "");
-                ui.add(egui::TextEdit::singleline(&mut layer.name).desired_width(140.));
+                let mut rgb = layer.color.unwrap_or([245, 130, 32]);
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    layer.color = Some(rgb);
+                }
+                if layer.color.is_some()
+                    && ui
+                        .small_button("×")
+                        .on_hover_text(tr(lang, "Przywróć kolor domyślny", "Reset default color"))
+                        .clicked()
+                {
+                    layer.color = None;
+                }
+                ui.add(egui::TextEdit::singleline(&mut layer.name).desired_width(120.));
                 ui.checkbox(&mut layer.locked, tr(lang, "Zablokuj", "Lock"));
             });
         }
@@ -343,6 +392,7 @@ impl OpenMillApp {
                 name: format!("Layer {}", self.job.vectors.layers.len() + 1),
                 visible: true,
                 locked: false,
+                color: None,
             });
             self.design.layer = id;
         }
@@ -1706,12 +1756,20 @@ impl OpenMillApp {
         for (index, paths) in &drawn {
             let entity = &self.job.vectors.entities[*index];
             let selected = self.design.selected.contains(&entity.id);
+            let layer_color = self
+                .job
+                .vectors
+                .layers
+                .iter()
+                .find(|l| l.id == entity.layer_id)
+                .and_then(|l| l.color)
+                .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b));
             let stroke = egui::Stroke::new(
                 if selected { 2.2_f32 } else { 1.3_f32 },
                 if selected {
                     super::theme::ACCENT_YELLOW
                 } else {
-                    super::theme::ACCENT_ORANGE_HOVER
+                    layer_color.unwrap_or(super::theme::ACCENT_ORANGE_HOVER)
                 },
             );
             for (path_index, points) in paths.iter().enumerate() {

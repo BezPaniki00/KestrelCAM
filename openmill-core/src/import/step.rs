@@ -15,11 +15,29 @@ use crate::model::WorkpieceModel;
 const ADAPTER: &str = include_str!("step_mesh.py");
 pub const MAX_STEP_BYTES: u64 = 256 * 1024 * 1024;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepSolid {
+    pub id: u32,
+    pub name: String,
+    pub color_rgb: Option<[u8; 3]>,
+    pub face_count: usize,
+    pub triangle_count: usize,
+}
+
+#[derive(Deserialize)]
+struct StepTreeFile {
+    #[serde(default)]
+    solids: Vec<StepSolid>,
+    #[serde(default)]
+    face_colors: Vec<Option<[u8; 3]>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct StepFace {
     pub id: u32,
     pub solid: Option<u32>,
     pub surface: &'static str,
+    pub color_rgb: Option<[u8; 3]>,
     pub triangles: std::ops::Range<usize>,
 }
 
@@ -47,6 +65,7 @@ fn decode_faces(bytes: &[u8], retained: &[bool]) -> Result<Vec<StepFace>> {
             id: index as u32 + 1,
             solid: (solid != 0).then_some(solid),
             surface,
+            color_rgb: None,
             triangles: start..kept,
         });
     }
@@ -245,7 +264,26 @@ pub fn import_step_reader_cancellable(
         .context("Read tessellated STEP geometry")?;
     let catalog =
         std::fs::read(mesh.with_extension("stl.faces")).context("Read STEP face index")?;
-    model.step_faces = decode_faces(&catalog, &retained)?.into();
+    let mut faces = decode_faces(&catalog, &retained)?;
+    let mut solids: Vec<StepSolid> = Vec::new();
+    let tree_path = mesh.with_extension("stl.tree.json");
+    if let Ok(tree_bytes) = std::fs::read(&tree_path) {
+        if let Ok(tree) = serde_json::from_slice::<StepTreeFile>(&tree_bytes) {
+            for (face, col) in faces.iter_mut().zip(tree.face_colors.into_iter()) {
+                face.color_rgb = col;
+            }
+            solids = tree.solids;
+            for solid in &mut solids {
+                solid.triangle_count = faces
+                    .iter()
+                    .filter(|f| f.solid == Some(solid.id))
+                    .map(|f| f.triangles.len())
+                    .sum();
+            }
+        }
+    }
+    model.step_faces = faces.into();
+    model.step_solids = solids.into();
     Ok(model)
 }
 
