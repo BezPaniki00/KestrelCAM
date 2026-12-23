@@ -1,23 +1,25 @@
-# OpenMill
+# KestrelCAM
+
+*Derived from [OpenMill](https://github.com/charlatanshost/OpenMill) (`Copyright (c) 2026 OpenMill Contributors`) — see [NOTICE](NOTICE) for full upstream attribution.*
 
 > [!CAUTION]
 > **PROJEKT W AKTYWNEJ BUDOWIE / NIEUKOŃCZONY / EKSPERYMENTALNY (WORK IN PROGRESS)**
 >
-> **PL:** Ten projekt jest w trakcie budowy, nie jest skończony i wiele funkcji może działać częściowo, błędnie albo w ogóle nie działać. Kod jest udostępniany publicznie wyłącznie w celach hobbystycznych, badawczych i rozwojowych.
+> **PL:** Ten projekt jest w trakcie budowy, nie jest skończony i wiele funkcji może działać częściowo, błędnie albo w ogóle nie działać. Kod jest udostępniany publicznie w celach edukacyjnych, hobbystycznych i rozwojowych.
 > - **NIE uruchamiaj wygenerowanego G-Code na fizycznej maszynie CNC bez dokładnej, ręcznej weryfikacji ścieżki i próby na sucho (air-cut).**
-> - Autorzy nie ponoszą żadnej odpowiedzialności za uszkodzenia maszyny, narzędzi, materiału ani obrażenia. Używasz na własną odpowiedzialność.
-> - **Licencja wyłącznie niekomercyjna** ([PolyForm Noncommercial License 1.0.0](LICENSE)).
+> - Autorzy nie ponoszą żadnej odpowiedzialności za uszkodzenia maszyny, narzędzi, materiału ani obrażenia. Używasz wyłącznie na własną odpowiedzialność.
+> - **Licencja Apache-2.0 z obowiązkową atrybucją** ([LICENSE](LICENSE), [NOTICE](NOTICE)) — **oraz klauzula zakazu trenowania modeli AI** (zastrzeżenie praw TDM, art. 4 ust. 3 Dyrektywy UE 2019/790 DSM).
 >
 > **EN:** This software is under active construction, unfinished, and experimental. Many features are incomplete, partially implemented, or may not work properly.
 > - **DO NOT run generated G-code on a physical CNC machine without thorough manual verification and air-cut testing.**
 > - Provided "AS IS", without warranty of any kind. Use entirely at your own risk.
-> - **Noncommercial use only** ([PolyForm Noncommercial License 1.0.0](LICENSE)).
+> - **Apache-2.0 with attribution** ([LICENSE](LICENSE), [NOTICE](NOTICE)) — **plus No-AI-Training / TDM Opt-Out Notice** (EU Directive 2019/790, Art. 4(3)).
 
-**OpenMill** is an experimental, open-source 5-axis CAM (Computer-Aided Manufacturing) platform written in Rust for hobbyist and educational exploration of toolpath generation, GPU material-removal simulation, and multi-controller post-processing.
+**KestrelCAM** is an experimental, open-source 5-axis CAM (Computer-Aided Manufacturing) studio written in Rust, exploring toolpath generation, GPU material-removal simulation, and multi-controller post-processing.
 
-## Current Status (2026-12-21)
+## Current Status (2026-12-23)
 
-- **Implemented & covered by automated tests** (unit/integration, Vulkan GPU shaders, Python/OCP STEP import, native GUI smoke tests): 2D CAD drawing/node editing, SVG/DXF/PNG/JPEG/BMP import, Outline & Projected V-Carve, flat-bottom clearing, STEP/STL/3MF import, 7 post-processors (`LinuxCNC`, `GRBL`, `FluidNC`, `Fanuc`, `Mach3`, `Mach4`, `Centroid`), collision checks (fixtures, part, stock, travel limits, machine bodies), and GPU voxel simulation.
+- **Implemented & covered by automated tests** (687/687 workspace, 8/8 Vulkan GPU, 12/12 STEP/OCP, Python adapter, native GUI smoke tests, `rustc` & `clippy correctness/suspicious` 0 warnings): 2D CAD drawing/node editing, SVG/DXF/PNG/JPEG/BMP import, Outline & Projected V-Carve (nearest-neighbor ordering + move-by-move simulation sync), flat-bottom clearing, STEP/STL/3MF import, 7 post-processors (`LinuxCNC`, `GRBL`, `FluidNC`, `Fanuc`, `Mach3`, `Mach4`, `Centroid`), collision checks (fixtures, part, stock, travel limits, machine bodies), relief/moulding safety fixes, and GPU voxel simulation.
 - **Incomplete / WIP / untested on hardware**: full B-rep CAD tree and surface repairs, multicolor bitmap tracing & Bezier fitting, full GUI wiring for all relief/production/laser strategies, multi-platform installers (Linux/macOS), cloud/shared library services, and **physical CNC machine acceptance testing**. See [`docs/AUDYT_FUNKCJI_PL.md`](docs/AUDYT_FUNKCJI_PL.md) for the honest item-by-item audit.
 
 ## STEP and projected image engraving (2026-11-06)
@@ -167,8 +169,8 @@ Full developer extension guide is in [CONTRIBUTING.md](./CONTRIBUTING.md) and [G
 ### Build and Run
 ```bash
 # Clone the repository
-git clone https://github.com/Bezpaniki/OpenMill.git
-cd OpenMill
+git clone https://github.com/Bezpaniki/KestrelCAM.git
+cd KestrelCAM
 
 # Build the workspace
 cargo build --release
@@ -195,7 +197,7 @@ On Windows you can also use the included `launch.bat`.
 ## 🤝 Contributing
 Contributions are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md) for the development workflow and roadmap.
 
-## ⚖️ License
-This repository is licensed under the **PolyForm Noncommercial License 1.0.0** — see [LICENSE](LICENSE) for full terms. Commercial use is not permitted under this license.
-
-Earlier portions of the codebase were originally derived from OpenMill (Copyright (c) 2026 OpenMill Contributors) under MIT / Apache-2.0; see the Notice section at the end of [LICENSE](LICENSE).
+## ⚖️ License, Attribution & AI Policy
+- **License:** **Apache License 2.0** — see [LICENSE](LICENSE). You may use, modify, and distribute this project for any purpose (including commercial) provided you preserve attribution and the [NOTICE](NOTICE) file.
+- **Upstream Attribution:** KestrelCAM is derived from **[OpenMill](https://github.com/charlatanshost/OpenMill)** (`Copyright (c) 2026 OpenMill Contributors`, originally dual-licensed under MIT / Apache-2.0). Full attribution and preserved MIT notice are in [NOTICE](NOTICE).
+- **No AI Training / TDM Opt-Out:** The authors of KestrelCAM expressly reserve all rights under **Article 4(3) of Directive (EU) 2019/790 (DSM Directive)** and comparable laws worldwide. We **do not consent** to using this repository, its code, documentation, examples, or modifications for training, fine-tuning, distilling, benchmarking, or evaluating AI/ML models without explicit prior written permission. (Unmodified upstream portions from OpenMill remain subject to their original MIT / Apache-2.0 terms.)

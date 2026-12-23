@@ -22,10 +22,10 @@ impl OpenMillApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if draw_bird_logo(ui, 30.0).on_hover_text("OpenMill").clicked() {
+                    if draw_bird_logo(ui, 30.0).on_hover_text("KestrelCAM (based on OpenMill)").clicked() {
                         self.switch_workflow_tab(AppTab::Setup);
                     }
-                    ui.label(egui::RichText::new("OpenMill").strong().size(18.0));
+                    ui.label(egui::RichText::new("KestrelCAM").strong().size(18.0));
                     ui.separator();
                     ui.menu_button(tr(lang, "Plik", "File"), |ui| {
                         if ui.button(tr(lang, "Nowy projekt", "New Job")).clicked() {

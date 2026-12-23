@@ -27,7 +27,7 @@ if (-not (Test-Path $ExePath)) {
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $files = [ordered]@{'openmill.exe' = $ExePath}
-foreach ($name in @('LICENSE','README.md','GUIDE.md','docs/URUCHOMIENIE_PL.md',
+foreach ($name in @('LICENSE','NOTICE','README.md','GUIDE.md','docs/URUCHOMIENIE_PL.md',
                     'docs/STATUS_REALIZACJI_PL.md','scripts/requirements-step.txt')) {
     $files[$name] = Join-Path $Root $name
 }

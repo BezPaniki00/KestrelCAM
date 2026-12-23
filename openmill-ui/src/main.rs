@@ -35,7 +35,7 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("OpenMill — 5-Axis CAM")
+            .with_title("KestrelCAM — 5-Axis CAM")
             .with_inner_size([1400.0, 900.0])
             .with_min_inner_size([860.0, 580.0]),
         ..Default::default()
@@ -52,7 +52,7 @@ fn main() -> eframe::Result<()> {
         None
     };
     let result = eframe::run_native(
-        "OpenMill",
+        "KestrelCAM",
         options,
         Box::new(move |cc| {
             let mut app = OpenMillApp::new(cc);
@@ -89,7 +89,7 @@ fn show_captured_errors_dialog() {
     };
     let summary = if wrote {
         format!(
-            "OpenMill captured {} error(s) during this run.\n\n\
+            "KestrelCAM captured {} error(s) during this run.\n\n\
              Full text written to:\n  {}\n\n\
              Please share that file when reporting the issue.\n\n\
              ── First {} char preview ──\n{}{}",
@@ -101,7 +101,7 @@ fn show_captured_errors_dialog() {
         )
     } else {
         format!(
-            "OpenMill captured {} error(s) during this run.\n\n\
+            "KestrelCAM captured {} error(s) during this run.\n\n\
              (Could not write {} — copy the text below for a bug report.)\n\n\
              {}{}",
             errs.len(),
@@ -111,7 +111,7 @@ fn show_captured_errors_dialog() {
         )
     };
     rfd::MessageDialog::new()
-        .set_title("OpenMill — errors captured")
+        .set_title("KestrelCAM — errors captured")
         .set_level(rfd::MessageLevel::Error)
         .set_description(summary)
         .set_buttons(rfd::MessageButtons::Ok)

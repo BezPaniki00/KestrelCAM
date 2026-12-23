@@ -508,7 +508,7 @@ impl OpenMillApp {
             render_state,
             viewport,
             camera: OrbitCamera::default(),
-            log: vec![theme::tr(theme::Lang::default(), "Uruchomiono OpenMill.", "OpenMill started.").into()],
+            log: vec![theme::tr(theme::Lang::default(), "Uruchomiono KestrelCAM.", "KestrelCAM started.").into()],
             sim_playing: false,
             sim_progress: 0.0,
             sim_prev_progress: 0.0,
