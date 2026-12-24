@@ -32,6 +32,12 @@ impl ModelSources {
                 .all(|v| v.is_finite() && v.abs() <= f32::MAX as f64),
             "Invalid model position"
         );
+        anyhow::ensure!(
+            job.model_scale
+                .iter()
+                .all(|v| v.is_finite() && (0.001..=1000.0).contains(v)),
+            "Invalid model scale"
+        );
         if job.model_path.is_none() {
             anyhow::ensure!(
                 !matches!(job.stock, openmill_core::StockDef::ImportedModel),
@@ -50,7 +56,11 @@ impl ModelSources {
 
     pub fn position(job: &Job, model: &mut WorkpieceModel) -> Result<()> {
         model.stock = job.stock.to_shape();
-        model.set_transform(nalgebra::Vector3::from(job.model_position), job.model_rotation_deg);
+        model.set_transform_full(
+            nalgebra::Vector3::from(job.model_position),
+            job.model_rotation_deg,
+            job.model_scale,
+        );
         model.validate_stock()?;
         Ok(())
     }

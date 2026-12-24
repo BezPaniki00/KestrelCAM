@@ -1219,24 +1219,85 @@ impl OpenMillApp {
                     }
                 });
 
+                let mut scale = model.scale;
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(tr(lang, "Skala (%):", "Scale (%):"));
+                    ui.checkbox(
+                        &mut self.manip3d.uniform_scale,
+                        tr(lang, "Równomiernie", "Uniform"),
+                    );
+                });
+                let mut pct = [scale[0] * 100.0, scale[1] * 100.0, scale[2] * 100.0];
+                let old_pct = pct;
+                let mut scale_axis_changed = None;
+                ui.horizontal(|ui| {
+                    ui.label("X:");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut pct[0])
+                                .range(0.1..=100000.0)
+                                .speed(1.0)
+                                .suffix("%"),
+                        )
+                        .changed()
+                    {
+                        scale_axis_changed = Some(0);
+                    }
+                    ui.label("Y:");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut pct[1])
+                                .range(0.1..=100000.0)
+                                .speed(1.0)
+                                .suffix("%"),
+                        )
+                        .changed()
+                    {
+                        scale_axis_changed = Some(1);
+                    }
+                    ui.label("Z:");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut pct[2])
+                                .range(0.1..=100000.0)
+                                .speed(1.0)
+                                .suffix("%"),
+                        )
+                        .changed()
+                    {
+                        scale_axis_changed = Some(2);
+                    }
+                });
+                if let Some(axis) = scale_axis_changed {
+                    if self.manip3d.uniform_scale && old_pct[axis] > 1e-6 {
+                        let factor = pct[axis] / old_pct[axis];
+                        scale = old_pct.map(|p| (p * factor / 100.0).clamp(0.001, 1000.0));
+                    } else {
+                        scale = pct.map(|p| (p / 100.0).clamp(0.001, 1000.0));
+                    }
+                    xform_changed = true;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for factor in [0.5, 1.0, 2.0] {
+                        if ui.button(format!("{}%", (factor * 100.0) as i32)).clicked() {
+                            scale = [factor, factor, factor];
+                            xform_changed = true;
+                        }
+                    }
+                    if ui.button(tr(lang, "⟲ Reset 100%", "⟲ Reset 100%")).clicked() {
+                        scale = [1.0, 1.0, 1.0];
+                        xform_changed = true;
+                    }
+                });
+
                 if xform_changed {
-                    let new_pos = nalgebra::Vector3::new(
+                    let new_pos = [
                         pos_disp[0] * to_mm,
                         pos_disp[1] * to_mm,
                         pos_disp[2] * to_mm,
-                    );
-                    self.job.model_position = [new_pos.x, new_pos.y, new_pos.z];
-                    self.job.model_rotation_deg = rot_deg;
-                    if let Some(m) = self.model.as_mut() {
-                        m.set_transform(new_pos, rot_deg);
-                        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
-                            vp.upload_mesh(&rs.device, &m.mesh);
-                        }
-                        self.refresh_viewport_stock();
-                        self.sim_op_idx = None;
-                        self.sim_progress = 0.0;
-                        self.sim_prev_progress = 0.0;
-                    }
+                    ];
+                    self.apply_model_transform(new_pos, rot_deg, scale);
                 }
                 ui.separator();
                 if let Some(m) = self.model.as_ref() {

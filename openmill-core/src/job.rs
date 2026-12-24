@@ -78,6 +78,9 @@ pub struct Job {
     /// Euler XYZ orientation [degrees] applied around the imported mesh centroid.
     #[serde(default)]
     pub model_rotation_deg: [f64; 3],
+    /// Non-uniform scale factors (X, Y, Z) applied around the imported mesh centroid before rotation.
+    #[serde(default = "default_model_scale")]
+    pub model_scale: [f64; 3],
     /// Selected raw stock material preset ID (from `MaterialLibrary`).
     #[serde(default)]
     pub material_id: Option<String>,
@@ -366,6 +369,7 @@ impl Default for Job {
             repair_imported_mesh: false,
             model_position: [0.0, 0.0, 0.0],
             model_rotation_deg: [0.0, 0.0, 0.0],
+            model_scale: [1.0, 1.0, 1.0],
             material_id: Some("al-6061".into()),
             work_origin: WorkOriginPreset::default(),
             program_uses_work_origin: false,
@@ -539,6 +543,12 @@ impl Job {
                 .all(|v| v.is_finite() && v.abs() <= f32::MAX as f64),
             "Invalid model position"
         );
+        anyhow::ensure!(
+            self.model_scale
+                .iter()
+                .all(|v| v.is_finite() && (0.001..=1000.0).contains(v)),
+            "Invalid model scale"
+        );
         let mut ids = std::collections::HashSet::new();
         for operation in &self.operations {
             anyhow::ensure!(
@@ -685,4 +695,29 @@ mod tests {
         assert_eq!(back.setups[1].wcs_offset, "G55");
         assert_eq!(back.setups[1].flip_axis, Some(crate::FlipAxis::FlipAroundX));
     }
+
+    #[test]
+    fn model_scale_defaults_roundtrips_and_validates() {
+        let mut json = serde_json::to_value(Job::default()).unwrap();
+        json.as_object_mut().unwrap().remove("model_scale");
+        let back_compat: Job = serde_json::from_value(json).unwrap();
+        assert_eq!(back_compat.model_scale, [1.0, 1.0, 1.0]);
+
+        let mut scaled = Job::default();
+        scaled.model_scale = [1.5, 0.75, 2.0];
+        scaled.validate_document().unwrap();
+        let encoded = serde_json::to_string(&scaled).unwrap();
+        let decoded: Job = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.model_scale, [1.5, 0.75, 2.0]);
+
+        for bad in [[0.0, 1.0, 1.0], [1.0, -1.0, 1.0], [1.0, 1.0, f64::NAN], [1001.0, 1.0, 1.0]] {
+            let mut invalid = Job::default();
+            invalid.model_scale = bad;
+            assert!(invalid.validate_document().is_err(), "expected error for {bad:?}");
+        }
+    }
+}
+
+fn default_model_scale() -> [f64; 3] {
+    [1.0, 1.0, 1.0]
 }

@@ -64,6 +64,8 @@ pub struct WorkpieceModel {
     pub position: Vector3<f64>,
     /// Euler XYZ orientation applied around the imported mesh's AABB center [degrees].
     pub rotation_deg: [f64; 3],
+    /// Scale factors (X, Y, Z) applied around the imported mesh's AABB center before rotation.
+    pub scale: [f64; 3],
 }
 
 impl WorkpieceModel {
@@ -107,17 +109,37 @@ impl WorkpieceModel {
             step_solids: Default::default(),
             position: Vector3::zeros(),
             rotation_deg: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
         }
     }
 
-    /// Move the part in the work area while preserving current [`rotation_deg`].
+    /// Move the part in the work area while preserving current [`rotation_deg`] and [`scale`].
     pub fn set_position(&mut self, position: Vector3<f64>) {
-        self.set_transform(position, self.rotation_deg);
+        self.set_transform_full(position, self.rotation_deg, self.scale);
     }
 
     /// Apply Euler XYZ orientation [`rotation_deg`] around `mesh_orig`'s local AABB center,
-    /// then translate by `position`. Rebuilds `mesh` and `aabb` cleanly without drift.
+    /// preserving current [`scale`], then translate by `position`.
     pub fn set_transform(&mut self, position: Vector3<f64>, rotation_deg: [f64; 3]) {
+        self.set_transform_full(position, rotation_deg, self.scale);
+    }
+
+    /// Apply non-uniform [`scale`], then Euler XYZ orientation [`rotation_deg`] around
+    /// `mesh_orig`'s local AABB center, then translate by `position`.
+    /// Rebuilds `mesh` and `aabb` cleanly without drift.
+    pub fn set_transform_full(
+        &mut self,
+        position: Vector3<f64>,
+        rotation_deg: [f64; 3],
+        scale: [f64; 3],
+    ) {
+        let clean_scale = scale.map(|s| {
+            if s.is_finite() {
+                s.clamp(0.001, 1000.0)
+            } else {
+                1.0
+            }
+        });
         let orig_aabb = self.mesh_orig.local_aabb();
         let center = orig_aabb.center();
         let rot = Rotation3::from_euler_angles(
@@ -125,6 +147,9 @@ impl WorkpieceModel {
             rotation_deg[1].to_radians() as f32,
             rotation_deg[2].to_radians() as f32,
         );
+        let sx = clean_scale[0] as f32;
+        let sy = clean_scale[1] as f32;
+        let sz = clean_scale[2] as f32;
         let dx = position.x as f32;
         let dy = position.y as f32;
         let dz = position.z as f32;
@@ -134,7 +159,8 @@ impl WorkpieceModel {
             .iter()
             .map(|v| {
                 let local = *v - center;
-                let rotated = rot * local;
+                let scaled = Vector3::new(local.x * sx, local.y * sy, local.z * sz);
+                let rotated = rot * scaled;
                 PPoint::new(
                     center.x + rotated.x + dx,
                     center.y + rotated.y + dy,
@@ -147,6 +173,7 @@ impl WorkpieceModel {
         self.aabb = *self.mesh.local_aabb();
         self.position = position;
         self.rotation_deg = rotation_deg;
+        self.scale = clean_scale;
     }
 
     /// Convenience: bounding-box stock with a uniform margin on all sides [mm].
@@ -246,5 +273,57 @@ mod tests {
         assert!((s_ext.x - 100.0).abs() < 1e-3);
         assert!((s_ext.y - 60.0).abs() < 1e-3);
         assert!((s_ext.z - 25.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn set_transform_full_scales_rotates_translates_without_drift_and_clamps_invalid_scale() {
+        let verts = vec![
+            PPoint::new(0.0, 0.0, 0.0),
+            PPoint::new(40.0, 0.0, 0.0),
+            PPoint::new(40.0, 20.0, 0.0),
+            PPoint::new(0.0, 20.0, 0.0),
+            PPoint::new(0.0, 0.0, 10.0),
+            PPoint::new(40.0, 0.0, 10.0),
+            PPoint::new(40.0, 20.0, 10.0),
+            PPoint::new(0.0, 20.0, 10.0),
+        ];
+        let tris = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]];
+        let mut model = WorkpieceModel::new(
+            TriMesh::new(verts, tris),
+            StockShape::BoundingBox {
+                margin: Vector3::zeros(),
+            },
+        );
+        // Scale uniformly 2x -> 80 x 40 x 20
+        model.set_transform_full(Vector3::zeros(), [0.0, 0.0, 0.0], [2.0, 2.0, 2.0]);
+        let ext = model.aabb.maxs - model.aabb.mins;
+        assert!((ext.x - 80.0).abs() < 1e-3, "ext.x={}", ext.x);
+        assert!((ext.y - 40.0).abs() < 1e-3, "ext.y={}", ext.y);
+        assert!((ext.z - 20.0).abs() < 1e-3, "ext.z={}", ext.z);
+        assert_eq!(model.scale, [2.0, 2.0, 2.0]);
+
+        // Non-uniform scale (1.5, 0.5, 3.0) -> (60, 10, 30), then Z+90° -> (10, 60, 30), shifted (+10, -5, +4)
+        model.set_transform_full(
+            Vector3::new(10.0, -5.0, 4.0),
+            [0.0, 0.0, 90.0],
+            [1.5, 0.5, 3.0],
+        );
+        let ext2 = model.aabb.maxs - model.aabb.mins;
+        assert!((ext2.x - 10.0).abs() < 1e-3, "ext2.x={}", ext2.x);
+        assert!((ext2.y - 60.0).abs() < 1e-3, "ext2.y={}", ext2.y);
+        assert!((ext2.z - 30.0).abs() < 1e-3, "ext2.z={}", ext2.z);
+        let center2 = model.aabb.center();
+        assert!((center2.x - 30.0).abs() < 1e-3, "cx={}", center2.x);
+        assert!((center2.y - 5.0).abs() < 1e-3, "cy={}", center2.y);
+        assert!((center2.z - 9.0).abs() < 1e-3, "cz={}", center2.z);
+
+        // Calling set_position preserves rotation & scale
+        model.set_position(Vector3::new(0.0, 0.0, 0.0));
+        assert_eq!(model.scale, [1.5, 0.5, 3.0]);
+        assert_eq!(model.rotation_deg, [0.0, 0.0, 90.0]);
+
+        // Clamping non-positive / non-finite scale
+        model.set_transform_full(Vector3::zeros(), [0.0; 3], [0.0, -5.0, f64::NAN]);
+        assert_eq!(model.scale, [0.001, 0.001, 1.0]);
     }
 }

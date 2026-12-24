@@ -29,7 +29,10 @@ impl OpenMillApp {
                 } else {
                     0.0
                 };
-                let allow_orbit = !(self.sculpt_mode && self.active_heightfield.is_some());
+                self.handle_3d_gizmo_hotkeys(ctx);
+                let gizmo_captured = self.update_3d_gizmo_input(ui, rect, &response);
+                let allow_orbit =
+                    !(self.sculpt_mode && self.active_heightfield.is_some()) && !gizmo_captured;
                 self.camera
                     .handle_input_with_orbit(&response, scroll, allow_orbit);
 
@@ -64,7 +67,7 @@ impl OpenMillApp {
                     }
                 } else if self.active_tab == AppTab::Manufacturing && self.projection_picker.active() {
                     self.projection_pointer(&response, rect);
-                } else if !self.sculpt_mode && self.pick_face_mode && response.clicked() {
+                } else if !self.sculpt_mode && !gizmo_captured && self.pick_face_mode && response.clicked() {
                     if let Some(click_pos) = response.interact_pointer_pos() {
                         self.handle_face_pick(click_pos, rect, ctx.input(|i| i.modifiers.shift));
                     }
@@ -170,6 +173,7 @@ impl OpenMillApp {
 
                 self.draw_selected_fixture_label(&ui.painter_at(rect), rect);
                 self.draw_contact_marker(&ui.painter_at(rect), rect);
+                self.paint_3d_gizmo(&ui.painter_at(rect), rect);
 
                 // Projected 3D Stock Dimension callouts + G54 Origin tag
                 if self.show_stock_dims && show_guides {
@@ -249,6 +253,8 @@ impl OpenMillApp {
                         }
                     }
                 }
+
+                self.show_3d_manip_hud(ctx, rect);
 
                 let mut fit_clicked = false;
                 egui::Area::new(egui::Id::new("camera_presets_hud"))

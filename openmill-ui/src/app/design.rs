@@ -10,6 +10,7 @@ mod transform;
 mod lettering;
 mod plates;
 mod measure;
+mod manip;
 mod nodes;
 mod annotations;
 #[cfg(test)]
@@ -52,6 +53,7 @@ pub(super) struct DesignState {
     offset: f64,
     strokes: trim::StrokeTools,
     transform_input: transform::TransformInput,
+    manip: manip::Manip2DState,
     simplify_tolerance: f64,
     drawing: Option<Vec<Point2>>,
     draft: drawing::DrawingTools,
@@ -117,6 +119,7 @@ impl Default for DesignState {
             offset: 1.,
             strokes: Default::default(),
             transform_input: Default::default(),
+            manip: Default::default(),
             simplify_tolerance: 0.02,
             drawing: None,
             draft: Default::default(),
@@ -2096,6 +2099,9 @@ impl OpenMillApp {
         let measuring = self.design.measure.is_some();
         let drawing = self.design.drawing.is_some() && !measuring && self.active_layer_editable();
         let freehand = drawing && self.design.draft.freehand;
+        if !drawing && !measuring && !freehand {
+            self.handle_2d_manip_hotkeys(ui.ctx());
+        }
         if self.design.edit_nodes || drawing || measuring || self.design.selected.len()<2 {
             self.design.strokes.trimming=false;
         }
@@ -2158,7 +2164,8 @@ impl OpenMillApp {
                 }
             }
         }
-        if !self.design.edit_nodes && !drawing && !measuring && !self.design.strokes.trimming
+        let gizmo_consumed = self.interact_and_paint_2d_gizmo(ui, &painter, rect, &screen, &world);
+        if !self.design.edit_nodes && !drawing && !measuring && !self.design.strokes.trimming && !gizmo_consumed
             && (response.dragged_by(egui::PointerButton::Primary) || response.drag_stopped_by(egui::PointerButton::Primary)) {
             let origin = ui.input(|i|i.pointer.press_origin());
             if let (Some(a),Some(b))=(origin.or(self.design.box_start),pointer) {
@@ -2201,7 +2208,7 @@ impl OpenMillApp {
                 format!("X {:.3}   Y {:.3} mm", p[0], p[1]), egui::FontId::monospace(12.), super::theme::ACCENT_YELLOW);
             Some(p)
         });
-        if response.clicked() && !freehand {
+        if response.clicked() && !freehand && !gizmo_consumed {
             if let Some(mouse) = response.interact_pointer_pos() {
                 if self.design.strokes.trimming {
                     let result=self.trim_at_pointer(world(mouse));
@@ -2269,6 +2276,7 @@ impl OpenMillApp {
             painter.galley(origin, galley, color);
             return;
         }
+        self.show_2d_manip_hud(ui.ctx(), rect);
         if !self.design.edit_nodes || drawing || measuring {
             return;
         }

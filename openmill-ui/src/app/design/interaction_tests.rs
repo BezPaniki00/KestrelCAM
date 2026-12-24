@@ -782,3 +782,177 @@ fn multi_setup_relief_delta_and_cabinet_ui_acceptance() {
     assert!(app.job.vectors.layers.iter().any(|l| l.name == "Cabinet Panels"));
     assert!(app.job.vectors.layers.iter().any(|l| l.name == "Cabinet Bores"));
 }
+
+#[test]
+fn manip_2d_toolbar_and_canvas_gizmo_move_scale_rotate_and_respect_lock() {
+    use crate::app::gizmo::ManipTool;
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    let rect_path =
+        Path2::polyline(vec![[-5., -3.], [5., -3.], [5., 3.], [-5., 3.]], true).unwrap();
+    let id = app.job.vectors.add("Rect", vec![rect_path]);
+    app.design.selected = vec![id.clone()];
+    app.design.fit = false;
+    app.design.zoom = 10.0;
+    app.design.pan = egui::Vec2::ZERO;
+    app.history.reset(&app.job);
+
+    let mut canvas = Canvas {
+        ctx: egui::Context::default(),
+        app,
+        centre: Pos2::ZERO,
+        labels: Vec::new(),
+    };
+    canvas.frame(vec![], false);
+
+    // Activate Move tool via helper and drag the center handle by (+2, +1) mm
+    canvas.app.set_2d_manip_tool(ManipTool::Move);
+    canvas.frame(vec![], false);
+    canvas.gesture([0.0, 0.0], [2.0, 1.0], false);
+    let idx = canvas.app.editable_selected_indices();
+    let (lo, hi) = canvas.app.selection_world_bounds(&idx).unwrap();
+    let cx = (lo[0] + hi[0]) * 0.5;
+    let cy = (lo[1] + hi[1]) * 0.5;
+    assert!((cx - 2.0).abs() < 0.15, "expected cx≈2.0, got {cx}");
+    assert!((cy - 1.0).abs() < 0.15, "expected cy≈1.0, got {cy}");
+
+    // Undo restores original center (0, 0)
+    assert!(canvas.app.history.undo(&mut canvas.app.job));
+    let idx = canvas.app.editable_selected_indices();
+    let (lo, hi) = canvas.app.selection_world_bounds(&idx).unwrap();
+    assert!(((lo[0] + hi[0]) * 0.5).abs() < 1e-3);
+    assert!(((lo[1] + hi[1]) * 0.5).abs() < 1e-3);
+
+    // Scale tool: drag top-right corner (5, 3) outward to (10, 6) relative to bottom-left (-5, -3)
+    canvas.app.set_2d_manip_tool(ManipTool::Scale);
+    canvas.frame(vec![], false);
+    canvas.gesture([5.0, 3.0], [10.0, 6.0], false);
+    let idx = canvas.app.editable_selected_indices();
+    let (lo, hi) = canvas.app.selection_world_bounds(&idx).unwrap();
+    let w = hi[0] - lo[0];
+    let h = hi[1] - lo[1];
+    assert!(w > 13.5, "expected scaled width > 13.5 mm, got {w}");
+    assert!(h > 8.0, "expected scaled height > 8.0 mm, got {h}");
+
+    // Rotate tool: drag the rotation knob above top-center downward-right
+    canvas.app.set_2d_manip_tool(ManipTool::Rotate);
+    canvas.frame(vec![], false);
+    let idx = canvas.app.editable_selected_indices();
+    let (lo, hi) = canvas.app.selection_world_bounds(&idx).unwrap();
+    let cx = (lo[0] + hi[0]) * 0.5;
+    let cy = (lo[1] + hi[1]) * 0.5;
+    let knob_screen = canvas.centre
+        + egui::vec2((cx * 10.0) as f32, -(hi[1] * 10.0) as f32 - 28.0);
+    let target_screen = canvas.centre + egui::vec2((cx * 10.0) as f32 + 60.0, -(cy * 10.0) as f32);
+    let btn = |pos, pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    };
+    canvas.frame(vec![Event::PointerMoved(knob_screen)], false);
+    canvas.frame(vec![btn(knob_screen, true)], false);
+    canvas.frame(vec![Event::PointerMoved(target_screen)], false);
+    canvas.frame(vec![btn(target_screen, false)], false);
+    let xf = canvas.app.job.vectors.entities[0].transform;
+    assert!(xf.0[1].abs() > 0.2 || xf.0[2].abs() > 0.2, "expected rotation applied: {xf:?}");
+
+    // Locking the layer blocks 2D gizmo editing completely
+    let layer_id = canvas.app.job.vectors.entities[0].layer_id.clone();
+    canvas
+        .app
+        .job
+        .vectors
+        .layers
+        .iter_mut()
+        .find(|l| l.id == layer_id)
+        .unwrap()
+        .locked = true;
+    assert!(canvas.app.editable_selected_indices().is_empty());
+    let before = canvas.app.job.vectors.entities[0].transform;
+    canvas.app.set_2d_manip_tool(ManipTool::Move);
+    canvas.frame(vec![], false);
+    canvas.gesture([0.0, 0.0], [5.0, 5.0], false);
+    assert_eq!(canvas.app.job.vectors.entities[0].transform, before);
+}
+
+#[test]
+fn manip_3d_toolbar_move_scale_rotate_drop_to_bed_and_omp_roundtrip() {
+    use crate::app::gizmo::ManipTool;
+    use parry3d::math::Point as PPoint;
+    use parry3d::shape::TriMesh;
+
+    let verts = vec![
+        PPoint::new(-10.0, -5.0, 4.0),
+        PPoint::new(10.0, -5.0, 4.0),
+        PPoint::new(10.0, 5.0, 4.0),
+        PPoint::new(-10.0, 5.0, 4.0),
+        PPoint::new(-10.0, -5.0, 12.0),
+        PPoint::new(10.0, -5.0, 12.0),
+        PPoint::new(10.0, 5.0, 12.0),
+        PPoint::new(-10.0, 5.0, 12.0),
+    ];
+    let tris = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]];
+    let model = WorkpieceModel::new(TriMesh::new(verts, tris), StockShape::BoundingBox {
+        margin: nalgebra::Vector3::zeros(),
+    });
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.model = Some(model);
+    app.job.model_path = Some("cube.stl".into());
+    app.active_tab = AppTab::Setup;
+    app.view_mode = ViewMode::Plan;
+
+    // Headless render of central panel across all 3 PrusaSlicer manipulation tools
+    let ctx = egui::Context::default();
+    for tool in [ManipTool::Select, ManipTool::Move, ManipTool::Scale, ManipTool::Rotate] {
+        app.manip3d.tool = tool;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1024.0, 720.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.show_central_panel(ctx);
+        });
+    }
+
+    // Exercise transform, Drop-to-Bed, Center XY, and Reset
+    app.apply_model_transform([12.0, -7.0, 5.0], [0.0, 0.0, 90.0], [2.0, 1.5, 3.0]);
+    let ext = app.model.as_ref().unwrap().aabb.maxs - app.model.as_ref().unwrap().aabb.mins;
+    assert!((ext.x - 15.0).abs() < 1e-2, "ext.x={}", ext.x);
+    assert!((ext.y - 40.0).abs() < 1e-2, "ext.y={}", ext.y);
+    assert!((ext.z - 24.0).abs() < 1e-2, "ext.z={}", ext.z);
+
+    app.drop_model_to_bed();
+    assert!(app.model.as_ref().unwrap().aabb.mins.z.abs() < 1e-3);
+
+    app.center_model_xy();
+    let c = app.model.as_ref().unwrap().aabb.center();
+    assert!(c.x.abs() < 1e-3 && c.y.abs() < 1e-3);
+
+    // Save & reload OMP bundle preserves position, rotation, and scale
+    let dir = tempfile::tempdir().unwrap();
+    let omp = dir.path().join("manip3d.omp");
+    let expected_pos = app.job.model_position;
+    let expected_rot = app.job.model_rotation_deg;
+    let expected_scale = app.job.model_scale;
+    let blob = crate::bundle::ModelBlob {
+        filename: "cube.stl".into(),
+        ext: "stl".into(),
+        bytes: include_bytes!("../../../../openmill-core/tests/fixtures/box_mm.stl").to_vec(),
+    };
+    crate::bundle::save_bundle(&omp, &app.job, Some(&blob)).unwrap();
+    let reopened = crate::bundle::load_bundle(&omp).unwrap();
+    assert_eq!(reopened.job.model_position, expected_pos);
+    assert_eq!(reopened.job.model_rotation_deg, expected_rot);
+    assert_eq!(reopened.job.model_scale, expected_scale);
+    let mut reopened_model = reopened.model.unwrap();
+    crate::model_sources::ModelSources::position(&reopened.job, &mut reopened_model).unwrap();
+    assert_eq!(reopened_model.scale, expected_scale);
+    assert_eq!(reopened_model.rotation_deg, expected_rot);
+
+    app.reset_model_transform();
+    assert_eq!(app.job.model_position, [0.0; 3]);
+    assert_eq!(app.job.model_rotation_deg, [0.0; 3]);
+    assert_eq!(app.job.model_scale, [1.0; 3]);
+}

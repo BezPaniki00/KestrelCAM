@@ -3,6 +3,7 @@ mod deviation;
 mod design;
 mod file_actions;
 mod fixtures;
+mod gizmo;
 mod machine_geometry;
 mod logo;
 mod menu;
@@ -220,6 +221,8 @@ pub struct OpenMillApp {
     show_stock_dims: bool,
     /// Render the slotted CNC spoilboard table beneath the workpiece.
     show_spoilboard: bool,
+    /// PrusaSlicer-style floating 3D manipulation toolbar & gizmo state.
+    manip3d: gizmo::Gizmo3DState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -499,6 +502,7 @@ impl OpenMillApp {
             stock_opacity: 0.38,
             show_stock_dims: true,
             show_spoilboard: true,
+            manip3d: gizmo::Gizmo3DState::default(),
             job,
             model: None,
             toolpaths: Vec::new(),
@@ -1421,6 +1425,41 @@ impl OpenMillApp {
         self.reset_playback();
         if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
             vp.upload_toolpath(&rs.device, &[], None, &[]);
+        }
+    }
+
+    pub(super) fn apply_model_transform(
+        &mut self,
+        position: [f64; 3],
+        rotation_deg: [f64; 3],
+        scale: [f64; 3],
+    ) {
+        let clean_scale = scale.map(|s| {
+            if s.is_finite() {
+                s.clamp(0.001, 1000.0)
+            } else {
+                1.0
+            }
+        });
+        self.job.model_position = position;
+        self.job.model_rotation_deg = rotation_deg;
+        self.job.model_scale = clean_scale;
+        if let Some(m) = self.model.as_mut() {
+            m.set_transform_full(
+                nalgebra::Vector3::from(position),
+                rotation_deg,
+                clean_scale,
+            );
+            let mesh_clone = m.mesh.clone();
+            if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+                vp.upload_mesh(&rs.device, &mesh_clone);
+            }
+            self.refresh_viewport_stock();
+            self.sim_op_idx = None;
+            self.sim_progress = 0.0;
+            self.sim_prev_progress = 0.0;
+            self.verified_contact = None;
+            self.deviation.reset_field();
         }
     }
 

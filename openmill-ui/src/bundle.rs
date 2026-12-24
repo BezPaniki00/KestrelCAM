@@ -32,7 +32,7 @@ pub(crate) fn repair_imported_mesh(model: &mut WorkpieceModel) -> Result<openmil
         model.step_solids = Default::default();
     }
     model.mesh_orig = mesh;
-    model.set_transform(model.position, model.rotation_deg);
+    model.set_transform_full(model.position, model.rotation_deg, model.scale);
     Ok(report)
 }
 
@@ -370,9 +370,10 @@ fn load_bundle_reader<R: Read + Seek>(reader: R) -> Result<LoadedBundle> {
             .context("Imported model stock needs an embedded model")?;
         let mut positioned = source.clone();
         positioned.stock = job.stock.to_shape();
-        positioned.set_transform(
+        positioned.set_transform_full(
             nalgebra::Vector3::from(job.model_position),
             job.model_rotation_deg,
+            job.model_scale,
         );
         positioned
             .validate_stock()

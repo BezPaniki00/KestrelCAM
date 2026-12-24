@@ -335,6 +335,7 @@ impl OpenMillApp {
         model.validate_stock()?;
         self.job.model_position = [0.0; 3];
         self.job.model_rotation_deg = [0.0; 3];
+        self.job.model_scale = [1.0; 3];
         self.job.model_path = Some(path.to_string_lossy().into_owned());
         self.job.model_source_id = None;
         self.job.repair_imported_mesh = false;

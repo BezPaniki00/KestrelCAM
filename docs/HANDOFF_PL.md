@@ -1,5 +1,20 @@
 # KestrelCAM (baza: OpenMill) • przekazanie projektu 24.12.2026
 
+**Pływający panel manipulacji 2D i 3D w stylu PrusaSlicer + trwała skala 3D `model_scale` (24.12.2026)**
+
+- `cargo test --workspace --locked -- --quiet`: **748 zaliczonych, 0 błędów, 23 pominiętych** (+4 nowe testy: skala 3D w `job.rs`/`model.rs`, interaktywne testy headless `egui` dla gizmo 2D i 3D).
+- Testy STEP / Open CASCADE (`step_import -- --ignored --test-threads=1 --quiet`): **10/10 zaliczonych**.
+- Testy sprzętowe GPU (Vulkan, `gpu_ -- --ignored --test-threads=1 --quiet`): **9/9 zaliczonych**.
+- `cargo check --workspace --all-targets --locked`: **0 ostrzeżeń**.
+- `cargo clippy --workspace --all-targets --locked -- -A clippy::all -W clippy::correctness -W clippy::suspicious`: **0 ostrzeżeń**.
+- `cargo build --release --locked -p openmill-ui`: **OK** (2 min 29 s).
+- `scripts/package-windows.ps1 -SkipBuild -AuditOnly` (Windows PowerShell 5.1): **Verified 74 files in 15 314 471 bytes**.
+- Zrealizowane zmiany:
+  1. **Trwała skala 3D (`openmill-core/src/job.rs`, `openmill-core/src/model.rs`, `model_sources.rs`, `bundle.rs`, `file_actions.rs`, `app/mod.rs`, `sidebar.rs`)**: pole `Job::model_scale: [f64; 3]` (domyślnie `[1.0, 1.0, 1.0]` dla pełnej kompatybilności wstecznej JSON/OMP, walidacja `0.001..=1000.0`), `WorkpieceModel::set_transform_full(position, rotation_deg, scale)` bez dryfu (skala względem środka AABB przed obrotem Eulera), wspólna metoda `OpenMillApp::apply_model_transform(...)` odświeżająca siatkę/półfabrykat i unieważniająca starą symulację/odchyłki, oraz kontrolki skali `%` z blokadą proporcji w karcie bocznej.
+  2. **Pływający pasek i interaktywne gizmo 3D (`openmill-ui/src/app/gizmo.rs`, `panels.rs`)**: pionowy pasek narzędziowy w stylu PrusaSlicer po lewej stronie widoku 3D (`↖` Wybór/Obrót kamery `Esc`, `✥` Przesuń `M`, `⤢` Skaluj `S`, `↻` Obróć `R`, `⏚` Połóż na stole `Z=0`, `⌖` Wyśrodkuj XY, `⟲` Reset), kontekstowe okienko numeryczne (mm/in, `%` i wymiary `mm`, blokada proporcji `🔒`, szybkie obroty `±45°`/`±90°`) oraz interaktywne uchwyty rzutowane na ekran (strzałki osi, kostki skali + uchwyt środkowy, pierścienie obrotu z przyciąganiem `Shift` co `15°`). Aktywne przeciąganie gizmo wstrzymuje obrót kamery.
+  3. **Pływający pasek i interaktywne gizmo 2D (`openmill-ui/src/app/design/manip.rs`, `design.rs`)**: dopasowany pionowy pasek po lewej stronie płótna 2D (`↖` `Esc`, `✥` `M`, `⤢` `S`, `↻` `R`, `⌖` Środek `(0,0)`, `⇄` Odbij X, `⇅` Odbij Y), kontekstowe okienko numeryczne (`X/Y`, `W/H` z blokadą proporcji, `50%..200%`, `±15°/±45°/±90°`) oraz uchwyty bezpośrednio na obwiedni zaznaczenia (strzałki osi i środek dla Przesuń, 8 uchwytów narożnych/krawędziowych dla Skaluj, górny uchwyt obrotu dla Obróć). Respektuje zablokowane warstwy, wspiera `Shift`/`Alt` i integruje się z historią `Cofnij/Ponów`.
+- **Ograniczenia:** testy automatyczne nie zastępują ręcznego odbioru wizualnego nowych pasków 2D/3D w oknie Windows (różne rozdzielczości/DPI i złożone sceny STEP).
+
 **Realizacja E1.3 (wiele ustawień WCS), E11.3 (rzadka historia delta reliefu + 512×512), E12.4 (import meblarski CSV/JSON System 32 UI), E9.3/E10.3/E13.1 (macierz strategii + naprawa `PencilTracing`) + Audyt 24.12 (24.12.2026)**
 
 - `cargo test --workspace --locked -- --quiet`: **744 zaliczonych, 0 błędów, 23 pominiętych**.
