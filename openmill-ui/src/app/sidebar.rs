@@ -1199,6 +1199,41 @@ impl OpenMillApp {
                         self.sim_prev_progress = 0.0;
                     }
                 }
+                ui.separator();
+                if let Some(m) = self.model.as_ref() {
+                    let diag = openmill_core::diagnose_mesh(&m.mesh);
+                    if diag.is_watertight {
+                        ui.small(format!(
+                            "{} ({:.1} mm³)",
+                            tr(lang, "Siatka: szczelna", "Mesh: watertight"),
+                            diag.signed_volume_mm3
+                        ));
+                    } else {
+                        ui.colored_label(
+                            ACCENT_AMBER,
+                            format!(
+                                "{} {} / {} {}",
+                                tr(lang, "Otwarte krawędzie:", "Boundary edges:"),
+                                diag.boundary_edges,
+                                diag.inverted_winding_edges,
+                                tr(lang, "odwrócone", "inverted")
+                            ),
+                        );
+                    }
+                    if ui
+                        .button(tr(lang, "Napraw siatkę 3D", "Repair 3D Mesh"))
+                        .on_hover_text(tr(
+                            lang,
+                            "Scala wierzchołki, usuwa zdegenerowane/duplikaty trójkątów i wyrównuje orientację ścian.",
+                            "Welds vertices, removes degenerate/duplicate triangles, and harmonizes shell winding.",
+                        ))
+                        .clicked()
+                    {
+                        if let Err(err) = self.action_repair_model_mesh() {
+                            self.log.push(format!("Mesh repair failed: {err:#}"));
+                        }
+                    }
+                }
             } else {
                 ui.add_space(4.0);
                 ui.weak(tr(
@@ -1475,6 +1510,62 @@ impl OpenMillApp {
                         .clicked()
                     {
                         self.action_optimize_selected_toolpaths();
+                    }
+                    if self.ui_mode >= UiMode::Advanced {
+                        ui.collapsing(tr(lang, "Kafelkowanie (Tiling)", "Tiling (Large Stock)"), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut self.tile_axis, openmill_core::TileAxis::AlongX, "X");
+                                ui.selectable_value(&mut self.tile_axis, openmill_core::TileAxis::AlongY, "Y");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.tile_size_mm)
+                                        .speed(5.0)
+                                        .range(10.0..=5000.0)
+                                        .suffix(" mm"),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(&mut self.tile_overlap_mm)
+                                        .speed(0.5)
+                                        .range(0.0..=50.0)
+                                        .prefix("+"),
+                                );
+                            });
+                            if ui.button(tr(lang, "Podziel na kafle", "Tile selected toolpath")).clicked() {
+                                if let Err(err) = self.action_tile_selected_toolpath() {
+                                    self.log.push(format!("Tiling failed: {err:#}"));
+                                }
+                            }
+                        });
+                        ui.collapsing(tr(lang, "Mapowanie 3D / Walec (E14)", "3D Surface & Rotary Wrap (E14)"), |ui| {
+                            if ui
+                                .add_enabled(self.model.is_some(), egui::Button::new(tr(lang, "Rzut po normalnej 5-osiowej", "Project along surface normal")))
+                                .clicked()
+                            {
+                                if let Err(err) = self.action_project_normal_selected() {
+                                    self.log.push(format!("Normal projection failed: {err:#}"));
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut self.wrap_axis, openmill_core::WrapAxis::AroundX, tr(lang, "Wokół X", "Around X"));
+                                ui.selectable_value(&mut self.wrap_axis, openmill_core::WrapAxis::AroundY, tr(lang, "Wokół Y", "Around Y"));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.wrap_radius_mm)
+                                        .speed(0.5)
+                                        .range(1.0..=500.0)
+                                        .prefix("R:")
+                                        .suffix(" mm"),
+                                );
+                            });
+                            if ui.button(tr(lang, "Owiń na walec", "Wrap onto cylinder")).clicked() {
+                                if let openmill_core::StockDef::Cylinder { diameter, .. } = self.job.stock {
+                                    if (self.wrap_radius_mm - 30.0).abs() < 1e-6 {
+                                        self.wrap_radius_mm = diameter * 0.5;
+                                    }
+                                }
+                                if let Err(err) = self.action_wrap_cylinder_selected(self.wrap_radius_mm, self.wrap_axis) {
+                                    self.log.push(format!("Cylinder wrap failed: {err:#}"));
+                                }
+                            }
+                        });
                     }
                 }
             }

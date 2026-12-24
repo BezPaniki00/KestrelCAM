@@ -76,16 +76,23 @@ pub fn project_toolpath_normal(
     }
 
     let min_nz = params.max_tilt_deg.to_radians().cos();
+    const MAX_PROJECT_POINTS: usize = 2_000_000;
 
     for block in blocks {
         let mut dense_cuts: Vec<(Point3<f64>, Point3<f64>, Unit<Vector3<f64>>, f64, MoveType)> =
             Vec::new();
 
         for (seg_idx, win) in block.windows(2).enumerate() {
+            crate::toolpath::cancellation::checkpoint()?;
             let a = win[0];
             let b = win[1];
             let planar_dist = (b.position.x - a.position.x).hypot(b.position.y - a.position.y);
             let steps = (planar_dist / params.max_segment_mm).ceil().max(1.0) as usize;
+            ensure!(
+                out.points.len().saturating_add(dense_cuts.len()).saturating_add(steps + 3)
+                    <= MAX_PROJECT_POINTS,
+                "Projected toolpath exceeds {MAX_PROJECT_POINTS} point limit"
+            );
             let k_start = if seg_idx == 0 { 0 } else { 1 };
             for k in k_start..=steps {
                 let t = k as f64 / steps as f64;
@@ -121,6 +128,7 @@ pub fn project_toolpath_normal(
                 feed_rate: 0.0,
                 move_type: MoveType::Rapid,
             });
+            let pass_start = out.points.len();
             for (i, &(_, tip, n, feed, mv)) in dense_cuts.iter().enumerate() {
                 out.points.push(ToolpathPoint {
                     position: tip,
@@ -129,6 +137,7 @@ pub fn project_toolpath_normal(
                     move_type: if i == 0 { MoveType::LeadIn } else { mv },
                 });
             }
+            out.finish_pass(pass_start);
             out.points.push(ToolpathPoint {
                 position: last.0 + last.2.as_ref() * params.safe_clearance_mm,
                 orientation: last.2,
@@ -494,5 +503,97 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert!(wrapped.points[spans[0].moves.clone()].iter().all(|p| p.move_type.is_cutting()));
         assert!(spans[0].moves.len() > 2);
+    }
+
+    #[test]
+    fn normal_projection_records_machining_passes_and_honors_tilt_limit() {
+        let model = tilted_ramp_solid(); // slope ~26.57°
+        let mut tp = Toolpath::new(1, OperationType::Contour, "flat");
+        tp.points.push(ToolpathPoint::rapid(Point3::new(4.0, 10.0, 5.0)));
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(4.0, 10.0, -1.0),
+            orientation: Vector3::z_axis(),
+            feed_rate: 400.0,
+            move_type: MoveType::LeadIn,
+        });
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(16.0, 10.0, -1.0),
+            orientation: Vector3::z_axis(),
+            feed_rate: 400.0,
+            move_type: MoveType::Linear,
+        });
+        tp.points.push(ToolpathPoint::retract(Point3::new(16.0, 10.0, 5.0)));
+        let projected = project_toolpath_normal(
+            &tp,
+            &model,
+            &NormalProjectionParams {
+                reference_z: 0.0,
+                max_tilt_deg: 45.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let spans = projected.machining_passes().expect("expected machining pass");
+        assert_eq!(spans.len(), 1);
+        assert!(project_toolpath_normal(
+            &tp,
+            &model,
+            &NormalProjectionParams {
+                reference_z: 0.0,
+                max_tilt_deg: 10.0,
+                ..Default::default()
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn cylinder_wrap_preserves_exact_radial_depth_and_rejects_seam_overlap() {
+        let r = 20.0;
+        let depth = 2.0;
+        let mut tp = Toolpath::new(1, OperationType::Contour, "depth");
+        tp.points.push(ToolpathPoint::rapid(Point3::new(0.0, 0.0, 5.0)));
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(0.0, 0.0, -depth),
+            orientation: Vector3::z_axis(),
+            feed_rate: 300.0,
+            move_type: MoveType::LeadIn,
+        });
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(0.0, 15.0, -depth),
+            orientation: Vector3::z_axis(),
+            feed_rate: 300.0,
+            move_type: MoveType::Linear,
+        });
+        tp.points.push(ToolpathPoint::retract(Point3::new(0.0, 15.0, 5.0)));
+        let wrapped = wrap_toolpath_cylinder(
+            &tp,
+            &RotaryWrapParams {
+                axis: WrapAxis::AroundX,
+                cylinder_radius_mm: r,
+                reference_z: 0.0,
+                max_arc_step_mm: 2.0,
+                reject_seam_overlap: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for pt in wrapped.points.iter().filter(|p| p.move_type.is_cutting()) {
+            let rad = pt.position.y.hypot(pt.position.z);
+            assert!((rad - (r - depth)).abs() < 1e-9, "radial {rad} != {}", r - depth);
+        }
+        // Exceed full circumference -> seam overlap rejected.
+        let mut too_wide = tp.clone();
+        too_wide.points[2].position.y = 2.0 * PI * r + 5.0;
+        assert!(wrap_toolpath_cylinder(
+            &too_wide,
+            &RotaryWrapParams {
+                axis: WrapAxis::AroundX,
+                cylinder_radius_mm: r,
+                reject_seam_overlap: true,
+                ..Default::default()
+            },
+        )
+        .is_err());
     }
 }

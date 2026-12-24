@@ -84,6 +84,8 @@ pub(super) struct DesignState {
     nest_margin: f64,
     nest_clearance: f64,
     nest_allow_rotate: bool,
+    flip_axis: openmill_core::FlipAxis,
+    dowel_diameter_mm: f64,
     color_trace_count: usize,
     color_trace_ignore_bg: bool,
     clipart_width_mm: f64,
@@ -147,6 +149,8 @@ impl Default for DesignState {
             nest_margin: 5.0,
             nest_clearance: 4.0,
             nest_allow_rotate: true,
+            flip_axis: openmill_core::FlipAxis::FlipAroundX,
+            dowel_diameter_mm: 6.0,
             color_trace_count: 4,
             color_trace_ignore_bg: true,
             clipart_width_mm: 50.0,
@@ -292,6 +296,127 @@ impl OpenMillApp {
     }
     fn active_layer_editable(&self) -> bool {
         self.job.vectors.layers.iter().any(|l| l.id == self.design.layer && l.visible && !l.locked)
+    }
+
+    pub(super) fn stock_xy_bounds(&self) -> ([f64; 2], [f64; 2]) {
+        match self.job.stock {
+            openmill_core::StockDef::FixedBox { width, depth, .. } => {
+                ([-width * 0.5, -depth * 0.5], [width * 0.5, depth * 0.5])
+            }
+            openmill_core::StockDef::Cylinder { diameter, .. } => {
+                let r = diameter * 0.5;
+                ([-r, -r], [r, r])
+            }
+            _ => self
+                .model
+                .as_ref()
+                .map(|m| {
+                    (
+                        [m.aabb.mins.x as f64, m.aabb.mins.y as f64],
+                        [m.aabb.maxs.x as f64, m.aabb.maxs.y as f64],
+                    )
+                })
+                .unwrap_or(([-50.0, -50.0], [50.0, 50.0])),
+        }
+    }
+
+    fn ensure_named_layer(&mut self, name: &str, color: [u8; 3]) -> String {
+        if let Some(existing) = self
+            .job
+            .vectors
+            .layers
+            .iter()
+            .find(|l| l.name.eq_ignore_ascii_case(name))
+        {
+            return existing.id.clone();
+        }
+        let id = openmill_core::job::new_entity_id();
+        self.job.vectors.layers.push(VectorLayer {
+            id: id.clone(),
+            name: name.to_string(),
+            visible: true,
+            locked: false,
+            color: Some(color),
+        });
+        id
+    }
+
+    pub(super) fn action_flip_selected_back_side(&mut self) -> anyhow::Result<usize> {
+        let mut copies: Vec<openmill_core::geometry2d::VectorEntity> = self
+            .job
+            .vectors
+            .entities
+            .iter()
+            .filter(|e| self.design.selected.contains(&e.id))
+            .cloned()
+            .collect();
+        anyhow::ensure!(!copies.is_empty(), "Select vector objects to flip");
+        anyhow::ensure!(
+            self.job.vectors.entities.len() + copies.len() <= 10_000,
+            "Flip would exceed the 10,000 object limit"
+        );
+        let bounds = self.stock_xy_bounds();
+        openmill_core::two_sided_flip_entities(&mut copies, self.design.flip_axis, bounds)?;
+        let back_layer = self.ensure_named_layer("Back Side", [70, 140, 230]);
+        let mut new_ids = Vec::with_capacity(copies.len());
+        for mut e in copies {
+            e.id = openmill_core::job::new_entity_id();
+            e.name = format!("{} (back)", e.name);
+            e.layer_id = back_layer.clone();
+            e.revision = 0;
+            new_ids.push(e.id.clone());
+            self.job.vectors.entities.push(e);
+        }
+        let count = new_ids.len();
+        self.design.selected = new_ids;
+        self.design.fit = true;
+        self.log.push(format!(
+            "{} {count}",
+            tr(
+                self.lang,
+                "Utworzono odbite obiekty na warstwie Back Side:",
+                "Mirrored objects to Back Side layer:",
+            )
+        ));
+        Ok(count)
+    }
+
+    pub(super) fn action_add_registration_dowels(&mut self) -> anyhow::Result<usize> {
+        let bounds = self.stock_xy_bounds();
+        let cfg = openmill_core::DowelPinConfig {
+            diameter_mm: self.design.dowel_diameter_mm,
+            margin_mm: (self.design.dowel_diameter_mm * 0.5 + 4.0).max(10.0),
+            asymmetric: true,
+            axis: self.design.flip_axis,
+        };
+        let paths = openmill_core::generate_registration_dowels(bounds, &cfg)?;
+        let count = paths.len();
+        let layer_id = self.ensure_named_layer("Dowels", [220, 60, 180]);
+        let entity_id = self
+            .job
+            .vectors
+            .add("Registration Dowels", paths);
+        if let Some(e) = self
+            .job
+            .vectors
+            .entities
+            .iter_mut()
+            .find(|e| e.id == entity_id)
+        {
+            e.layer_id = layer_id;
+        }
+        self.design.selected = vec![entity_id];
+        self.design.fit = true;
+        self.log.push(format!(
+            "{} {count} (Ø{:.1} mm)",
+            tr(
+                self.lang,
+                "Dodano kołki bazowe:",
+                "Added registration dowels:",
+            ),
+            cfg.diameter_mm
+        ));
+        Ok(count)
     }
 
     fn add_design_paths(&mut self, name: &str, paths: Vec<Path2>) -> anyhow::Result<String> {
@@ -1424,6 +1549,46 @@ impl OpenMillApp {
                 });
                 self.design_result(res);
             }
+        });
+        ui.collapsing(tr(self.lang, "Obróbka dwustronna (Flip)", "Two-Sided Machining (Flip)"), |ui| {
+            let lang = self.lang;
+            ui.horizontal(|ui| {
+                ui.selectable_value(
+                    &mut self.design.flip_axis,
+                    openmill_core::FlipAxis::FlipAroundX,
+                    tr(lang, "Oś X (góra↔dół)", "Flip X (top↔bot)"),
+                );
+                ui.selectable_value(
+                    &mut self.design.flip_axis,
+                    openmill_core::FlipAxis::FlipAroundY,
+                    tr(lang, "Oś Y (lewo↔prawo)", "Flip Y (left↔right)"),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr(lang, "Ø kołka:", "Dowel Ø:"));
+                ui.add(
+                    egui::DragValue::new(&mut self.design.dowel_diameter_mm)
+                        .speed(0.5)
+                        .range(2.0..=30.0)
+                        .suffix(" mm"),
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(!selected.is_empty(), egui::Button::new(tr(lang, "Odbij na drugą stronę", "Mirror to Back Side")))
+                    .clicked()
+                {
+                    let res = self.action_flip_selected_back_side().map(|_| ());
+                    self.design_result(res);
+                }
+                if ui
+                    .button(tr(lang, "Dodaj kołki bazowe", "Add Registration Dowels"))
+                    .clicked()
+                {
+                    let res = self.action_add_registration_dowels().map(|_| ());
+                    self.design_result(res);
+                }
+            });
         });
         ui.separator();
         if ui.button(tr(self.lang, "Utwórz operację Outline V-Carve", "Create Outline V-Carve operation")).clicked() {

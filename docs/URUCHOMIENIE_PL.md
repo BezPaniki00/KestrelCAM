@@ -104,6 +104,16 @@ Wyłączenie projekcji generuje grawerowanie na płaszczyźnie **Reference Z**.
 3. **Wygładź krzywymi Béziera** łagodzi schodki i tworzy edytowalne łuki kwadratowe. **Automatycznie** stosuje 1 px, **Drobne detale** 0,8 px bez usuwania drobin. Przy 0 px zachowane są krawędzie pikseli po progowaniu i odszumianiu. Panel podaje przybliżony odpowiednik w mm. Przy zmianie topologii program może powrócić do polilinii.
 4. Porównaj oryginał i kontury, sprawdź prześwity i otwory, następnie wybierz **Utwórz kontury** lub **Zaktualizuj kontury**. Przelicz powiązane operacje CAM. Krzywe rysunku i kołowe ruchy G02/G03 to oddzielne funkcje.
 
+### Trasowanie kolorowe
+
+Ustaw szerokość obrazu, wybierz od 2 do 12 kolorów łącznie z tłem i kliknij **Trasuj wielokolorowo**. **Pomiń tło** pomija kolor dominujący na brzegu bitmapy. Przy grafice dochodzącej do krawędzi sprawdź wynik również z wyłączoną opcją. Każdy zachowany kolor trafia na osobną warstwę. Wypełnianie drobnych otworów obejmuje tylko pominięte tło.
+
+Jeżeli kolor przekroczy limit 100 000 krawędzi, import zgłosi błąd przed dodaniem warstw. Spróbuj zmniejszyć rozdzielczość lub usunąć drobiny. Limit rysunku wynosi 10 000 obiektów. Otwórz ponownie OMP, aby sprawdzić zapisane warstwy. SVG zachowuje ich kolory obrysu.
+
+### Optymalizacja przejazdów G0
+
+Polecenie dotyczy zaznaczonej operacji. Po usunięciu zaznaczenia obejmuje operacje z wygenerowanymi ścieżkami. Aplikacja zachowuje wynik wyłącznie przy skróceniu obliczonego dystansu przejazdów. Nie zastępuje skośnego najazdu pionowym zagłębieniem i pomija m.in. obróbkę z kontrolą resztek, częściowe obrysy i cykle gwintowania. Przed eksportem sprawdź kolejność oraz prześwity w symulacji. Krótszy dystans G0 sam w sobie nie potwierdza krótszego cyklu.
+
 ## Projekt 2D · od rysunku do serii tabliczek
 
 1. Wybierz widoczną, odblokowaną warstwę. W **Rysunku wektorowym** można dodawać punkty myszą albo wpisywać X i Y. Przytrzymanie Alt wyłącza przyciąganie. **Prowadnice i wymiary** pozwalają ustawić linie odniesienia. Po dwóch kliknięciach narzędzia **Zmierz** wybierz **Zapisz wymiar**. Wymiar zachowuje współrzędne punktów z chwili pomiaru.

@@ -151,6 +151,11 @@ pub struct OpenMillApp {
     sculpt_kind: openmill_core::SculptBrushKind,
     sculpt_radius_mm: f64,
     sculpt_strength: f64,
+    tile_axis: openmill_core::TileAxis,
+    tile_size_mm: f64,
+    tile_overlap_mm: f64,
+    wrap_axis: openmill_core::WrapAxis,
+    wrap_radius_mm: f64,
 
     /// When `true`, the viewport renders the machine's linear-travel limits
     /// as a wireframe box. Off by default to keep the scene uncluttered;
@@ -542,6 +547,11 @@ impl OpenMillApp {
             sculpt_kind: openmill_core::SculptBrushKind::Raise,
             sculpt_radius_mm: 8.0,
             sculpt_strength: 0.35,
+            tile_axis: openmill_core::TileAxis::AlongX,
+            tile_size_mm: 200.0,
+            tile_overlap_mm: 2.0,
+            wrap_axis: openmill_core::WrapAxis::AroundX,
+            wrap_radius_mm: 30.0,
             show_envelope: false,
             verify_mode: false,
             verify_tolerance_mm: 0.05,
@@ -1411,10 +1421,176 @@ impl OpenMillApp {
         }
     }
 
+    pub(super) fn action_repair_model_mesh(&mut self) -> anyhow::Result<openmill_core::MeshRepairReport> {
+        let model = self
+            .model
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Import a 3D model first"))?;
+        let old_tris = model.mesh_orig.indices().len();
+        let (repaired, report) = openmill_core::repair_mesh(&model.mesh_orig, 1e-4)?;
+        let pos = model.position;
+        let rot = model.rotation_deg;
+        if repaired.indices().len() != old_tris {
+            model.step_faces = Default::default();
+            model.step_solids = Default::default();
+        }
+        model.mesh_orig = repaired;
+        model.set_transform(pos, rot);
+        let mesh_clone = model.mesh.clone();
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            vp.upload_mesh(&rs.device, &mesh_clone);
+        }
+        self.refresh_viewport_stock();
+        self.reset_playback();
+        self.log.push(format!(
+            "Mesh repair: welded {}, removed {}, flipped {} (boundary {} → {}, inverted {} → {}, watertight: {}).",
+            report.welded_vertices,
+            report.removed_degenerate,
+            report.flipped_triangles,
+            report.before.boundary_edges,
+            report.after.boundary_edges,
+            report.before.inverted_winding_edges,
+            report.after.inverted_winding_edges,
+            report.after.is_watertight,
+        ));
+        Ok(report)
+    }
+
+    pub(super) fn action_tile_selected_toolpath(&mut self) -> anyhow::Result<usize> {
+        let idx = self
+            .selected_op
+            .ok_or_else(|| anyhow::anyhow!("Select an operation first"))?;
+        let paths = self
+            .toolpaths
+            .get(idx)
+            .ok_or_else(|| anyhow::anyhow!("Selected operation has no generated toolpaths"))?;
+        anyhow::ensure!(!paths.is_empty(), "Generate toolpath before tiling");
+        let safe_z = paths
+            .iter()
+            .flat_map(|p| &p.points)
+            .map(|pt| pt.position.z)
+            .fold(f64::NEG_INFINITY, f64::max)
+            .max(5.0);
+        let params = openmill_core::TilingParams {
+            axis: self.tile_axis,
+            tile_size_mm: self.tile_size_mm,
+            overlap_mm: self.tile_overlap_mm,
+            origin_mm: 0.0,
+            safe_z,
+            reset_tile_origin: false,
+        };
+        let mut tiled = Vec::new();
+        for tp in paths {
+            for tile in openmill_core::tile_toolpath(tp, &params)? {
+                tiled.push(tile.toolpath);
+            }
+        }
+        let count = tiled.len();
+        self.toolpaths[idx] = tiled;
+        self.reset_playback();
+        self.job_timing = file_actions::estimate_job_timing(
+            &self.job,
+            self.model.as_ref(),
+            &self.toolpaths,
+        );
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            vp.upload_toolpath(&rs.device, &self.toolpaths[idx], None, &[]);
+        }
+        self.log.push(format!(
+            "{} #{}: {count}",
+            theme::tr(self.lang, "Kafelkowanie operacji", "Tiled operation"),
+            idx + 1
+        ));
+        Ok(count)
+    }
+
+    pub(super) fn action_project_normal_selected(&mut self) -> anyhow::Result<usize> {
+        let idx = self
+            .selected_op
+            .ok_or_else(|| anyhow::anyhow!("Select an operation first"))?;
+        let model = self
+            .model
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Import a 3D model first"))?;
+        let paths = self
+            .toolpaths
+            .get(idx)
+            .ok_or_else(|| anyhow::anyhow!("Selected operation has no generated toolpaths"))?;
+        anyhow::ensure!(!paths.is_empty(), "Generate toolpath before projection");
+        let params = openmill_core::NormalProjectionParams {
+            reference_z: 0.0,
+            ..Default::default()
+        };
+        let mut projected = Vec::with_capacity(paths.len());
+        for tp in paths {
+            projected.push(openmill_core::project_toolpath_normal(tp, model, &params)?);
+        }
+        let count = projected.len();
+        self.toolpaths[idx] = projected;
+        self.reset_playback();
+        self.job_timing = file_actions::estimate_job_timing(
+            &self.job,
+            self.model.as_ref(),
+            &self.toolpaths,
+        );
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            vp.upload_toolpath(&rs.device, &self.toolpaths[idx], None, &[]);
+        }
+        self.log.push(format!(
+            "{} #{}: {count}",
+            theme::tr(self.lang, "Rzut po normalnej 5-osiowej operacji", "Projected 5-axis normal op"),
+            idx + 1
+        ));
+        Ok(count)
+    }
+
+    pub(super) fn action_wrap_cylinder_selected(
+        &mut self,
+        radius_mm: f64,
+        axis: openmill_core::WrapAxis,
+    ) -> anyhow::Result<usize> {
+        let idx = self
+            .selected_op
+            .ok_or_else(|| anyhow::anyhow!("Select an operation first"))?;
+        let paths = self
+            .toolpaths
+            .get(idx)
+            .ok_or_else(|| anyhow::anyhow!("Selected operation has no generated toolpaths"))?;
+        anyhow::ensure!(!paths.is_empty(), "Generate toolpath before wrapping");
+        let params = openmill_core::RotaryWrapParams {
+            axis,
+            cylinder_radius_mm: radius_mm,
+            reference_z: 0.0,
+            ..Default::default()
+        };
+        let mut wrapped = Vec::with_capacity(paths.len());
+        for tp in paths {
+            wrapped.push(openmill_core::wrap_toolpath_cylinder(tp, &params)?);
+        }
+        let count = wrapped.len();
+        self.toolpaths[idx] = wrapped;
+        self.reset_playback();
+        self.job_timing = file_actions::estimate_job_timing(
+            &self.job,
+            self.model.as_ref(),
+            &self.toolpaths,
+        );
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            vp.upload_toolpath(&rs.device, &self.toolpaths[idx], None, &[]);
+        }
+        self.log.push(format!(
+            "{} #{}: {count} (R={radius_mm:.1} mm)",
+            theme::tr(self.lang, "Owinięto na walec operację", "Wrapped operation onto cylinder"),
+            idx + 1
+        ));
+        Ok(count)
+    }
+
     pub(super) fn action_optimize_selected_toolpaths(&mut self) {
         let targets: Vec<usize> = match self.selected_op {
             Some(i) if self.toolpaths.get(i).is_some_and(|v| !v.is_empty()) => vec![i],
-            _ => self
+            Some(_) => return,
+            None => self
                 .toolpaths
                 .iter()
                 .enumerate()
@@ -1455,6 +1631,12 @@ impl OpenMillApp {
                 Ok(optimized) if !optimized.is_empty() => {
                     let optimized_vec = vec![optimized];
                     let after = rapid_dist(&optimized_vec);
+                    if !after.is_finite() || after >= before {
+                        self.log.push(format!("{} #{}", theme::tr(self.lang,
+                            "Pozostawiono krótsze lub równe przejazdy operacji",
+                            "Kept shorter or equal rapids for operation"), idx + 1));
+                        continue;
+                    }
                     before_total += before;
                     after_total += after;
                     self.toolpaths[idx] = optimized_vec;

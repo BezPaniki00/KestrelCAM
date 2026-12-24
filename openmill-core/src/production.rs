@@ -356,6 +356,88 @@ pub fn two_sided_flip_entities(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DowelPinConfig {
+    pub diameter_mm: f64,
+    pub margin_mm: f64,
+    pub asymmetric: bool,
+    pub axis: FlipAxis,
+}
+
+impl Default for DowelPinConfig {
+    fn default() -> Self {
+        Self {
+            diameter_mm: 6.0,
+            margin_mm: 12.0,
+            asymmetric: true,
+            axis: FlipAxis::FlipAroundX,
+        }
+    }
+}
+
+/// Generate closed circular alignment-dowel contours that map identically onto
+/// themselves when the stock is flipped across `cfg.axis`, while breaking 180°
+/// in-plane rotational symmetry when `cfg.asymmetric` is enabled.
+pub fn generate_registration_dowels(
+    stock_bounds_xy: (Point2, Point2),
+    cfg: &DowelPinConfig,
+) -> Result<Vec<crate::geometry2d::Path2>> {
+    let ([x0, y0], [x1, y1]) = stock_bounds_xy;
+    ensure!(
+        x0.is_finite() && x1.is_finite() && y0.is_finite() && y1.is_finite() && x1 > x0 && y1 > y0,
+        "Invalid stock XY bounds for registration dowels"
+    );
+    ensure!(
+        cfg.diameter_mm.is_finite() && (1.0..=50.0).contains(&cfg.diameter_mm),
+        "Dowel diameter must be between 1 and 50 mm"
+    );
+    let r = cfg.diameter_mm * 0.5;
+    let m = cfg.margin_mm;
+    ensure!(
+        m.is_finite() && m >= r + 1.0,
+        "Dowel margin must be at least radius + 1 mm"
+    );
+    let w = x1 - x0;
+    let h = y1 - y0;
+    ensure!(
+        w > 2.0 * m + cfg.diameter_mm && h > 2.0 * m + cfg.diameter_mm,
+        "Stock is too small for registration dowels with current margin/diameter"
+    );
+    let cx = 0.5 * (x0 + x1);
+    let cy = 0.5 * (y0 + y1);
+    let centers: Vec<Point2> = match cfg.axis {
+        FlipAxis::FlipAroundX => {
+            if cfg.asymmetric {
+                vec![
+                    [x0 + m, y0 + m],
+                    [x0 + m, y1 - m],
+                    [x1 - m, cy],
+                    [x0 + 0.35 * w, cy],
+                ]
+            } else {
+                vec![[x0 + m, cy], [x1 - m, cy]]
+            }
+        }
+        FlipAxis::FlipAroundY => {
+            if cfg.asymmetric {
+                vec![
+                    [x0 + m, y0 + m],
+                    [x1 - m, y0 + m],
+                    [cx, y1 - m],
+                    [cx, y0 + 0.35 * h],
+                ]
+            } else {
+                vec![[cx, y0 + m], [cx, y1 - m]]
+            }
+        }
+    };
+    Ok(centers
+        .into_iter()
+        .map(|c| crate::geometry2d::Path2::ellipse(c, [r, r]))
+        .collect())
+}
+
 /// Transform a [`Toolpath`] into the flipped opposite-side stock frame.
 pub fn two_sided_flip_toolpath(
     tp: &Toolpath,
@@ -653,16 +735,16 @@ pub fn tile_toolpath(tp: &Toolpath, params: &TilingParams) -> Result<Vec<Toolpat
 }
 
 /// Merge multiple compatible single-tool fixed-axis toolpaths into one optimized
-/// toolpath. Cutting blocks are grouped by top Z layer (0.05 mm buckets,
-/// executed top-down so shallower passes always precede deeper passes) and
+/// toolpath. Independent blocks are grouped by exact cutting depth,
+/// executed top-down so shallower passes always precede deeper passes, and
 /// greedily ordered by nearest-neighbor XY distance to reduce rapid travel.
 pub fn merge_and_optimize_toolpaths(paths: &[Toolpath], safe_z: f64) -> Result<Toolpath> {
     ensure!(!paths.is_empty(), "Cannot merge zero toolpaths");
     ensure!(safe_z.is_finite(), "safe_z must be finite");
     let first = &paths[0];
     ensure!(
-        first.operation != crate::OperationType::Tapping,
-        "Cannot merge and reorder synchronized tapping cycles"
+        !matches!(first.operation, crate::OperationType::Tapping | crate::OperationType::ThreadMilling),
+        "Cannot reorder tapping or thread milling cycles"
     );
     let tool_id = first.tool_id;
     let operation = first.operation;
@@ -676,14 +758,20 @@ pub fn merge_and_optimize_toolpaths(paths: &[Toolpath], safe_z: f64) -> Result<T
         .unwrap_or_else(Vector3::z_axis);
 
     struct CutBlock {
-        z_bucket: i64,
+        depth: f64,
         entry_xy: [f64; 2],
         exit_xy: [f64; 2],
         points: Vec<ToolpathPoint>,
     }
 
     let mut blocks = Vec::new();
+    let mut clearance = safe_z;
     for tp in paths {
+        ensure!(
+            tp.partial_outline.is_none() && tp.projection_residual.is_none()
+                && tp.rotary_clearance_z.is_none() && tp.tapping.is_none(),
+            "Cannot discard partial, residual, index or tapping metadata"
+        );
         ensure!(
             tp.tool_id == tool_id
                 && tp.operation == operation
@@ -700,23 +788,36 @@ pub fn merge_and_optimize_toolpaths(paths: &[Toolpath], safe_z: f64) -> Result<T
         ensure!(
             tp.points
                 .iter()
-                .all(|p| (p.orientation.as_ref() - ref_axis.as_ref()).norm() < 1e-6),
-            "Merging requires a consistent fixed tool axis"
+                .all(|p| p.orientation == Vector3::z_axis() && p.position.iter().all(|v| v.is_finite())),
+            "Rebuilt Z approaches require finite coordinates and a fixed +Z tool axis"
         );
 
         let mut cur: Vec<ToolpathPoint> = Vec::new();
-        for pt in &tp.points {
+        for (i, pt) in tp.points.iter().enumerate() {
+            clearance = clearance.max(if pt.move_type.is_cutting() {
+                pt.position.z + 1.
+            } else {
+                pt.position.z
+            });
             if pt.move_type.is_cutting() {
+                if cur.is_empty() {
+                    ensure!(i > 0 && tp.points[i-1].position.xy() == pt.position.xy()
+                        && tp.points[i-1].position.z >= pt.position.z,
+                        "Cannot replace an unknown, rising or diagonal approach with a plunge");
+                }
                 cur.push(pt.clone());
             } else if !cur.is_empty() {
-                let max_z = cur
+                ensure!(tp.points[i-1].position.xy() == pt.position.xy()
+                    && tp.points[i-1].position.z <= pt.position.z,
+                    "Cannot replace a diagonal or descending exit with a retract");
+                let min_z = cur
                     .iter()
                     .map(|p| p.position.z)
-                    .fold(f64::NEG_INFINITY, f64::max);
+                    .fold(f64::INFINITY, f64::min);
                 let e0 = cur.first().unwrap().position;
                 let e1 = cur.last().unwrap().position;
                 blocks.push(CutBlock {
-                    z_bucket: (max_z * 20.0).round() as i64,
+                    depth: min_z,
                     entry_xy: [e0.x, e0.y],
                     exit_xy: [e1.x, e1.y],
                     points: std::mem::take(&mut cur),
@@ -724,14 +825,14 @@ pub fn merge_and_optimize_toolpaths(paths: &[Toolpath], safe_z: f64) -> Result<T
             }
         }
         if !cur.is_empty() {
-            let max_z = cur
+            let min_z = cur
                 .iter()
                 .map(|p| p.position.z)
-                .fold(f64::NEG_INFINITY, f64::max);
+                .fold(f64::INFINITY, f64::min);
             let e0 = cur.first().unwrap().position;
             let e1 = cur.last().unwrap().position;
             blocks.push(CutBlock {
-                z_bucket: (max_z * 20.0).round() as i64,
+                depth: min_z,
                 entry_xy: [e0.x, e0.y],
                 exit_xy: [e1.x, e1.y],
                 points: cur,
@@ -740,9 +841,13 @@ pub fn merge_and_optimize_toolpaths(paths: &[Toolpath], safe_z: f64) -> Result<T
     }
     ensure!(!blocks.is_empty(), "No cutting blocks found to merge");
 
-    // Collect distinct Z buckets descending (highest / shallowest pass first).
-    let mut z_levels: Vec<i64> = blocks.iter().map(|b| b.z_bucket).collect();
-    z_levels.sort_unstable_by(|a, b| b.cmp(a));
+    // Closed profiles can have hole-before-outer dependencies absent from
+    // the point list. Leave their ordering to the profile planner.
+    ensure!(operation != crate::OperationType::Contour || blocks.len() < 2 ||
+        !blocks.iter().any(|b| b.points.len() > 2 && b.entry_xy == b.exit_xy),
+        "Keep the original order of closed contours");
+    let mut z_levels: Vec<f64> = blocks.iter().map(|b| b.depth).collect();
+    z_levels.sort_unstable_by(|a, b| b.total_cmp(a));
     z_levels.dedup();
 
     let mut out = Toolpath::new(tool_id, operation, format!("Merged ({} paths)", paths.len()));
@@ -751,11 +856,11 @@ pub fn merge_and_optimize_toolpaths(paths: &[Toolpath], safe_z: f64) -> Result<T
     let mut cur_xy = [0.0_f64, 0.0_f64];
     let mut used = vec![false; blocks.len()];
 
-    for bucket in z_levels {
+    for depth in z_levels {
         loop {
             let mut best: Option<(usize, f64)> = None;
             for (idx, b) in blocks.iter().enumerate() {
-                if used[idx] || b.z_bucket != bucket {
+                if used[idx] || b.depth != depth {
                     continue;
                 }
                 let d = (b.entry_xy[0] - cur_xy[0]).hypot(b.entry_xy[1] - cur_xy[1]);
@@ -768,9 +873,6 @@ pub fn merge_and_optimize_toolpaths(paths: &[Toolpath], safe_z: f64) -> Result<T
             };
             used[pick] = true;
             let block = &blocks[pick];
-            let entry_z = block.points[0].position.z;
-            let exit_z = block.points.last().unwrap().position.z;
-            let clearance = safe_z.max(entry_z + 1.0).max(exit_z + 1.0);
             out.points.push(ToolpathPoint {
                 position: Point3::new(block.entry_xy[0], block.entry_xy[1], clearance),
                 orientation: ref_axis,
@@ -982,6 +1084,23 @@ mod tests {
     }
 
     #[test]
+    fn merge_rejects_lost_entry_and_partial_outline_metadata() {
+        let mut path = Toolpath::new(1, OperationType::Contour, "ramp");
+        path.points.push(ToolpathPoint::rapid(Point3::new(0.,0.,12.)));
+        path.points.push(ToolpathPoint {
+            position: Point3::new(3.,0.,-1.), orientation: Vector3::z_axis(),
+            feed_rate: 120., move_type: MoveType::LeadIn,
+        });
+        path.points.push(ToolpathPoint::retract(Point3::new(3.,0.,12.)));
+        assert!(merge_and_optimize_toolpaths(&[path.clone()],12.).is_err());
+        path.points[0].position.x = 3.;
+        let merged = merge_and_optimize_toolpaths(&[path.clone()],5.).unwrap();
+        assert_eq!(merged.points[0].position.z,12.);
+        path.partial_outline = Some(crate::toolpath::PartialOutline { top_mm2: 1., floor_mm2: 0. });
+        assert!(merge_and_optimize_toolpaths(&[path],12.).is_err());
+    }
+
+    #[test]
     fn merge_and_optimize_toolpaths_reduces_rapids_and_preserves_z_order() {
         let make_line = |name: &str, x0: f64, x1: f64, z: f64| -> Toolpath {
             let mut tp = Toolpath::new(1, OperationType::Contour, name);
@@ -1004,7 +1123,7 @@ mod tests {
         };
         // Unordered: far block first, deep block middle, near shallow block last.
         let p_far = make_line("far", 100.0, 110.0, -1.0);
-        let p_deep = make_line("deep", 2.0, 8.0, -3.0);
+        let p_deep = make_line("deep", 2.0, 8.0, -1.01);
         let p_near = make_line("near", 1.0, 9.0, -1.0);
         let merged = merge_and_optimize_toolpaths(&[p_far, p_deep, p_near], 10.0).unwrap();
         let spans = merged.machining_passes().unwrap();
@@ -1016,7 +1135,73 @@ mod tests {
                 (pt.position.x, pt.position.z)
             })
             .collect();
-        // Shallow Z=-1 near (x=1) first, then shallow Z=-1 far (x=100), then deep Z=-3 (x=2)
-        assert_eq!(order, vec![(1.0, -1.0), (100.0, -1.0), (2.0, -3.0)]);
+        // Even a 0.01 mm difference must prevent taking the nearer deep pass first.
+        assert_eq!(order, vec![(1.0, -1.0), (100.0, -1.0), (2.0, -1.01)]);
+    }
+
+    #[test]
+    fn registration_dowels_are_invariant_under_two_sided_flip_and_asymmetric_in_plane() {
+        let bounds = ([-60.0, -40.0], [60.0, 40.0]);
+        for axis in [FlipAxis::FlipAroundX, FlipAxis::FlipAroundY] {
+            let cfg = DowelPinConfig {
+                diameter_mm: 6.0,
+                margin_mm: 10.0,
+                asymmetric: true,
+                axis,
+            };
+            let paths = generate_registration_dowels(bounds, &cfg).unwrap();
+            assert_eq!(paths.len(), 4);
+            let center_of = |p: &crate::geometry2d::Path2| -> Point2 {
+                let pts = p.flatten(0.1, Affine2::default()).unwrap();
+                let mut sx = 0.0;
+                let mut sy = 0.0;
+                for pt in &pts {
+                    sx += pt[0];
+                    sy += pt[1];
+                }
+                [sx / pts.len() as f64, sy / pts.len() as f64]
+            };
+            let orig_centers: Vec<Point2> = paths.iter().map(center_of).collect();
+            let mut entity = VectorEntity {
+                id: "dowels".into(),
+                name: "Dowels".into(),
+                layer_id: "default".into(),
+                paths,
+                transform: Affine2::default(),
+                revision: 0,
+                fill_rule: Default::default(),
+                source_image_id: None,
+                source_trace: None,
+                source_text: None,
+            };
+            two_sided_flip_entities(std::slice::from_mut(&mut entity), axis, bounds).unwrap();
+            for p in &entity.paths {
+                let moved = entity.transform.apply(center_of(p));
+                assert!(
+                    orig_centers
+                        .iter()
+                        .any(|c| (c[0] - moved[0]).hypot(c[1] - moved[1]) < 1e-6),
+                    "flipped dowel {moved:?} missed original centers {orig_centers:?}"
+                );
+            }
+            // Double-flipping a toolpath restores exact XYZ coordinates.
+            let mut tp = Toolpath::new(1, OperationType::Contour, "flip_rt");
+            tp.points.push(ToolpathPoint::rapid(Point3::new(12.5, -7.25, 4.0)));
+            let f1 = two_sided_flip_toolpath(
+                &tp,
+                axis,
+                Point3::new(-60.0, -40.0, -10.0),
+                Point3::new(60.0, 40.0, 10.0),
+            )
+            .unwrap();
+            let f2 = two_sided_flip_toolpath(
+                &f1,
+                axis,
+                Point3::new(-60.0, -40.0, -10.0),
+                Point3::new(60.0, 40.0, 10.0),
+            )
+            .unwrap();
+            assert!((f2.points[0].position - tp.points[0].position).norm() < 1e-9);
+        }
     }
 }

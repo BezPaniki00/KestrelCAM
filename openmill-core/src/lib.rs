@@ -25,6 +25,7 @@ pub mod kinematics;
 pub mod machine;
 pub mod machine_geometry;
 pub mod material;
+pub mod mesh_repair;
 pub mod model;
 pub mod persistence;
 pub mod production;
@@ -66,6 +67,7 @@ pub use kinematics::{
 pub use machine::MachineLibrary;
 pub use machine_geometry::{MachineBody, MachineGeometry, MachineMount};
 pub use material::{Material, MaterialCategory, MaterialLibrary};
+pub use mesh_repair::{diagnose_mesh, repair_mesh, MeshDiagnostics, MeshRepairReport};
 pub use shared_library::{LibraryAccessMode, MergeReport, SharedLibraryPackage};
 pub use model::{StockShape, WorkpieceModel};
 pub use relief::{
@@ -78,9 +80,10 @@ pub use relief_ops::{
     two_rail_sweep, two_rail_sweep_multi, ReliefSlice, SculptBrushKind,
 };
 pub use production::{
-    apply_nesting_to_entities, merge_and_optimize_toolpaths, nest_entities_on_sheets,
-    tile_toolpath, two_sided_flip_entities, two_sided_flip_toolpath, FlipAxis, NestedPlacement,
-    NestingReport, NestingSettings, TileAxis, TilingParams, ToolpathTile,
+    apply_nesting_to_entities, generate_registration_dowels, merge_and_optimize_toolpaths,
+    nest_entities_on_sheets, tile_toolpath, two_sided_flip_entities, two_sided_flip_toolpath,
+    DowelPinConfig, FlipAxis, NestedPlacement, NestingReport, NestingSettings, TileAxis,
+    TilingParams, ToolpathTile,
 };
 pub use strategies::{
     apply_common as apply_common_transforms, apply_common_with_stock, apply_direction,

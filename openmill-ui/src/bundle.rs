@@ -446,6 +446,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn builtin_templates_keep_stock_layers_and_geometry_in_omp() {
+        let dir = tempfile::tempdir().unwrap();
+        for tpl in openmill_core::builtin_templates() {
+            let job = openmill_core::create_job_from_template(tpl.id).unwrap();
+            let path = dir.path().join(format!("{}.omp", tpl.id));
+            save_bundle(&path, &job, None).unwrap();
+            let reopened = load_bundle(&path).unwrap().job;
+            assert_eq!(serde_json::to_value(&job.stock).unwrap(), serde_json::to_value(&reopened.stock).unwrap());
+            assert_eq!(serde_json::to_value(&job.vectors.layers).unwrap(), serde_json::to_value(&reopened.vectors.layers).unwrap());
+            assert_eq!(job.vectors.entities.len(), reopened.vectors.entities.len());
+            for entity in &job.vectors.entities {
+                let ids = std::slice::from_ref(&entity.id);
+                let original = job.vectors.region(ids).unwrap().area();
+                let actual = reopened.vectors.region(ids).unwrap().area();
+                assert!((actual - original).abs() < 1e-8, "{}", tpl.id);
+            }
+        }
+    }
+
+    #[test]
     fn bundle_preserves_bitmap_assets_that_only_a_relief_references() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("relief.omp");

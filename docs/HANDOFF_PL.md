@@ -1,4 +1,31 @@
-# KestrelCAM (baza: OpenMill) • przekazanie projektu 23.12.2026
+# KestrelCAM (baza: OpenMill) • przekazanie projektu 24.12.2026
+
+**Realizacja E3.4/E3.5 (naprawa siatek 3D), E5.3 (regresja migracji cykli), E12.2/E12.3 (Flip/kołki bazowe/kafelkowanie UI) i E14.1/E14.2 (rzut 5-osiowy/owijanie UI) + Audyt 24.12 (24.12.2026)**
+
+- `cargo test --workspace --locked -- --quiet`: **731 zaliczonych, 0 błędów, 23 pominiętych**.
+- Testy STEP / Open CASCADE (`step_import -- --ignored --test-threads=1`): **10/10 zaliczonych** (w tym XCAF sRGB i fallback kolorów dla przesuniętych prototypów).
+- Testy sprzętowe GPU (Vulkan, Intel Iris Xe, `gpu_ -- --ignored --test-threads=1`): **9/9 zaliczonych**.
+- `cargo check --workspace --all-targets --locked`: **0 ostrzeżeń**.
+- `cargo clippy --workspace --all-targets --locked -- -A clippy::all -W clippy::correctness -W clippy::suspicious`: **0 ostrzeżeń**.
+- `cargo build --locked --release -p openmill-ui`: **OK** (2 min 35 s).
+- `scripts/package-windows.ps1 -SkipBuild -AuditOnly` (Windows PowerShell 5.1): **Verified 74 files in 15 228 874 bytes**.
+- Wprowadzone zmiany (z zachowaniem wszystkich poprawek z Audytu 24.12 poniżej):
+  1. **E3.4 XCAF** (`openmill-core/src/import/step_mesh.py`): w `shape_color(sh)` dodano fallback do `sh.Located(TopLoc_Location())`, aby odzyskiwać kolory przypisane do prototypów brył/ścian w przekształconych złożeniach STEP.
+  2. **E3.4 / E3.5** (`openmill-core/src/mesh_repair.rs`, `openmill-ui/src/app/mod.rs`, `sidebar.rs`): `diagnose_mesh` i `repair_mesh` (spawanie wierzchołków, usuwanie trójkątów zdegenerowanych i duplikatów, uzgadnianie orientacji ścian metodą BFS i kierowanie zamkniętych powłok na zewnątrz, +4 testy) oraz status szczelności i przycisk „Napraw siatkę 3D” w karcie Model 3D i Orientacja.
+  3. **E12.2 / E12.3** (`openmill-core/src/production.rs`, `openmill-ui/src/app/design.rs`, `mod.rs`, `sidebar.rs`): `DowelPinConfig` i `generate_registration_dowels` (symetryczne względem osi obrotu X/Y i asymetryczne wobec obrotu 180° w płaszczyźnie, +1 test), sekcja „Obróbka dwustronna (Flip)” w UI (warstwy `Back Side` i `Dowels`) oraz panel „Kafelkowanie (Tiling)” dla trybu Zaawansowanego/Ekspert.
+  4. **E14.1 / E14.2** (`openmill-core/src/toolpath/surface_map.rs`, `openmill-ui/src/app/mod.rs`, `sidebar.rs`): dodano `MAX_PROJECT_POINTS`, `cancellation::checkpoint()` i `finish_pass` w `project_toolpath_normal` (+2 testy), a w UI sekcję „Mapowanie 3D / Walec (E14)” (`Rzut po normalnej 5-osiowej` i `Owiń na walec`).
+  5. **E5.3** (`openmill-core/src/strategies/drilling.rs`, `tapping.rs`): +2 testy regresji deserializacji i generowania ze starszych JSON-ów bez nowych pól cykli.
+  6. **Testy akceptacyjne UI (headless egui)** (`openmill-ui/src/app/design/interaction_tests.rs`): test `two_sided_flip_dowels_tiling_mesh_repair_and_e14_wrap_ui_acceptance` obejmujący kołki bazowe, Flip, naprawę siatki 3D, kafelkowanie i owijanie na walec.
+- **Dalej otwarte:** pełna geometria B-rep i naprawa powierzchni CAD (nie siatkowych) w STEP, ręczny odbiór nowych paneli w oknie Windows, instalatory Linux/macOS, formaty własnościowe CRV3D/V3M oraz odbiór na fizycznych maszynach CNC/laserze (nie uruchamiać CNC bez ręcznej weryfikacji i próby na sucho).
+
+## Audyt 24.12.2026 · baza 215658e
+
+- **740 zaliczonych testów Rust, 0 błędów**. `cargo test --locked --workspace -- --quiet --test-threads=3` dało 718 zaliczonych i 23 pominięte. `cargo test --locked --workspace --lib --bins --tests -- --ignored --test-threads=1 --quiet` potwierdziło dodatkowe 22/22 (13 STEP z OCP, w tym E7.4, oraz 9 GPU). Lista Cargo obejmuje 741 przypadków. Pozostał pominięty przykład dokumentacyjny. Osobno `scripts/test_step_adapter.py` 1/1 i Clippy wszystkich pakietów oraz celów w kategoriach correctness i suspicious bez błędów.
+- **E6.1 i E8.2**. Przed poprawką złożona warstwa znikała bez komunikatu, jeden piksel należał do dwóch kolorów, a szerokość 0,48 mm była zwiększana do 1 mm. Po poprawce błąd warstwy przerywa import przed zmianą projektu. Wyspy innych kolorów są chronione przed wypełnianiem. Dwa nowe obiekty przy 9999 istniejących nie zmieniają rysunku ani zaznaczenia. Przetestowano 24-bit BMP → OMP → SVG. Limit UI to 12 kolorów łącznie z tłem.
+- **E3.4 i E8.4**. Konwersja liniowych składowych OCCT na sRGB przywraca barwę bryły i ścian. Zapis i odczyt OMP sprawdzono dla pięciu szablonów, w tym warstw i pól figur. Pełna hierarchia złożeń STEP oraz naprawy B-rep pozostają otwarte.
+- **E12.3**. Scalenie gubiło początek skośnego najazdu. Dodano odmowę dla nieobsługiwanej geometrii oraz metadanych. Wspólna wysokość przejazdu uwzględnia wcześniejsze maksimum. Zamiast zaokrąglania Z do 0,05 mm porównywane są faktyczne głębokości. UI nie zmienia ścieżek przy braku poprawy ani innych operacji przy pustym zaznaczonym zadaniu. Regresje G02/G03 3/3 oraz profil i kieszeń OMP przeszły w ramach serii.
+- **Release**. `cargo build --release --locked -p openmill-ui -j 2` utworzyło `target/release/openmill.exe`. `scripts/package-windows.ps1 -SkipBuild -AuditOnly` potwierdził 74 pliki, 15 562 057 B w pamięci. Archiwum ZIP pozostało bez zmian. Test GUI na osobnym profilu z `proba-trasowania.png` osiągnął 100% symulacji, 616 ścieżek, 4007 punktów. Podgląd zgodny z zapisem. Wszystkie 7 plików NC zgodne według SHA-256 z próbą `vector-2312-full`. Zachowano `target/audit/audit-2412/report.json`, NC i kartę ustawień. Po podglądzie usunięto 6 plików testowych (129 560 485 B) skryptem `clean-audit.ps1`. Ponowny podgląd pusty.
+- **Ograniczenia**. Natywny test Windows dotyczył monochromatycznej rozety. Kolor sprawdzono w testach kodu i aplikacji bez ręcznej obsługi okna. Sprawdzić ręcznie import wielokolorowy na docelowych grafikach oraz prześwity i kolejność na kolejnych projektach. Nie uruchamiano CNC ani lasera.
 
 **Realizacja luk E3.4 (XCAF), E6.1 (kolor), E8.2 (kolory warstw), E8.4 (szablony/cliparty) i testów akceptacyjnych egui (23.12.2026)**
 

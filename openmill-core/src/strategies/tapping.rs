@@ -233,4 +233,16 @@ mod tests {
             plunge.feed_rate
         );
     }
+
+    #[test]
+    fn legacy_tapping_json_deserializes_with_safe_defaults() {
+        let json = r#"{"holes":[{"position":[0.0,0.0,5.0],"axis":[0.0,0.0,1.0],"depth":5.0}],"thread_pitch":1.25,"spindle_rpm":500.0,"peck_depth":0.0,"dwell":0.0}"#;
+        let params: TappingParams = serde_json::from_str(json).unwrap();
+        assert_eq!(params.thread_direction, crate::strategies::ThreadDirection::RightHand);
+        assert_eq!(params.tap_mode, crate::strategies::TapMode::Rigid);
+        let tool = Tool::flat_end(1, "M8 tap", 8.0, 20.0);
+        let machine = crate::kinematics::default_machines::default_trunnion_config();
+        let paths = Tapping.generate(&empty_model(), &tool, &machine, &params).unwrap();
+        assert_eq!(paths.len(), 1);
+    }
 }

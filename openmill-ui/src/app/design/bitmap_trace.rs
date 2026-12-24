@@ -213,8 +213,17 @@ impl OpenMillApp {
             }
         }
         ui.horizontal_wrapped(|ui| {
+            ui.label(tr(lang, "Szerokość", "Width"));
+            ui.add(
+                egui::DragValue::new(&mut self.design.trace.width_mm)
+                    .speed(0.01)
+                    .range(0.001..=100_000.)
+                    .suffix(" mm"),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.label(tr(lang, "Kolory:", "Colors:"));
-            ui.add(egui::DragValue::new(&mut self.design.color_trace_count).range(2..=8));
+            ui.add(egui::DragValue::new(&mut self.design.color_trace_count).range(2..=12));
             ui.checkbox(
                 &mut self.design.color_trace_ignore_bg,
                 tr(lang, "Pomiń tło", "Ignore background"),
@@ -400,15 +409,6 @@ impl OpenMillApp {
             },
         );
         ui.horizontal_wrapped(|ui| {
-            ui.label(tr(lang, "Szerokość", "Width"));
-            ui.add(
-                egui::DragValue::new(&mut options.width_mm)
-                    .speed(0.5)
-                    .range(0.001..=100_000.)
-                    .suffix(" mm"),
-            );
-        });
-        ui.horizontal_wrapped(|ui| {
             for (preserve, label) in [
                 (false, tr(lang, "Automatycznie", "Automatic")),
                 (true, tr(lang, "Drobne detale", "Fine details")),
@@ -574,17 +574,23 @@ impl OpenMillApp {
             ignore_background: self.design.color_trace_ignore_bg,
             trace: TraceOptions {
                 tolerance_mm: self.job.vectors.tolerance_mm,
-                width_mm: self.design.trace.width_mm.max(1.0),
+                width_mm: self.design.trace.width_mm,
                 origin: self.design.trace.origin,
                 rotation_deg: self.design.trace.rotation_deg,
                 remove_specks_pixels: self.design.trace.remove_specks_pixels,
                 fill_holes_pixels: self.design.trace.fill_holes_pixels,
-                smooth_curves: true,
-                smoothing_pixels: 0.8,
+                smooth_curves: self.design.source_image.is_none() || self.design.trace.smooth_curves,
+                smoothing_pixels: if self.design.source_image.is_some() {
+                    self.design.trace.smoothing_pixels
+                } else {
+                    0.8
+                },
                 ..Default::default()
             },
         };
         let layers = trace_color_image(&image, &options)?;
+        anyhow::ensure!(self.job.vectors.entities.len() + layers.len() <= 10_000,
+            tr(self.lang, "Import przekroczyłby limit 10 000 obiektów.", "Import would exceed the 10,000 object limit."));
         let mut selected = Vec::with_capacity(layers.len());
         let created = layers.len();
         for cl in layers {

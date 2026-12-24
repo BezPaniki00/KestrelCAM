@@ -541,4 +541,16 @@ mod tests {
             .fold(f64::INFINITY, f64::min);
         assert!((bottom_z - (-12.0)).abs() < 1e-6, "bottom z = {bottom_z}");
     }
+
+    #[test]
+    fn legacy_drilling_json_without_cycle_fields_deserializes_and_generates() {
+        let json = r#"{"holes":[{"position":[0.0,0.0,5.0],"axis":[0.0,0.0,1.0],"depth":8.0}],"feed_rate":120.0,"dwell":0.5}"#;
+        let params: DrillingParams = serde_json::from_str(json).unwrap();
+        assert_eq!(params.cycle, CycleType::Drill);
+        assert_eq!(params.peck_depth, 0.0);
+        assert_eq!(params.chipbreak_retract, 0.0);
+        assert_eq!(params.break_through, 0.0);
+        let tp = one_hole(params);
+        assert!(tp.points.len() >= 3);
+    }
 }

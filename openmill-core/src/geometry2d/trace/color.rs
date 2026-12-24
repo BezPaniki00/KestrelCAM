@@ -256,9 +256,16 @@ pub fn trace_color_image(
         if !mask.iter().any(|&v| v) {
             continue;
         }
-        let trace = match trace_mask(image.width, image.height, mask, None, &options.trace) {
-            Ok(res) => res,
-            Err(_) => continue, // Cluster disappeared after speck removal.
+        // Only omitted background may be filled. Other colors own their
+        // pixels, even if a small island lies entirely inside this layer.
+        let fillable = (options.trace.fill_holes_pixels > 0).then(|| {
+            labels.iter().map(|&l| options.ignore_background && Some(l) == bg_cluster)
+                .collect::<Vec<_>>()
+        });
+        let Some(trace) = trace_mask(
+            image.width, image.height, mask, fillable.as_deref(), &options.trace,
+        ).with_context(|| format!("Cannot trace color layer {}", c_idx + 1))? else {
+            continue; // Only an empty mask after despeckling is optional.
         };
         let color = [
             cent[0].round().clamp(0.0, 255.0) as u8,
@@ -307,6 +314,51 @@ mod tests {
             }
         }
         ColorRasterImage { width: w, height: h, rgb }
+    }
+
+    #[test]
+    fn multicolor_does_not_silently_drop_complex_layers() {
+        let mut img = ColorRasterImage { width: 360, height: 360, rgb: vec![255; 360*360*3] };
+        for y in 2..358 {
+            for x in 2..358 {
+                let i = (y*360+x)*3;
+                if x < 320 && x % 2 == 0 {
+                    img.rgb[i..i+3].copy_from_slice(&[0,0,180]);
+                } else if x > 330 {
+                    img.rgb[i..i+3].copy_from_slice(&[180,0,0]);
+                }
+            }
+        }
+        let result = trace_color_image(&img, &ColorTraceOptions::default());
+        assert!(result.is_err(), "partial drawing returned");
+        assert!(format!("{:#}",result.unwrap_err()).contains("100000 edges"));
+    }
+
+    #[test]
+    fn multicolor_hole_fill_never_covers_another_color() {
+        let mut img = test_two_color_image();
+        let i = (8*24+6)*3;
+        img.rgb[i..i+3].copy_from_slice(&[30,70,220]);
+        let mut options = ColorTraceOptions::default();
+        options.trace.fill_holes_pixels = 1;
+        let layers = trace_color_image(&img,&options).unwrap();
+        assert_eq!(layers.iter().map(|l| l.pixel_count).sum::<usize>(),140);
+        assert_eq!(layers.iter().filter(|l|l.trace.region.contains([6.5*20./24.,7.5*20./24.])).count(),1);
+        img.rgb[i..i+3].fill(255);
+        let filled = trace_color_image(&img,&options).unwrap();
+        assert_eq!(filled.iter().map(|l|l.pixel_count).sum::<usize>(),140);
+        options.ignore_background = false;
+        let all = trace_color_image(&img,&options).unwrap();
+        assert_eq!(all.iter().map(|l|l.pixel_count).sum::<usize>(),24*16);
+    }
+
+    #[test]
+    fn multicolor_can_skip_only_despeckled_layers() {
+        let mut img = test_two_color_image();
+        img.rgb[75..78].copy_from_slice(&[0,255,0]);
+        let mut options = ColorTraceOptions::default();
+        options.trace.remove_specks_pixels = 1;
+        assert_eq!(trace_color_image(&img,&options).unwrap().len(),2);
     }
 
     #[test]

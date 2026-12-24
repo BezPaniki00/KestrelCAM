@@ -179,7 +179,7 @@ pub fn trace_image_with_preview(
         mask,
         pixels.visible.as_deref(),
         options,
-    )
+    )?.ok_or_else(|| anyhow::anyhow!("Image threshold produced no filled regions"))
 }
 
 pub(super) fn trace_mask(
@@ -188,7 +188,7 @@ pub(super) fn trace_mask(
     mut mask: Vec<bool>,
     visible: Option<&[bool]>,
     options: &TraceOptions,
-) -> Result<TraceResult> {
+) -> Result<Option<TraceResult>> {
     let removed = filter_components(
         &mut mask,
         width,
@@ -206,10 +206,9 @@ pub(super) fn trace_mask(
         visible,
     );
     let black_pixels = mask.iter().filter(|v| **v).count();
-    ensure!(
-        black_pixels > 0,
-        "Image threshold produced no filled regions"
-    );
+    if black_pixels == 0 {
+        return Ok(None);
+    }
     let w = width as i32;
     let h = height as i32;
     let black = |x: i32, y: i32| {
@@ -301,7 +300,7 @@ pub(super) fn trace_mask(
             .collect::<Result<Vec<_>>>()?;
         (paths,region)
     };
-    Ok(TraceResult {
+    Ok(Some(TraceResult {
         frame_selected,
         curves_fallback,
         paths,
@@ -309,7 +308,7 @@ pub(super) fn trace_mask(
         black_pixels,
         removed_pixels: removed,
         filled_pixels: filled,
-    })
+    }))
 }
 // A hole can meet the exterior at a single pixel-grid corner. The edge walk
 // then revisits that vertex. Split it into simple rings instead of inventing

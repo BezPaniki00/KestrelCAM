@@ -76,7 +76,7 @@ from OCP.XCAFDoc import XCAFDoc_DocumentTool, XCAFDoc_ColorGen
 from OCP.TDocStd import TDocStd_Document
 from OCP.TCollection import TCollection_ExtendedString
 from OCP.TDataStd import TDataStd_Name
-from OCP.Quantity import Quantity_Color, Quantity_TOC_RGB
+from OCP.Quantity import Quantity_Color, Quantity_TOC_sRGB
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
 
 doc = TDocStd_Document(TCollection_ExtendedString("MDTV-XCAF"))
@@ -85,7 +85,7 @@ ct = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
 box = BRepPrimAPI_MakeBox(10.0, 20.0, 5.0).Shape()
 lbl = st.AddShape(box, False)
 TDataStd_Name.Set_s(lbl, TCollection_ExtendedString("KestrelBlock"))
-ct.SetColor(lbl, Quantity_Color(220/255.0, 100/255.0, 30/255.0, Quantity_TOC_RGB), XCAFDoc_ColorGen)
+ct.SetColor(lbl, Quantity_Color(220/255.0, 100/255.0, 30/255.0, Quantity_TOC_sRGB), XCAFDoc_ColorGen)
 w = STEPCAFControl_Writer()
 w.SetNameMode(True)
 w.SetColorMode(True)

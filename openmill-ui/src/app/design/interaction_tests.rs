@@ -393,9 +393,33 @@ fn bezier_fit_and_templates_and_multicolor_trace_ui_integration() {
 
     app.design.color_trace_count = 3;
     app.design.color_trace_ignore_bg = true;
+    app.design.trace.width_mm = 0.48;
     let created = app.import_multicolor_trace(&bmp_path).unwrap();
     assert_eq!(created, 2);
     assert_eq!(app.design.selected.len(), 2);
+    let area = app.job.vectors.region(&app.design.selected).unwrap().area();
+    assert!((area - 140. * 0.02_f64.powi(2)).abs() < 1e-8, "area {area}");
+    let file = dir.path().join("color-layers.omp");
+    crate::bundle::save_bundle(&file, &app.job, None).unwrap();
+    let reopened = crate::bundle::load_bundle(&file).unwrap().job;
+    let svg = String::from_utf8(reopened.vectors.export_drawing(
+        openmill_core::geometry2d::export::DrawingFormat::Svg, None,
+    ).unwrap()).unwrap();
+    for color in ["#dc1e1e", "#1e46dc"] {
+        assert!(svg.contains(color), "lost layer color {color}");
+    }
+    let before = app.job.vectors.entities.len();
+    let layers = app.job.vectors.layers.len();
+    let selected = app.design.selected.clone();
+    let square = Path2::rectangle(0.,0.,1.,1.).unwrap();
+    for _ in before..9999 {
+        app.job.vectors.add("limit", vec![square.clone()]);
+    }
+    assert!(app.import_multicolor_trace(&bmp_path).is_err());
+    assert_eq!(app.job.vectors.entities.len(), 9999);
+    assert_eq!(app.job.vectors.layers.len(), layers);
+    assert_eq!(app.design.selected, selected);
+    app.job.vectors.entities.truncate(before);
 }
 
 #[test]
@@ -446,10 +470,18 @@ fn relief_ops_rapid_optimizer_laser_raster_and_joint_dynamics_ui_acceptance() {
         make_tp("B", 100.0, -1.0),
         make_tp("C", 4.0, -1.0),
     ]);
+    app.toolpaths.push(Vec::new());
+    app.selected_op = Some(1);
+    app.action_optimize_selected_toolpaths();
+    assert_eq!(app.toolpaths[0].len(), 3);
+    app.toolpaths.pop();
     app.selected_op = Some(0);
     app.action_optimize_selected_toolpaths();
     assert_eq!(app.toolpaths[0].len(), 1);
     assert!(app.log.iter().any(|l| l.contains("G0")));
+    app.toolpaths[0] = vec![make_tp("First", 0., -1.), make_tp("Second", 4., -1.)];
+    app.action_optimize_selected_toolpaths();
+    assert_eq!(app.toolpaths[0].len(), 2, "equal length must preserve the original");
 
     // 2. Laser Raster Image UI rendering & dispatch.
     let img = openmill_core::RasterImage {
@@ -519,4 +551,124 @@ fn relief_ops_rapid_optimizer_laser_raster_and_joint_dynamics_ui_acceptance() {
     app.toolpaths[0] = vec![rotary_tp];
     let _ = app.verify_paths();
     assert!(app.log.iter().any(|l| l.contains("A/C") || l.contains("Verif")));
+}
+
+#[test]
+fn two_sided_flip_dowels_tiling_mesh_repair_and_e14_wrap_ui_acceptance() {
+    use nalgebra::{Point3, Vector3};
+    use openmill_core::{MoveType, OperationType, StockShape, Toolpath, ToolpathPoint, WorkpieceModel, WrapAxis};
+    use parry3d::shape::TriMesh;
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.job.stock = openmill_core::StockDef::FixedBox {
+        width: 120.0,
+        depth: 80.0,
+        height: 12.0,
+    };
+
+    // 1. Registration dowels & two-sided flip.
+    let rect_id = app
+        .add_design_paths("Part", vec![Path2::rectangle(10.0, 10.0, 20.0, 15.0).unwrap()])
+        .unwrap();
+    app.design.selected = vec![rect_id];
+    let dowels = app.action_add_registration_dowels().unwrap();
+    assert_eq!(dowels, 4);
+    assert!(app.job.vectors.layers.iter().any(|l| l.name == "Dowels"));
+    app.design.selected = vec![app.job.vectors.entities[0].id.clone()];
+    let flipped = app.action_flip_selected_back_side().unwrap();
+    assert_eq!(flipped, 1);
+    assert!(app.job.vectors.layers.iter().any(|l| l.name == "Back Side"));
+    let back_ent = app.job.vectors.entities.last().unwrap();
+    let p_top = back_ent.transform.apply(back_ent.paths[0].start);
+    assert!((p_top[1] + 10.0).abs() < 1e-6, "expected mirrored Y=-10, got {}", p_top[1]);
+
+    // 2. 3D Mesh repair on unindexed + flipped-triangle box.
+    let pts = [
+        Point3::new(0.0_f32, 0.0, 0.0),
+        Point3::new(10.0, 0.0, 0.0),
+        Point3::new(10.0, 10.0, 0.0),
+        Point3::new(0.0, 10.0, 0.0),
+        Point3::new(0.0, 0.0, 5.0),
+        Point3::new(10.0, 0.0, 5.0),
+        Point3::new(10.0, 10.0, 5.0),
+        Point3::new(0.0, 10.0, 5.0),
+    ];
+    let tris = [
+        [0, 1, 2], [0, 3, 2], [4, 5, 6], [4, 6, 7],
+        [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6],
+        [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5],
+    ];
+    let mut soup_v = Vec::new();
+    let mut soup_i = Vec::new();
+    for [a, b, c] in tris {
+        let base = soup_v.len() as u32;
+        soup_v.push(pts[a]);
+        soup_v.push(pts[b]);
+        soup_v.push(pts[c]);
+        soup_i.push([base, base + 1, base + 2]);
+    }
+    app.model = Some(WorkpieceModel::new(
+        TriMesh::new(soup_v, soup_i),
+        StockShape::BoundingBox { margin: Vector3::new(2.0, 2.0, 2.0) },
+    ));
+    let report = app.action_repair_model_mesh().unwrap();
+    assert!(!report.before.is_watertight);
+    assert!(report.after.is_watertight);
+    assert!((report.after.signed_volume_mm3 - 500.0).abs() < 1e-3);
+
+    // 3. Toolpath tiling across 400 mm path.
+    let mut long_tp = Toolpath::new(1, OperationType::Contour, "LongPass");
+    long_tp.points.push(ToolpathPoint::rapid(Point3::new(0.0, 0.0, 10.0)));
+    long_tp.points.push(ToolpathPoint {
+        position: Point3::new(0.0, 0.0, -1.0),
+        orientation: Vector3::z_axis(),
+        feed_rate: 500.0,
+        move_type: MoveType::LeadIn,
+    });
+    long_tp.points.push(ToolpathPoint {
+        position: Point3::new(400.0, 0.0, -1.0),
+        orientation: Vector3::z_axis(),
+        feed_rate: 500.0,
+        move_type: MoveType::Linear,
+    });
+    long_tp.points.push(ToolpathPoint::retract(Point3::new(400.0, 0.0, 10.0)));
+    app.job.operations.push(
+        serde_json::from_value(serde_json::json!({
+            "name": "TileOp",
+            "tool_id": 1,
+            "strategy": "2D Profile",
+            "params": openmill_core::Profile2DParams::default(),
+            "spindle_speed": 10000.0,
+            "enabled": true
+        }))
+        .unwrap(),
+    );
+    app.toolpaths.push(vec![long_tp]);
+    app.selected_op = Some(0);
+    app.tile_size_mm = 150.0;
+    let tile_count = app.action_tile_selected_toolpath().unwrap();
+    assert!(tile_count >= 3, "expected >= 3 tiles, got {tile_count}");
+
+    // 4. Rotary cylinder wrap transforms orientation onto radial vectors.
+    let mut wrap_tp = Toolpath::new(1, OperationType::Contour, "WrapPass");
+    wrap_tp.points.push(ToolpathPoint::rapid(Point3::new(0.0, 0.0, 10.0)));
+    wrap_tp.points.push(ToolpathPoint {
+        position: Point3::new(0.0, 0.0, -1.0),
+        orientation: Vector3::z_axis(),
+        feed_rate: 400.0,
+        move_type: MoveType::LeadIn,
+    });
+    wrap_tp.points.push(ToolpathPoint {
+        position: Point3::new(0.0, 20.0, -1.0),
+        orientation: Vector3::z_axis(),
+        feed_rate: 400.0,
+        move_type: MoveType::Linear,
+    });
+    wrap_tp.points.push(ToolpathPoint::retract(Point3::new(0.0, 20.0, 10.0)));
+    app.toolpaths[0] = vec![wrap_tp];
+    assert_eq!(app.action_wrap_cylinder_selected(30.0, WrapAxis::AroundX).unwrap(), 1);
+    assert!(app.toolpaths[0][0]
+        .points
+        .iter()
+        .any(|p| p.move_type.is_cutting() && p.orientation.y.abs() > 0.1));
 }

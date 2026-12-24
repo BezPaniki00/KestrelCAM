@@ -69,7 +69,7 @@ def _xcaf_load(source):
     """
     from OCP.BRep import BRep_Builder
     from OCP.IFSelect import IFSelect_RetDone
-    from OCP.Quantity import Quantity_Color
+    from OCP.Quantity import Quantity_Color, Quantity_TOC_sRGB
     from OCP.STEPCAFControl import STEPCAFControl_Reader
     from OCP.TCollection import TCollection_ExtendedString
     from OCP.TDataStd import TDataStd_Name
@@ -119,11 +119,13 @@ def _xcaf_load(source):
         qc = Quantity_Color()
         for kind in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen, XCAFDoc_ColorCurv):
             if ct.GetColor(sh, kind, qc):
-                return [
-                    max(0, min(255, int(round(qc.Red() * 255.0)))),
-                    max(0, min(255, int(round(qc.Green() * 255.0)))),
-                    max(0, min(255, int(round(qc.Blue() * 255.0)))),
-                ]
+                # Color32 expects display sRGB, not linear OCCT components.
+                return [max(0, min(255, round(v * 255))) for v in qc.Values(Quantity_TOC_sRGB)]
+        if not sh.Location().IsIdentity():
+            unlocated = sh.Located(TopLoc_Location())
+            for kind in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen, XCAFDoc_ColorCurv):
+                if ct.GetColor(unlocated, kind, qc):
+                    return [max(0, min(255, round(v * 255))) for v in qc.Values(Quantity_TOC_sRGB)]
         return None
 
     # Record (name, color) keyed by TopoDS_Shape hash/IsSame lookup list.
