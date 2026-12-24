@@ -2459,7 +2459,9 @@ impl OpenMillApp {
         if !self.relief_history.undo(&mut hf)? {
             return Ok(false);
         }
+        let was_sculpting = self.sculpt_mode;
         self.apply_relief_model(hf, true)?;
+        self.sculpt_mode = was_sculpting;
         Ok(true)
     }
 
@@ -2470,7 +2472,9 @@ impl OpenMillApp {
         if !self.relief_history.redo(&mut hf)? {
             return Ok(false);
         }
+        let was_sculpting = self.sculpt_mode;
         self.apply_relief_model(hf, true)?;
+        self.sculpt_mode = was_sculpting;
         Ok(true)
     }
 

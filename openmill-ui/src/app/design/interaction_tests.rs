@@ -1204,3 +1204,180 @@ fn commands_step_tree_and_tool_library_ui_acceptance() {
         app.show_tools_tab(ctx);
     });
 }
+
+#[test]
+fn keyboard_shortcuts_2d_and_3d_work_and_respect_locks_and_sculpt_history() {
+    use parry3d::math::Point as PPoint;
+    use parry3d::shape::TriMesh;
+
+    let press = |app: &mut OpenMillApp, ctx: &egui::Context, key: egui::Key, ctrl: bool, shift: bool| {
+        let modifiers = Modifiers {
+            ctrl,
+            shift,
+            ..Default::default()
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 600.0))),
+            modifiers,
+            events: vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.handle_shortcuts(ctx);
+        });
+    };
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    let ctx = egui::Context::default();
+
+    // 2D Mode shortcuts
+    app.active_tab = AppTab::Design;
+    let hidden_id = app.ensure_named_layer("Hidden", [100, 100, 100]);
+    app.job.vectors.layers.iter_mut().find(|l| l.id == hidden_id).unwrap().visible = false;
+    let vis_rect = Path2::polyline(vec![[0., 0.], [10., 0.], [10., 10.], [0., 10.]], true).unwrap();
+    let vis_id = app.job.vectors.add("Visible", vec![vis_rect.clone()]);
+    let hidden_ent_id = app.job.vectors.add("HiddenObj", vec![vis_rect]);
+    app.job.vectors.entities.last_mut().unwrap().layer_id = hidden_id;
+    app.history.reset(&app.job);
+
+    // Ctrl+A selects visible only
+    press(&mut app, &ctx, egui::Key::A, true, false);
+    assert_eq!(app.design.selected, vec![vis_id.clone()]);
+
+    // Ctrl+C + Ctrl+V doubles visible entity
+    press(&mut app, &ctx, egui::Key::C, true, false);
+    press(&mut app, &ctx, egui::Key::V, true, false);
+    assert_eq!(app.job.vectors.entities.len(), 3);
+    assert_ne!(app.design.selected[0], vis_id);
+
+    // Ctrl+D duplicates selected
+    press(&mut app, &ctx, egui::Key::D, true, false);
+    assert_eq!(app.job.vectors.entities.len(), 4);
+
+    // Ctrl+A (3 visible) -> Ctrl+G groups -> Ctrl+Shift+G ungroups
+    press(&mut app, &ctx, egui::Key::A, true, false);
+    assert_eq!(app.design.selected.len(), 3);
+    press(&mut app, &ctx, egui::Key::G, true, false);
+    assert_eq!(app.job.vectors.groups.len(), 1);
+    press(&mut app, &ctx, egui::Key::G, true, true);
+    assert!(app.job.vectors.groups.is_empty());
+
+    // Delete removes selected visible entities (hidden stays)
+    press(&mut app, &ctx, egui::Key::Delete, false, false);
+    assert_eq!(app.job.vectors.entities.len(), 1);
+    assert_eq!(app.job.vectors.entities[0].name, "HiddenObj");
+
+    // Ctrl+Shift+A deselects; F fits 2D canvas
+    app.design.selected = vec![hidden_ent_id];
+    app.design.fit = false;
+    press(&mut app, &ctx, egui::Key::A, true, true);
+    assert!(app.design.selected.is_empty());
+    press(&mut app, &ctx, egui::Key::F, false, false);
+    assert!(app.design.fit);
+
+    // Ctrl+Z undoes back to baseline (2 entities: Visible + HiddenObj)
+    app.history.frame(&app.job);
+    press(&mut app, &ctx, egui::Key::Z, true, false);
+    assert_eq!(app.job.vectors.entities.len(), 2);
+
+    // 3D Mode: model transform copy/reset/paste
+    app.active_tab = AppTab::Setup;
+    let verts = vec![
+        PPoint::new(-5., -5., 0.),
+        PPoint::new(5., -5., 0.),
+        PPoint::new(5., 5., 5.),
+    ];
+    app.model = Some(WorkpieceModel::new(
+        TriMesh::new(verts, vec![[0, 1, 2]]),
+        StockShape::BoundingBox {
+            margin: nalgebra::Vector3::zeros(),
+        },
+    ));
+    app.apply_model_transform([12.0, -4.0, 3.0], [0.0, 0.0, 45.0], [2.0, 1.5, 1.0]);
+    press(&mut app, &ctx, egui::Key::C, true, false);
+    press(&mut app, &ctx, egui::Key::Num0, true, false);
+    assert_eq!(app.job.model_position, [0.0; 3]);
+    assert_eq!(app.job.model_scale, [1.0; 3]);
+    press(&mut app, &ctx, egui::Key::V, true, false);
+    assert_eq!(app.job.model_position, [12.0, -4.0, 3.0]);
+    assert_eq!(app.job.model_rotation_deg, [0.0, 0.0, 45.0]);
+    assert_eq!(app.job.model_scale, [2.0, 1.5, 1.0]);
+
+    // 3D Mode: fixtures Ctrl+D, Ctrl+X, Ctrl+V, Delete
+    app.job.fixtures.push(openmill_core::Fixture::new_box("Clamp", [5.0, 5.0, 4.0], [0.0, 0.0, 4.0]));
+    app.selected_fixture = Some(0);
+    press(&mut app, &ctx, egui::Key::D, true, false);
+    assert_eq!(app.job.fixtures.len(), 2);
+    assert!((app.job.fixtures[1].position[0] - 10.0).abs() < 1e-6);
+    press(&mut app, &ctx, egui::Key::X, true, false);
+    assert_eq!(app.job.fixtures.len(), 1);
+    press(&mut app, &ctx, egui::Key::V, true, false);
+    assert_eq!(app.job.fixtures.len(), 2);
+    press(&mut app, &ctx, egui::Key::Delete, false, false);
+    assert_eq!(app.job.fixtures.len(), 1);
+
+    // 3D Mode: operations Ctrl+C, Ctrl+V, Delete
+    app.active_tab = AppTab::Manufacturing;
+    let op: Operation = serde_json::from_value(serde_json::json!({
+        "name": "Op1",
+        "tool_id": 1,
+        "strategy": "2D Profile",
+        "params": {},
+        "spindle_speed": 10000.0,
+        "enabled": true
+    }))
+    .unwrap();
+    app.job.operations.push(op);
+    app.toolpaths.push(vec![]);
+    app.selected_op = Some(0);
+    press(&mut app, &ctx, egui::Key::C, true, false);
+    press(&mut app, &ctx, egui::Key::V, true, false);
+    assert_eq!(app.job.operations.len(), 2);
+    assert_eq!(app.toolpaths.len(), 2);
+    assert_ne!(app.job.operations[0].id, app.job.operations[1].id);
+    press(&mut app, &ctx, egui::Key::Delete, false, false);
+    assert_eq!(app.job.operations.len(), 1);
+    assert_eq!(app.toolpaths.len(), 1);
+
+    // 3D Camera views & Simulation Space
+    app.view_mode = ViewMode::Simulation;
+    app.sim_playing = false;
+    press(&mut app, &ctx, egui::Key::Num7, false, false);
+    assert!(app.camera.elevation > 1.5);
+    press(&mut app, &ctx, egui::Key::Num1, false, false);
+    assert!((app.camera.elevation - 0.5).abs() < 1e-3);
+    press(&mut app, &ctx, egui::Key::Space, false, false);
+    assert!(app.sim_playing);
+
+    // Sculpt relief delta Undo / Redo via Ctrl+Z / Ctrl+Y
+    let mut hf = openmill_core::Heightfield {
+        cols: 16,
+        rows: 16,
+        origin: [0.0, 0.0],
+        pixel_size_mm: 1.0,
+        z: vec![1.0; 16 * 16],
+    };
+    let z0 = hf.z.clone();
+    let d = openmill_core::apply_sculpt_brush_with_delta(
+        &mut hf,
+        openmill_core::SculptBrushKind::Raise,
+        [8.0, 8.0],
+        4.0,
+        1.0,
+    )
+    .unwrap();
+    let z1 = hf.z.clone();
+    app.relief_history.record(d);
+    app.active_heightfield = Some(hf);
+    app.sculpt_mode = true;
+    press(&mut app, &ctx, egui::Key::Z, true, false);
+    assert_eq!(app.active_heightfield.as_ref().unwrap().z, z0);
+    press(&mut app, &ctx, egui::Key::Y, true, false);
+    assert_eq!(app.active_heightfield.as_ref().unwrap().z, z1);
+}

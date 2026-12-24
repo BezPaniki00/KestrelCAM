@@ -98,8 +98,8 @@ impl OpenMillApp {
                         if ui
                             .button(tr(
                                 lang,
-                                "Otwórz paczkę (.omp)...",
-                                "Open Project (.omp)...",
+                                "Otwórz paczkę (.omp)...  (Ctrl+O)",
+                                "Open Project (.omp)...  (Ctrl+O)",
                             ))
                             .clicked()
                         {
@@ -109,8 +109,8 @@ impl OpenMillApp {
                         if ui
                             .button(tr(
                                 lang,
-                                "Zapisz paczkę (.omp)...",
-                                "Save Project (.omp)...",
+                                "Zapisz paczkę (.omp)...  (Ctrl+S)",
+                                "Save Project (.omp)...  (Ctrl+S)",
                             ))
                             .clicked()
                         {
@@ -213,11 +213,35 @@ impl OpenMillApp {
                             self.history.can_redo(),
                             egui::Button::new(tr(lang, "Ponów", "Redo")),
                         )
-                        .on_hover_text("Ctrl+Y")
+                        .on_hover_text("Ctrl+Y / Ctrl+Shift+Z")
                         .clicked()
                     {
                         self.step_history(true);
                     }
+                    ui.menu_button(tr(lang, "⌨ Skróty", "⌨ Shortcuts"), |ui| {
+                        ui.set_min_width(300.0);
+                        ui.strong(tr(lang, "Globalne", "Global"));
+                        ui.monospace(tr(lang, "Ctrl+Z / Ctrl+Y   Cofnij / Ponów", "Ctrl+Z / Ctrl+Y   Undo / Redo"));
+                        ui.monospace(tr(lang, "Ctrl+S / Ctrl+O   Zapisz / Otwórz .omp", "Ctrl+S / Ctrl+O   Save / Open .omp"));
+                        ui.monospace(tr(lang, "Ctrl+Shift+S / O  Zapisz / Otwórz .json", "Ctrl+Shift+S / O  Save / Open .json"));
+                        ui.separator();
+                        ui.strong(tr(lang, "Tryb 2D (Projekt)", "2D Mode (Design)"));
+                        ui.monospace(tr(lang, "Ctrl+A / +Shift   Zaznacz / Odznacz", "Ctrl+A / +Shift   Select / Deselect"));
+                        ui.monospace(tr(lang, "Ctrl+C / X / V    Kopiuj / Wytnij / Wklej", "Ctrl+C / X / V    Copy / Cut / Paste"));
+                        ui.monospace(tr(lang, "Ctrl+D / Del      Duplikuj / Usuń", "Ctrl+D / Del      Duplicate / Delete"));
+                        ui.monospace(tr(lang, "Ctrl+G / +Shift   Grupuj / Rozgrupuj", "Ctrl+G / +Shift   Group / Ungroup"));
+                        ui.monospace(tr(lang, "M / S / R / Esc   Przesuń / Skaluj / Obróć", "M / S / R / Esc   Move / Scale / Rotate"));
+                        ui.monospace(tr(lang, "F / Home          Dopasuj widok 2D", "F / Home          Fit 2D view"));
+                        ui.separator();
+                        ui.strong(tr(lang, "Tryb 3D (Widok / CAM)", "3D Mode (Viewport / CAM)"));
+                        ui.monospace(tr(lang, "Ctrl+C / X / V    Schowek (mocow./op./model)", "Ctrl+C / X / V    Clipboard (fixt./op./model)"));
+                        ui.monospace(tr(lang, "Ctrl+D / Del      Duplikuj / Usuń obiekt", "Ctrl+D / Del      Duplicate / Delete"));
+                        ui.monospace(tr(lang, "Ctrl+0            Reset transformacji 3D", "Ctrl+0            Reset 3D transform"));
+                        ui.monospace(tr(lang, "M / S / R / Esc   Gizmo 3D", "M / S / R / Esc   3D Gizmo"));
+                        ui.monospace(tr(lang, "F / Home          Dopasuj kamerę 3D", "F / Home          Fit 3D camera"));
+                        ui.monospace(tr(lang, "1 / 7 / 3 / 5     Iso / Góra / Przód / Prawa", "1 / 7 / 3 / 5     Iso / Top / Front / Right"));
+                        ui.monospace(tr(lang, "Space             Start / Pauza symulacji", "Space             Play / Pause simulation"));
+                    });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let next = match lang {

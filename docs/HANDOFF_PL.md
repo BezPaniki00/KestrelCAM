@@ -1,5 +1,20 @@
 # KestrelCAM (baza: OpenMill) • przekazanie projektu 24.12.2026
 
+**Skróty klawiszowe 2D, 3D i globalne + schowek 3D + poprawka `sculpt_mode` przy Cofnij/Ponów reliefu (24.12.2026)**
+
+- `openmill-ui`: **114 zaliczonych, 0 błędów, 11 pominiętych** (+1 nowy test: `keyboard_shortcuts_2d_and_3d_work_and_respect_locks_and_sculpt_history`); łącznie z niezmienionymi `openmill-core`/`post`/`sim` z `f1cbadc`: **753 zaliczonych, 0 błędów, 23 pominiętych** (STEP/OCP **10/10**, GPU Vulkan **9/9**).
+- `cargo check --workspace --all-targets --locked`: **0 ostrzeżeń**.
+- `cargo clippy --workspace --all-targets --locked -- -A clippy::all -W clippy::correctness -W clippy::suspicious`: **0 ostrzeżeń**.
+- `cargo build --release --locked -p openmill-ui`: **OK** (1 min 04 s).
+- `scripts/package-windows.ps1 -SkipBuild -AuditOnly`: **Verified 74 files in 15 418 116 bytes**.
+- Zrealizowane zmiany:
+  1. **Moduł skrótów (`openmill-ui/src/app/shortcuts.rs`, `mod.rs`)**:
+     - Globalne: `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` (podczas rzeźbienia automatycznie trafiają w `relief_history`!), `Ctrl+S` / `Ctrl+O` (`.omp`), `Ctrl+Shift+S` / `Ctrl+Shift+O` (`.json`). Wszystkie skróty poza Undo/Redo są blokowane, gdy `ctx.wants_keyboard_input()` (nie psują pisania w polach tekstowych/liczbowych).
+     - Tryb **2D** (`Design`): `Ctrl+A` (tylko widoczne warstwy), `Ctrl+Shift+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+D`, `Ctrl+G`, `Ctrl+Shift+G`, `Del`/`Backspace`, `F`/`Home`, plus wcześniejsze `M`/`S`/`R`/`Esc`.
+     - Tryb **3D** (`Setup`/`Sculpt`/`Manufacturing`/`Simulate`): `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` / `Del` (schowek 3D dla mocowań, operacji CAM oraz transformacji modelu 3D), `Ctrl+0` (reset transformacji), `Ctrl+A` (dopasuj model / wybierz mocowanie), `F`/`Home` (dopasuj kamerę), `1`/`7`/`3`/`5` (Iso/Góra/Przód/Prawa), `Space` (start/pauza symulacji), plus wcześniejsze `M`/`S`/`R`/`Esc`.
+  2. **Podpowiedzi i ściągawka (`menu.rs`, `design/objects.rs`)**: dodano dwujęzyczne menu **„⌨ Skróty”** w nagłówku oraz podpowiedzi klawiszowe w menu Plik i na przyciskach obiektów 2D.
+  3. **Poprawka błędu w rzeźbieniu (`sidebar.rs`)**: `action_relief_undo()` i `action_relief_redo()` zachowują teraz `self.sculpt_mode`, dzięki czemu `Ctrl+Y` po `Ctrl+Z` poprawnie ponawia pociągnięcie pędzla zamiast przełączać się na historię `Job`.
+
 **Realizacja E1.1 (stabilne ID maszyn i materiałów), E3.4 (interaktywne Drzewo STEP z AABB i fokusem kamery), E15B.1 (panel deklaratywnej automatyzacji JSON) oraz testy akceptacyjne E2.4/E10.4 (24.12.2026)**
 
 - `cargo test`: **752 zaliczonych, 0 błędów, 23 pominiętych** (`openmill-core` 518+1+4+4+1 doc, `openmill-post` 53+55, `openmill-sim` 3, `openmill-ui` 113; +3 nowe testy: `machine_identity_lookup_slug_fallback_and_duplicate_rejection`, `step_solid_aabb_tracks_distinct_solids_and_transforms`, `commands_step_tree_and_tool_library_ui_acceptance`).

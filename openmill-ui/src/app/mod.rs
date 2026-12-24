@@ -9,6 +9,7 @@ mod logo;
 mod menu;
 mod panels;
 mod projection_face;
+mod shortcuts;
 mod sidebar;
 mod smoke;
 mod strategy_params;
@@ -234,6 +235,8 @@ pub struct OpenMillApp {
     /// Declarative JSON command script panel state (E15B).
     command_script_text: String,
     command_script_status: Option<String>,
+    /// Internal clipboard for 3D fixtures, operations, or model transform (Ctrl+C/X/V).
+    clipboard_3d: Option<shortcuts::Clipboard3D>,
 }
 
 #[derive(Debug, Clone)]
@@ -544,6 +547,7 @@ impl OpenMillApp {
             uv_max_stretch: 4.0,
             command_script_text: String::new(),
             command_script_status: None,
+            clipboard_3d: None,
             job,
             model: None,
             toolpaths: Vec::new(),
@@ -655,28 +659,7 @@ impl eframe::App for OpenMillApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         }
-        // Global undo/redo shortcuts. Consume before egui's TextEdit gets the
-        // event so Ctrl+Z works even when a numeric field is focused.
-        let (do_undo, do_redo) = ctx.input_mut(|i| {
-            let undo = i.consume_shortcut(&egui::KeyboardShortcut::new(
-                egui::Modifiers::CTRL,
-                egui::Key::Z,
-            ));
-            let redo = i.consume_shortcut(&egui::KeyboardShortcut::new(
-                egui::Modifiers::CTRL,
-                egui::Key::Y,
-            )) || i.consume_shortcut(&egui::KeyboardShortcut::new(
-                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
-                egui::Key::Z,
-            ));
-            (undo, redo)
-        });
-        if do_undo {
-            self.step_history(false);
-        }
-        if do_redo {
-            self.step_history(true);
-        }
+        self.handle_shortcuts(ctx);
 
         let replay_caught_up = self.pending_voxel_replay.is_none()
             && (self.sim_op_idx != self.selected_op

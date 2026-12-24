@@ -51,6 +51,7 @@ impl OpenMillApp {
                         editable && full,
                         egui::Button::new(tr(lang, "Grupuj", "Group")),
                     )
+                    .on_hover_text("Ctrl+G")
                     .clicked()
             {
                 groups.retain(|g| !g.iter().any(|m| selection.contains(m)));
@@ -62,12 +63,14 @@ impl OpenMillApp {
                         editable && full,
                         egui::Button::new(tr(lang, "Rozgrupuj", "Ungroup")),
                     )
+                    .on_hover_text("Ctrl+Shift+G")
                     .clicked()
             {
                 groups.retain(|g| !g.iter().any(|m| selection.contains(m)));
             }
             if ui
                 .add_enabled(selected, egui::Button::new(tr(lang, "Kopiuj", "Copy")))
+                .on_hover_text("Ctrl+C")
                 .clicked()
             {
                 let r = self.copy_objects();
@@ -75,6 +78,7 @@ impl OpenMillApp {
             }
             if ui
                 .add_enabled(editable, egui::Button::new(tr(lang, "Wytnij", "Cut")))
+                .on_hover_text("Ctrl+X")
                 .clicked()
             {
                 let r = self.remove_objects(true);
@@ -84,8 +88,8 @@ impl OpenMillApp {
                 .add_enabled(can_paste, egui::Button::new(tr(lang, "Wklej", "Paste")))
                 .on_hover_text(tr(
                     lang,
-                    "Wklej na bieżącej warstwie w tym samym położeniu.",
-                    "Paste in place on the active layer.",
+                    "Wklej na bieżącej warstwie w tym samym położeniu (Ctrl+V).",
+                    "Paste in place on the active layer (Ctrl+V).",
                 ))
                 .clicked()
             {
@@ -97,6 +101,7 @@ impl OpenMillApp {
                     editable,
                     egui::Button::new(tr(lang, "Usuń zaznaczone", "Delete selected")),
                 )
+                .on_hover_text("Del")
                 .clicked()
             {
                 let r = self.remove_objects(false);
@@ -123,7 +128,85 @@ impl OpenMillApp {
         });
     }
 
-    fn copy_objects(&mut self) -> Result<()> {
+    pub(in crate::app) fn select_all_visible_2d(&mut self) {
+        self.design.selected = self
+            .job
+            .vectors
+            .entities
+            .iter()
+            .filter(|e| {
+                !self
+                    .job
+                    .vectors
+                    .layers
+                    .iter()
+                    .any(|l| l.id == e.layer_id && !l.visible)
+            })
+            .map(|e| e.id.clone())
+            .collect();
+    }
+
+    pub(in crate::app) fn duplicate_objects(&mut self) -> Result<()> {
+        self.copy_objects()?;
+        self.paste_objects()
+    }
+
+    pub(in crate::app) fn group_selected_2d(&mut self) {
+        let selection = &self.design.selected;
+        if selection.len() < 2 {
+            return;
+        }
+        let editable = self.job.vectors.entities.iter().filter(|e| selection.contains(&e.id)).all(|e| {
+            self.job
+                .vectors
+                .layers
+                .iter()
+                .any(|l| l.id == e.layer_id && l.visible && !l.locked)
+        });
+        let full = self
+            .job
+            .vectors
+            .groups
+            .iter()
+            .filter(|g| g.iter().any(|m| selection.contains(m)))
+            .all(|g| g.iter().all(|m| selection.contains(m)));
+        if editable && full {
+            self.job
+                .vectors
+                .groups
+                .retain(|g| !g.iter().any(|m| selection.contains(m)));
+            self.job.vectors.groups.push(selection.clone());
+        }
+    }
+
+    pub(in crate::app) fn ungroup_selected_2d(&mut self) {
+        let selection = &self.design.selected;
+        if selection.is_empty() {
+            return;
+        }
+        let editable = self.job.vectors.entities.iter().filter(|e| selection.contains(&e.id)).all(|e| {
+            self.job
+                .vectors
+                .layers
+                .iter()
+                .any(|l| l.id == e.layer_id && l.visible && !l.locked)
+        });
+        let full = self
+            .job
+            .vectors
+            .groups
+            .iter()
+            .filter(|g| g.iter().any(|m| selection.contains(m)))
+            .all(|g| g.iter().all(|m| selection.contains(m)));
+        if editable && full {
+            self.job
+                .vectors
+                .groups
+                .retain(|g| !g.iter().any(|m| selection.contains(m)));
+        }
+    }
+
+    pub(in crate::app) fn copy_objects(&mut self) -> Result<()> {
         let items = self
             .job
             .vectors
@@ -154,7 +237,7 @@ impl OpenMillApp {
         };
         Ok(())
     }
-    fn paste_objects(&mut self) -> Result<()> {
+    pub(in crate::app) fn paste_objects(&mut self) -> Result<()> {
         let clip = &self.design.clipboard;
         ensure!(
             self.active_layer_editable()
@@ -189,7 +272,7 @@ impl OpenMillApp {
         self.design.fit = true;
         Ok(())
     }
-    fn remove_objects(&mut self, cut: bool) -> Result<()> {
+    pub(in crate::app) fn remove_objects(&mut self, cut: bool) -> Result<()> {
         let ids = &self.design.selected;
         for id in ids {
             let doc = &self.job.vectors;

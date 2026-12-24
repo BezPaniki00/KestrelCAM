@@ -1,7 +1,7 @@
 use super::Point2;
 
 #[derive(Default)]
-pub(super) struct Measure {
+pub(in crate::app) struct Measure {
     pub start: Option<Point2>,
     pub end: Option<Point2>,
 }

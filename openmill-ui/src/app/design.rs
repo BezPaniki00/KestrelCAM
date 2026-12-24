@@ -36,7 +36,7 @@ pub(super) struct DesignState {
     box_start: Option<egui::Pos2>,
     zoom: f64,
     pub(super) fit: bool,
-    edit_nodes: bool,
+    pub(super) edit_nodes: bool,
     node_drag: nodes::NodeDrag,
     inspection: Option<(String, Option<Point2>)>,
     snap_nodes: bool,
@@ -46,7 +46,7 @@ pub(super) struct DesignState {
     guide_vertical: bool,
     guide_mm: f64,
     show_dimensions: bool,
-    measure: Option<measure::Measure>,
+    pub(super) measure: Option<measure::Measure>,
     measure_inches: bool,
     size: [f64; 2],
     envelope: [Point2;4],
@@ -55,7 +55,7 @@ pub(super) struct DesignState {
     transform_input: transform::TransformInput,
     manip: manip::Manip2DState,
     simplify_tolerance: f64,
-    drawing: Option<Vec<Point2>>,
+    pub(super) drawing: Option<Vec<Point2>>,
     draft: drawing::DrawingTools,
     clipboard: objects::ObjectClipboard,
     source_image: Option<String>,
@@ -303,7 +303,7 @@ impl OpenMillApp {
         self.design.source_image = None;
         self.design.trace_preview = Default::default();
     }
-    fn design_result(&mut self, result: anyhow::Result<()>) {
+    pub(super) fn design_result(&mut self, result: anyhow::Result<()>) {
         self.design.error = result.err().map(|e| format!("{e:#}"));
     }
     fn active_layer_editable(&self) -> bool {
