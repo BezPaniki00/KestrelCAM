@@ -19,6 +19,7 @@ use super::{
 /// | Z travel | −150 mm … 0 mm |
 pub fn default_trunnion_config() -> MachineConfig {
     MachineConfig {
+        id: "hobby-ac-trunnion".into(),
         name: "Hobby A-C Trunnion".into(),
         axes: KinematicType::TableTable {
             a_axis: RotaryAxis {

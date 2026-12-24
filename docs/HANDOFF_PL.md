@@ -1,5 +1,21 @@
 # KestrelCAM (baza: OpenMill) • przekazanie projektu 24.12.2026
 
+**Realizacja E1.1 (stabilne ID maszyn i materiałów), E3.4 (interaktywne Drzewo STEP z AABB i fokusem kamery), E15B.1 (panel deklaratywnej automatyzacji JSON) oraz testy akceptacyjne E2.4/E10.4 (24.12.2026)**
+
+- `cargo test`: **752 zaliczonych, 0 błędów, 23 pominiętych** (`openmill-core` 518+1+4+4+1 doc, `openmill-post` 53+55, `openmill-sim` 3, `openmill-ui` 113; +3 nowe testy: `machine_identity_lookup_slug_fallback_and_duplicate_rejection`, `step_solid_aabb_tracks_distinct_solids_and_transforms`, `commands_step_tree_and_tool_library_ui_acceptance`).
+- Testy STEP / Open CASCADE (`step_import -- --ignored --test-threads=1 --quiet`): **10/10 zaliczonych**.
+- Testy sprzętowe GPU (Vulkan, `gpu_ -- --ignored --test-threads=1 --quiet`): **9/9 zaliczonych**.
+- `cargo check --workspace --all-targets --locked`: **0 ostrzeżeń**.
+- `cargo clippy --workspace --all-targets --locked -- -A clippy::all -W clippy::correctness -W clippy::suspicious`: **0 ostrzeżeń**.
+- `cargo build --release --locked -p openmill-ui`: **OK** (2 min 32 s).
+- `scripts/package-windows.ps1 -SkipBuild -AuditOnly` (Windows PowerShell 5.1): **Verified 74 files in 15 403 222 bytes**.
+- Zrealizowane zmiany:
+  1. **E1.1 (`openmill-core/src/kinematics/types.rs`, `default_machines.rs`, `machine.rs`, `material.rs`, `tabs.rs`)**: opcjonalne pole `MachineConfig::id` (z zachowaniem kompatybilności wstecznej JSON/OMP), `stable_id()`, `MachineLibrary::find_by_id_or_name()` oraz `validate_identities()` (wykrywanie pustych nazw i duplikatów ID/nazw) dla bibliotek maszyn i materiałów; wywoływane w `MachineLibrary::save_all()`. W zakładce Maszyna dodano pole `ID:` z podpowiedzią `stable_id()`.
+  2. **E3.4 (`openmill-core/src/model.rs`, `openmill-ui/src/app/sidebar.rs`)**: `WorkpieceModel::step_solid_aabb(solid_id: u32)` obliczające transformowaną obwiednię bryły STEP, wyświetlanie wymiarów `W×D×H mm` w `Drzewie STEP` oraz przycisk `⌖` przybliżający kamerę na wybraną bryłę.
+  3. **E15B.1 (`openmill-ui/src/app/mod.rs`, `design.rs`)**: panel **„Automatyzacja JSON (E15B)”** w zakładce Projekt 2D z edytorem kodu, ładowaniem pliku `.json`, przykładowym skryptem (`SAMPLE_COMMAND_SCRIPT`, wariant `dog_bone`) i transakcyjnym uruchamianiem (`run_command_script`, pełny rollback przy błędzie).
+  4. **Testy E2.4 / E10.4 (`interaction_tests.rs`)**: test akceptacyjny obejmujący rollback E15B, 2-bryłowe Drzewo STEP + fokus kamery, tworzenie `FormTool` z polilinii (`[promień_x, wysokość_y]`) i headless render zakładek `Design`/`Tools`.
+- **Ograniczenia:** odbiór wizualny nowych sekcji w natywnym oknie Windows oraz fizyczne testy maszyn CNC/laserów pozostają otwarte.
+
 **Realizacja E15F.1 (TCP Bridge + UI transmisji CNC), E15C.1 (UI pakietów współdzielonych FNV-1a), E14.2 (rzutowanie UV na dowolną siatkę 3D + UI) oraz E1.3/E12.3 (karta ustawcza HTML: `Model scale` + `WCS Setups`) (24.12.2026)**
 
 - `cargo test --workspace --locked -- --quiet`: **752 zaliczonych, 0 błędów, 23 pominiętych** (+4 nowe testy: `tcp_bridge_streams_gcode_verifies_wcs_and_handles_disconnect`, `from_mesh_top_projection_maps_toolpath_onto_curved_dome_trimesh`, `setup_sheet_renders_model_scale_and_wcs_setups_table`, `streamer_shared_library_uv_map_and_setup_sheet_acceptance`).

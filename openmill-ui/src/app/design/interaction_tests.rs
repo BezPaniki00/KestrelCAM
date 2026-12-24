@@ -1080,3 +1080,127 @@ fn streamer_shared_library_uv_map_and_setup_sheet_acceptance() {
         app.show_tools_tab(ctx);
     });
 }
+
+#[test]
+fn commands_step_tree_and_tool_library_ui_acceptance() {
+    use parry3d::math::Point as PPoint;
+    use parry3d::shape::TriMesh;
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.history.reset(&app.job);
+
+    // 1. E15B.1 Declarative JSON command script + transactional rollback + Undo
+    app.job.settings.tolerance = 0.1;
+    let before_count = app.job.vectors.entities.len();
+    let report = app
+        .action_run_command_script(OpenMillApp::SAMPLE_COMMAND_SCRIPT)
+        .unwrap();
+    assert_eq!(report.steps.len(), 3);
+    assert!(report.error_budget_ok);
+    assert!(app.job.vectors.entities.len() >= before_count + 4);
+    let after_valid = app.job.vectors.entities.len();
+
+    // Failing second step must leave document completely unchanged
+    let failing = r#"[
+        { "cmd": "add_rectangle", "name": "TempShouldRollback", "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 },
+        { "cmd": "apply_corner_relief", "entity_name": "DoesNotExist", "radius_mm": 1.0, "kind": "fillet" }
+    ]"#;
+    assert!(app.action_run_command_script(failing).is_err());
+    assert_eq!(app.job.vectors.entities.len(), after_valid);
+    assert!(!app
+        .job
+        .vectors
+        .entities
+        .iter()
+        .any(|e| e.name == "TempShouldRollback"));
+
+    // 2. E3.4 Two-solid STEP model tree AABB lookup & camera focus
+    let verts = vec![
+        PPoint::new(0.0, 0.0, 0.0),
+        PPoint::new(10.0, 0.0, 0.0),
+        PPoint::new(10.0, 10.0, 6.0),
+        PPoint::new(40.0, 20.0, 0.0),
+        PPoint::new(60.0, 20.0, 0.0),
+        PPoint::new(60.0, 35.0, 12.0),
+    ];
+    let tris = vec![[0, 1, 2], [3, 4, 5]];
+    let mut model = WorkpieceModel::new(
+        TriMesh::new(verts, tris),
+        StockShape::BoundingBox {
+            margin: nalgebra::Vector3::zeros(),
+        },
+    );
+    model.step_faces = vec![
+        openmill_core::import::step::StepFace {
+            id: 1,
+            solid: Some(1),
+            surface: "plane",
+            triangles: 0..1,
+            color_rgb: Some([220, 100, 30]),
+        },
+        openmill_core::import::step::StepFace {
+            id: 2,
+            solid: Some(2),
+            surface: "cylinder",
+            triangles: 1..2,
+            color_rgb: Some([60, 130, 220]),
+        },
+    ]
+    .into();
+    model.step_solids = vec![
+        openmill_core::import::step::StepSolid {
+            id: 1,
+            name: "Plate".into(),
+            color_rgb: Some([220, 100, 30]),
+            face_count: 1,
+            triangle_count: 1,
+        },
+        openmill_core::import::step::StepSolid {
+            id: 2,
+            name: "Boss".into(),
+            color_rgb: Some([60, 130, 220]),
+            face_count: 1,
+            triangle_count: 1,
+        },
+    ]
+    .into();
+    let b2 = model.step_solid_aabb(2).unwrap();
+    app.camera.focus_on_aabb(
+        [b2.mins.x, b2.mins.y, b2.mins.z],
+        [b2.maxs.x, b2.maxs.y, b2.maxs.z],
+    );
+    assert!((app.camera.target[0] - 50.0).abs() < 1e-2);
+    assert!((app.camera.target[1] - 27.5).abs() < 1e-2);
+    app.model = Some(model);
+
+    // 3. E2.4 / E10.4 FormTool from polyline ([radius_x, height_y]) + headless render of Design/Tools tabs
+    let profile = vec![[1.0, 0.0], [3.0, 3.0], [3.0, 6.0], [6.0, 10.0]];
+    let form_shape = ToolShape::form_tool_from_polyline("Ogee Form", &profile).unwrap();
+    form_shape.validate_profile().unwrap();
+    app.job.tools.push(Tool {
+        id: 9,
+        name: "Ogee Form".into(),
+        shape: form_shape,
+        flutes: 2,
+        shank_diameter: 6.0,
+        overall_length: 45.0,
+        holder: None,
+        presets: vec![],
+        default_preset: None,
+        tool_change_gcode: None,
+        library: None,
+    });
+    app.selected_tool = Some(app.job.tools.len() - 1);
+
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1024.0, 720.0))),
+        ..Default::default()
+    };
+    let _ = ctx.run(input.clone(), |ctx| {
+        app.show_design_tab(ctx);
+    });
+    let _ = ctx.run(input, |ctx| {
+        app.show_tools_tab(ctx);
+    });
+}

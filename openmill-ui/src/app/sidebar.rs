@@ -2202,6 +2202,7 @@ impl OpenMillApp {
                     "ścian. Włącz „Wskaż ścianę” i użyj Shift + klik, aby sprawdzić ścianę i bryłę w dzienniku.",
                     "faces. Enable Pick Face and Shift + click to inspect the face and solid in the log.")));
                 if !model.step_solids.is_empty() {
+                    let mut focus_target: Option<(String, u32, parry3d::bounding_volume::Aabb)> = None;
                     ui.collapsing(tr(lang, "Drzewo STEP", "STEP Model Tree"), |ui| {
                         for solid in model.step_solids.iter() {
                             let mut counts = std::collections::BTreeMap::<&str, usize>::new();
@@ -2213,6 +2214,7 @@ impl OpenMillApp {
                                 .map(|(k, n)| format!("{k}:{n}"))
                                 .collect::<Vec<_>>()
                                 .join(", ");
+                            let solid_aabb = model.step_solid_aabb(solid.id);
                             ui.horizontal_wrapped(|ui| {
                                 if let Some([r, g, b]) = solid.color_rgb {
                                     let (rect, _) = ui.allocate_exact_size(
@@ -2225,17 +2227,47 @@ impl OpenMillApp {
                                         egui::Color32::from_rgb(r, g, b),
                                     );
                                 }
+                                let dims_txt = if let Some(b) = solid_aabb {
+                                    let e = b.maxs - b.mins;
+                                    format!(" · {:.1}×{:.1}×{:.1} mm", e.x, e.y, e.z)
+                                } else {
+                                    String::new()
+                                };
                                 ui.label(format!(
-                                    "#{} {} ({} / {} Δ{})",
+                                    "#{} {} ({} / {} Δ{}){dims_txt}",
                                     solid.id,
                                     solid.name,
                                     solid.face_count,
                                     kinds,
                                     solid.triangle_count
                                 ));
+                                if let Some(b) = solid_aabb {
+                                    if ui
+                                        .small_button("⌖")
+                                        .on_hover_text(tr(
+                                            lang,
+                                            "Zbliż kamerę na tę bryłę STEP",
+                                            "Focus camera on this STEP solid",
+                                        ))
+                                        .clicked()
+                                    {
+                                        focus_target = Some((solid.name.clone(), solid.id, b));
+                                    }
+                                }
                             });
                         }
                     });
+                    if let Some((name, id, b)) = focus_target {
+                        let e = b.maxs - b.mins;
+                        self.camera.focus_on_aabb(
+                            [b.mins.x, b.mins.y, b.mins.z],
+                            [b.maxs.x, b.maxs.y, b.maxs.z],
+                        );
+                        self.log.push(format!(
+                            "STEP focus #{id} {name}: {:.1}×{:.1}×{:.1} mm",
+                            e.x, e.y, e.z
+                        ));
+                    }
                 }
             }
             ui.horizontal(|ui| {

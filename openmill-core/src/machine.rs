@@ -44,7 +44,47 @@ impl MachineLibrary {
         self.files.push(None);
     }
 
+    /// Look up a machine by explicit `id`, derived `stable_id()`, or case-insensitive `name`.
+    pub fn find_by_id_or_name(&self, query: &str) -> Option<&MachineConfig> {
+        let q = query.trim();
+        if q.is_empty() {
+            return None;
+        }
+        self.machines
+            .iter()
+            .find(|m| !m.id.trim().is_empty() && m.id.trim() == q)
+            .or_else(|| self.machines.iter().find(|m| m.stable_id() == q))
+            .or_else(|| {
+                self.machines
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(q))
+            })
+    }
+
+    /// Reject empty names, duplicate non-empty IDs, and duplicate case-insensitive names.
+    pub fn validate_identities(&self) -> Result<()> {
+        let mut ids = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        for m in &self.machines {
+            let name = m.name.trim();
+            anyhow::ensure!(!name.is_empty(), "Machine name cannot be empty");
+            anyhow::ensure!(
+                names.insert(name.to_ascii_lowercase()),
+                "Duplicate machine name: {name}"
+            );
+            let id = m.id.trim();
+            if !id.is_empty() {
+                anyhow::ensure!(
+                    ids.insert(id.to_string()),
+                    "Duplicate machine ID: {id}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn save_all(&mut self, dir: impl AsRef<Path>) -> Result<()> {
+        self.validate_identities()?;
         let dir = dir.as_ref();
         let mut names = BTreeSet::new();
         let mut files = Vec::new();
@@ -165,5 +205,42 @@ mod tests {
         assert_eq!(reopened.machines[0].geometry, library.machines[0].geometry);
         reopened.remove(dir.path(), 0).unwrap();
         assert!(!original.exists());
+    }
+
+    #[test]
+    fn machine_identity_lookup_slug_fallback_and_duplicate_rejection() {
+        let mut m = crate::kinematics::default_machines::default_trunnion_config();
+        assert_eq!(m.stable_id(), "hobby-ac-trunnion");
+        m.id.clear();
+        assert_eq!(m.stable_id(), "hobby-a-c-trunnion");
+
+        let mut lib = MachineLibrary::default();
+        lib.add(m);
+        let mut m2 = crate::kinematics::default_machines::default_trunnion_config();
+        m2.name = "Second Router".into();
+        m2.id = "router-2".into();
+        lib.add(m2);
+        lib.validate_identities().unwrap();
+        assert_eq!(lib.find_by_id_or_name("router-2").unwrap().name, "Second Router");
+        assert_eq!(
+            lib.find_by_id_or_name("hobby-a-c-trunnion").unwrap().name,
+            "Hobby A-C Trunnion"
+        );
+        assert_eq!(
+            lib.find_by_id_or_name("second router").unwrap().id,
+            "router-2"
+        );
+        assert!(lib.find_by_id_or_name("missing").is_none());
+
+        // Duplicate explicit ID must fail validation
+        lib.machines[0].id = "router-2".into();
+        assert!(lib.validate_identities().is_err());
+
+        // Legacy JSON without `id` field deserializes cleanly
+        let mut v = serde_json::to_value(crate::kinematics::default_machines::default_trunnion_config()).unwrap();
+        v.as_object_mut().unwrap().remove("id");
+        let parsed: MachineConfig = serde_json::from_value(v).unwrap();
+        assert!(parsed.id.is_empty());
+        assert_eq!(parsed.stable_id(), "hobby-a-c-trunnion");
     }
 }

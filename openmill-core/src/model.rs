@@ -87,6 +87,34 @@ impl WorkpieceModel {
         self.step_faces.get(index).filter(|face| face.triangles.contains(&triangle))
     }
 
+    /// Compute the transformed world-space AABB for a single STEP solid by ID.
+    pub fn step_solid_aabb(&self, solid_id: u32) -> Option<Aabb> {
+        let verts = self.mesh.vertices();
+        let tris = self.mesh.indices();
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for face in self.step_faces.iter().filter(|f| f.solid == Some(solid_id)) {
+            for t in face.triangles.clone() {
+                let Some(idx) = tris.get(t) else { continue };
+                for &vi in idx {
+                    let Some(v) = verts.get(vi as usize) else { continue };
+                    lo[0] = lo[0].min(v.x);
+                    lo[1] = lo[1].min(v.y);
+                    lo[2] = lo[2].min(v.z);
+                    hi[0] = hi[0].max(v.x);
+                    hi[1] = hi[1].max(v.y);
+                    hi[2] = hi[2].max(v.z);
+                }
+            }
+        }
+        (lo[0].is_finite() && lo[1].is_finite() && lo[2].is_finite()).then(|| {
+            Aabb::new(
+                PPoint::new(lo[0], lo[1], lo[2]),
+                PPoint::new(hi[0], hi[1], hi[2]),
+            )
+        })
+    }
+
     /// Model stock must be a valid closed solid after its position is applied.
     pub fn validate_stock(&self) -> anyhow::Result<()> {
         if matches!(self.stock, StockShape::ImportedModel) {
@@ -325,5 +353,52 @@ mod tests {
         // Clamping non-positive / non-finite scale
         model.set_transform_full(Vector3::zeros(), [0.0; 3], [0.0, -5.0, f64::NAN]);
         assert_eq!(model.scale, [0.001, 0.001, 1.0]);
+    }
+
+    #[test]
+    fn step_solid_aabb_tracks_distinct_solids_and_transforms() {
+        let verts = vec![
+            // Solid 1: [0..10, 0..10, 0..5]
+            PPoint::new(0.0, 0.0, 0.0),
+            PPoint::new(10.0, 0.0, 0.0),
+            PPoint::new(10.0, 10.0, 5.0),
+            // Solid 2: [20..40, 0..8, 0..4]
+            PPoint::new(20.0, 0.0, 0.0),
+            PPoint::new(40.0, 8.0, 0.0),
+            PPoint::new(40.0, 8.0, 4.0),
+        ];
+        let tris = vec![[0, 1, 2], [3, 4, 5]];
+        let mut model = WorkpieceModel::new(
+            TriMesh::new(verts, tris),
+            StockShape::BoundingBox {
+                margin: Vector3::zeros(),
+            },
+        );
+        model.step_faces = vec![
+            crate::import::step::StepFace {
+                id: 1,
+                solid: Some(1),
+                surface: "plane",
+                triangles: 0..1,
+                color_rgb: None,
+            },
+            crate::import::step::StepFace {
+                id: 2,
+                solid: Some(2),
+                surface: "plane",
+                triangles: 1..2,
+                color_rgb: None,
+            },
+        ]
+        .into();
+        let b1 = model.step_solid_aabb(1).unwrap();
+        let b2 = model.step_solid_aabb(2).unwrap();
+        assert!((b1.maxs.x - 10.0).abs() < 1e-3);
+        assert!((b2.mins.x - 20.0).abs() < 1e-3 && (b2.maxs.x - 40.0).abs() < 1e-3);
+        assert!(model.step_solid_aabb(99).is_none());
+
+        model.set_transform_full(Vector3::new(5.0, 0.0, 0.0), [0.0; 3], [1.0; 3]);
+        let b1_moved = model.step_solid_aabb(1).unwrap();
+        assert!((b1_moved.mins.x - 5.0).abs() < 1e-3 && (b1_moved.maxs.x - 15.0).abs() < 1e-3);
     }
 }

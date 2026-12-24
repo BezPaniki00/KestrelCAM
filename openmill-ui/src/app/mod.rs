@@ -231,6 +231,9 @@ pub struct OpenMillApp {
     /// General freeform mesh UV mapping options (E14.2).
     uv_align_normal: bool,
     uv_max_stretch: f64,
+    /// Declarative JSON command script panel state (E15B).
+    command_script_text: String,
+    command_script_status: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -539,6 +542,8 @@ impl OpenMillApp {
             shared_lib_status: None,
             uv_align_normal: true,
             uv_max_stretch: 4.0,
+            command_script_text: String::new(),
+            command_script_status: None,
             job,
             model: None,
             toolpaths: Vec::new(),
@@ -1704,6 +1709,33 @@ impl OpenMillApp {
         self.shared_lib_status = Some(msg.clone());
         self.log.push(msg);
         Ok((imported, merge_report, was_forked))
+    }
+
+    pub(super) const SAMPLE_COMMAND_SCRIPT: &'static str = r#"[
+  { "cmd": "add_rectangle", "name": "ScriptPanel", "x": 0.0, "y": 0.0, "width": 40.0, "height": 25.0 },
+  { "cmd": "apply_corner_relief", "entity_name": "ScriptPanel", "radius_mm": 2.0, "kind": "dog_bone" },
+  { "cmd": "array_rectangular", "entity_name": "ScriptPanel", "cols": 2, "rows": 2, "dx_mm": 50.0, "dy_mm": 35.0 }
+]"#;
+
+    pub(super) fn action_run_command_script(
+        &mut self,
+        json: &str,
+    ) -> anyhow::Result<openmill_core::CommandBatchReport> {
+        let cmds = openmill_core::parse_command_script_json(json)?;
+        let report = openmill_core::run_command_script(&mut self.job, &cmds)?;
+        self.toolpaths
+            .resize_with(self.job.operations.len(), Vec::new);
+        self.design.fit = true;
+        let msg = format!(
+            "{}: {} {} ({})",
+            theme::tr(self.lang, "Wykonano skrypt", "Executed script"),
+            report.steps.len(),
+            theme::tr(self.lang, "kroków", "steps"),
+            if report.error_budget_ok { "OK" } else { "⚠ budget" }
+        );
+        self.command_script_status = Some(msg.clone());
+        self.log.push(msg);
+        Ok(report)
     }
 
     pub(super) fn action_map_uv_selected(&mut self) -> anyhow::Result<UvDistortionReport> {

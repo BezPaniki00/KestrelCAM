@@ -160,6 +160,8 @@ impl OpenMillApp {
                         }
                         machine.name = format!("{base} {number}");
                     }
+                    machine.id.clear();
+                    machine.id = machine.stable_id();
                     self.machine_library.add(machine);
                 }
                 if ui.button(tr(lang, "Zapisz bibliotekę", "Save library")).clicked() {
@@ -297,6 +299,15 @@ impl OpenMillApp {
                         ui.horizontal(|ui| {
                             ui.label("Name:");
                             ui.text_edit_singleline(&mut machine.name);
+                        });
+                        ui.horizontal(|ui| {
+                            let hint = machine.stable_id();
+                            ui.label("ID:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut machine.id)
+                                    .desired_width(200.0)
+                                    .hint_text(hint),
+                            );
                         });
 
                         ui.separator();

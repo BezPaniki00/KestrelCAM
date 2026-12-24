@@ -1792,6 +1792,61 @@ impl OpenMillApp {
                 });
             },
         );
+        ui.collapsing(
+            tr(
+                self.lang,
+                "Automatyzacja JSON (E15B)",
+                "JSON Command Script (E15B)",
+            ),
+            |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.command_script_text)
+                        .code_editor()
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("[ { \"cmd\": \"add_rectangle\", ... } ]"),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(tr(self.lang, "Wczytaj .json", "Load .json"))
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Command Script JSON", &["json"])
+                            .pick_file()
+                        {
+                            match std::fs::read_to_string(&path) {
+                                Ok(text) => self.command_script_text = text,
+                                Err(err) => self.command_script_status = Some(format!("{err}")),
+                            }
+                        }
+                    }
+                    if ui
+                        .button(tr(self.lang, "Przykład", "Load sample"))
+                        .clicked()
+                    {
+                        self.command_script_text = Self::SAMPLE_COMMAND_SCRIPT.to_owned();
+                    }
+                    if ui
+                        .button(tr(
+                            self.lang,
+                            "Uruchom transakcyjnie",
+                            "Run transactionally",
+                        ))
+                        .clicked()
+                    {
+                        let script = self.command_script_text.clone();
+                        if let Err(err) = self.action_run_command_script(&script) {
+                            self.command_script_status = Some(format!("{err:#}"));
+                            self.log.push(format!("Command script failed: {err:#}"));
+                        }
+                    }
+                });
+                if let Some(ref st) = self.command_script_status {
+                    ui.small(st);
+                }
+            },
+        );
         ui.separator();
         if ui.button(tr(self.lang, "Utwórz operację Outline V-Carve", "Create Outline V-Carve operation")).clicked() {
             let result = self.create_outline_from_selection();

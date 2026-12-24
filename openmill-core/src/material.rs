@@ -160,6 +160,28 @@ impl MaterialLibrary {
                     .find(|m| m.name.eq_ignore_ascii_case(trimmed))
             })
     }
+
+    /// Reject empty names, duplicate non-empty IDs, and duplicate case-insensitive names.
+    pub fn validate_identities(&self) -> anyhow::Result<()> {
+        let mut ids = std::collections::BTreeSet::new();
+        let mut names = std::collections::BTreeSet::new();
+        for m in &self.materials {
+            let name = m.name.trim();
+            anyhow::ensure!(!name.is_empty(), "Material name cannot be empty");
+            anyhow::ensure!(
+                names.insert(name.to_ascii_lowercase()),
+                "Duplicate material name: {name}"
+            );
+            let id = m.id.trim();
+            if !id.is_empty() {
+                anyhow::ensure!(
+                    ids.insert(id.to_string()),
+                    "Duplicate material ID: {id}"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -203,5 +225,10 @@ mod tests {
         let legacy = r#"{"name":"Custom Wood","category":"Wood","surface_speed":300.0,"chip_load":0.1,"max_doc_ratio":1.0,"max_woc_ratio":0.5}"#;
         let parsed: Material = serde_json::from_str(legacy).unwrap();
         assert!(parsed.id.is_empty());
+
+        lib.validate_identities().unwrap();
+        let mut dup = lib.clone();
+        dup.materials[1].id = dup.materials[0].id.clone();
+        assert!(dup.validate_identities().is_err());
     }
 }

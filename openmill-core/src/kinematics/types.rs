@@ -141,6 +141,9 @@ fn default_rapid_feed() -> f64 {
 /// Complete machine configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MachineConfig {
+    /// Optional stable machine identifier (persisted across renames; falls back to slug of `name`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub name: String,
     /// Kinematic topology and rotary axis parameters.
     pub axes: KinematicType,
@@ -167,6 +170,31 @@ pub struct MachineConfig {
     pub post_processor: String,
     /// Post-processor specific configuration.
     pub post_config: PostConfig,
+}
+
+impl MachineConfig {
+    /// Return the explicit stable machine ID, or a deterministic lowercase ASCII slug of `name`.
+    pub fn stable_id(&self) -> String {
+        let trimmed = self.id.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+        let mut slug = String::new();
+        let mut prev_dash = true;
+        for ch in self.name.chars() {
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch.to_ascii_lowercase());
+                prev_dash = false;
+            } else if !prev_dash {
+                slug.push('-');
+                prev_dash = true;
+            }
+        }
+        while slug.ends_with('-') {
+            slug.pop();
+        }
+        slug
+    }
 }
 
 // ── Serde helper for Unit<Vector3<f64>> ──────────────────────────────────────
