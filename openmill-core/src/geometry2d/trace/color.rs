@@ -86,7 +86,7 @@ impl ColorRasterImage {
 pub struct ColorTraceOptions {
     /// Target number of quantized colors (2..=12).
     pub color_count: usize,
-    /// Skip the dominant border color cluster (background).
+    /// Skip a cluster only if it owns more than half of the border pixels.
     pub ignore_background: bool,
     /// Shared placement, smoothing, and despeckle options for each layer.
     pub trace: TraceOptions,
@@ -241,10 +241,12 @@ pub fn trace_color_image(
             }
         }
     }
+    // A tie or a mere plurality is not enough evidence to discard artwork.
+    let half_border = border_votes.iter().sum::<usize>() / 2;
     let bg_cluster = border_votes
         .iter()
         .enumerate()
-        .max_by_key(|&(_, count)| *count)
+        .find(|&(_, count)| *count > half_border)
         .map(|(idx, _)| idx);
 
     let mut layers = Vec::new();
@@ -314,6 +316,22 @@ mod tests {
             }
         }
         ColorRasterImage { width: w, height: h, rgb }
+    }
+
+    #[test]
+    fn multicolor_keeps_all_layers_without_a_border_majority() {
+        for stripes in [2, 3] {
+            let mut rgb = Vec::new();
+            for _ in 0..12 {
+                for x in 0..24 {
+                    rgb.extend_from_slice(&[[255, 0, 0], [0, 0, 255], [0, 255, 0]][x * stripes / 24]);
+                }
+            }
+            let img = ColorRasterImage { width: 24, height: 12, rgb };
+            let layers = trace_color_image(&img, &ColorTraceOptions::default()).unwrap();
+            assert_eq!(layers.len(), stripes);
+            assert!(layers.iter().all(|l| l.pixel_count == 288 / stripes));
+        }
     }
 
     #[test]

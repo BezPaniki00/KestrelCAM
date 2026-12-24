@@ -116,6 +116,8 @@ impl OpenMillApp {
                     ui.add_space(6.0);
                     self.ui_stock_and_material_card(ui);
                     ui.add_space(8.0);
+                    self.ui_setups_card(ui);
+                    ui.add_space(8.0);
                     self.ui_quick_machine_card(ui);
                     ui.add_space(8.0);
                     self.section_settings(ui);
@@ -289,13 +291,50 @@ impl OpenMillApp {
                                 .clicked()
                             {
                                 if let Some(mut hf) = self.active_heightfield.clone() {
+                                    let before = hf.clone();
                                     let result = openmill_core::smooth_heightfield(&mut hf, 1, 1.5)
-                                        .and_then(|_| self.apply_relief_model(hf, true));
+                                        .and_then(|_| {
+                                            let delta = openmill_core::diff_heightfields(&before, &hf)?;
+                                            self.relief_history.record(delta);
+                                            self.apply_relief_model(hf, true)
+                                        });
                                     if let Err(error) = result {
                                         self.log.push(format!("Cannot smooth relief: {error:#}"));
                                     }
                                 }
                             }
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        self.relief_history.can_undo(),
+                                        egui::Button::new(format!(
+                                            "↶ {} ({})",
+                                            tr(lang, "Cofnij", "Undo"),
+                                            self.relief_history.undo_len()
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Err(err) = self.action_relief_undo() {
+                                        self.log.push(format!("Relief undo failed: {err:#}"));
+                                    }
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.relief_history.can_redo(),
+                                        egui::Button::new(format!(
+                                            "↷ {} ({})",
+                                            tr(lang, "Ponów", "Redo"),
+                                            self.relief_history.redo_len()
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Err(err) = self.action_relief_redo() {
+                                        self.log.push(format!("Relief redo failed: {err:#}"));
+                                    }
+                                }
+                            });
                         });
 
                         ui.add_space(10.0);
@@ -1221,7 +1260,7 @@ impl OpenMillApp {
                         );
                     }
                     if ui
-                        .button(tr(lang, "Napraw siatkę 3D", "Repair 3D Mesh"))
+                        .add_enabled(!self.job.repair_imported_mesh, egui::Button::new(tr(lang, "Napraw siatkę 3D", "Repair 3D Mesh")))
                         .on_hover_text(tr(
                             lang,
                             "Scala wierzchołki, usuwa zdegenerowane/duplikaty trójkątów i wyrównuje orientację ścian.",
@@ -2251,15 +2290,14 @@ impl OpenMillApp {
             return;
         };
         let hit = ray.point_at(toi);
-        if sculpt_brush(
+        if let Ok(delta) = openmill_core::apply_sculpt_brush_with_delta(
             hf,
             self.sculpt_kind,
             [f64::from(hit.x), f64::from(hit.y)],
             self.sculpt_radius_mm,
             self.sculpt_strength,
-        )
-        .is_ok()
-        {
+        ) {
+            self.relief_history.record(delta);
             self.sculpt_pending = true;
             // Keep the brush surface pickable while dragging. Commit one
             // model revision after release, so a stroke is one undo step.
@@ -2292,7 +2330,121 @@ impl OpenMillApp {
         self.apply_relief_model(hf, false)
     }
 
+    pub(super) fn action_relief_undo(&mut self) -> anyhow::Result<bool> {
+        let Some(mut hf) = self.active_heightfield.clone() else {
+            return Ok(false);
+        };
+        if !self.relief_history.undo(&mut hf)? {
+            return Ok(false);
+        }
+        self.apply_relief_model(hf, true)?;
+        Ok(true)
+    }
+
+    pub(super) fn action_relief_redo(&mut self) -> anyhow::Result<bool> {
+        let Some(mut hf) = self.active_heightfield.clone() else {
+            return Ok(false);
+        };
+        if !self.relief_history.redo(&mut hf)? {
+            return Ok(false);
+        }
+        self.apply_relief_model(hf, true)?;
+        Ok(true)
+    }
+
+    fn ui_setups_card(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        card_frame().show(ui, |ui| {
+            ui.strong(tr(lang, "Ustawienia / strony obróbki (WCS)", "Setups / Machining Sides (WCS)"));
+            self.job.ensure_default_setup();
+            let mut activate_idx: Option<usize> = None;
+            let mut remove_idx: Option<usize> = None;
+            let count = self.job.setups.len();
+            for (idx, setup) in self.job.setups.iter().enumerate() {
+                let selected = idx == self.job.active_setup;
+                let side_lbl = match setup.side {
+                    openmill_core::WorkSide::Top => tr(lang, "Góra", "Top"),
+                    openmill_core::WorkSide::Bottom => tr(lang, "Spód", "Bottom"),
+                    openmill_core::WorkSide::Indexed => tr(lang, "Indeks", "Indexed"),
+                };
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(
+                            selected,
+                            format!("#{} {} [{} · {}]", idx + 1, setup.name, side_lbl, setup.wcs_offset),
+                        )
+                        .clicked()
+                    {
+                        activate_idx = Some(idx);
+                    }
+                    if count > 1 && ui.small_button("×").clicked() {
+                        remove_idx = Some(idx);
+                    }
+                });
+            }
+            if let Some(idx) = activate_idx {
+                if let Err(err) = self.job.activate_setup(idx) {
+                    self.log.push(format!("Setup switch failed: {err:#}"));
+                } else {
+                    self.verified_contact = None;
+                    self.log.push(format!(
+                        "{} #{} ({})",
+                        tr(lang, "Aktywowano ustawienie", "Activated setup"),
+                        idx + 1,
+                        self.job.machine.post_config.work_offset
+                    ));
+                }
+            } else if let Some(idx) = remove_idx {
+                self.job.setups.remove(idx);
+                let next = self.job.active_setup.min(self.job.setups.len() - 1);
+                let _ = self.job.activate_setup(next);
+            }
+            let next_wcs = ["G54", "G55", "G56", "G57", "G58", "G59"]
+                .into_iter()
+                .find(|w| !self.job.setups.iter().any(|s| s.wcs_offset == *w))
+                .unwrap_or("G59");
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button(format!("+ {} ({next_wcs})", tr(lang, "Góra", "Top"))).clicked() {
+                    if let Ok(idx) = self.job.add_setup(
+                        format!("{} ({next_wcs})", tr(lang, "Strona górna", "Top side")),
+                        openmill_core::WorkSide::Top,
+                        next_wcs,
+                        openmill_core::WorkOriginPreset::TopFrontLeft,
+                        None,
+                    ) {
+                        let _ = self.job.activate_setup(idx);
+                    }
+                }
+                if ui.small_button(format!("+ {} ({next_wcs})", tr(lang, "Spód", "Bottom"))).clicked() {
+                    if let Ok(idx) = self.job.add_setup(
+                        format!("{} ({next_wcs})", tr(lang, "Strona dolna", "Bottom side")),
+                        openmill_core::WorkSide::Bottom,
+                        next_wcs,
+                        openmill_core::WorkOriginPreset::BottomFrontLeft,
+                        Some(openmill_core::FlipAxis::FlipAroundX),
+                    ) {
+                        let _ = self.job.activate_setup(idx);
+                    }
+                }
+                if ui.small_button(format!("+ {} ({next_wcs})", tr(lang, "Indeks", "Indexed"))).clicked() {
+                    if let Ok(idx) = self.job.add_setup(
+                        format!("{} ({next_wcs})", tr(lang, "Indeksowane", "Indexed")),
+                        openmill_core::WorkSide::Indexed,
+                        next_wcs,
+                        openmill_core::WorkOriginPreset::TopCenter,
+                        None,
+                    ) {
+                        let _ = self.job.activate_setup(idx);
+                    }
+                }
+            });
+        });
+    }
+
     fn apply_relief_model(&mut self, hf: Heightfield, sculpted: bool) -> anyhow::Result<()> {
+        if !sculpted {
+            self.relief_history.clear();
+        }
         let (min_z, _) = hf.z_range();
         let base_z = if sculpted {
             self.model.as_ref().map_or(min_z - 5.0, |model| {

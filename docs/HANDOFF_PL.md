@@ -1,5 +1,38 @@
 # KestrelCAM (baza: OpenMill) • przekazanie projektu 24.12.2026
 
+**Realizacja E1.3 (wiele ustawień WCS), E11.3 (rzadka historia delta reliefu + 512×512), E12.4 (import meblarski CSV/JSON System 32 UI), E9.3/E10.3/E13.1 (macierz strategii + naprawa `PencilTracing`) + Audyt 24.12 (24.12.2026)**
+
+- `cargo test --workspace --locked -- --quiet`: **744 zaliczonych, 0 błędów, 23 pominiętych**.
+- Testy STEP / Open CASCADE (`step_import -- --ignored --test-threads=1`): **10/10 zaliczonych**.
+- Testy sprzętowe GPU (Vulkan, Intel Iris Xe, `gpu_ -- --ignored --test-threads=1`): **9/9 zaliczonych**.
+- `cargo check --workspace --all-targets --locked`: **0 ostrzeżeń**.
+- `cargo clippy --workspace --all-targets --locked -- -A clippy::all -W clippy::correctness -W clippy::suspicious`: **0 ostrzeżeń**.
+- `cargo build --locked --release -p openmill-ui`: **OK** (2 min 44 s).
+- `scripts/package-windows.ps1 -SkipBuild -AuditOnly` (Windows PowerShell 5.1): **Verified 74 files in 15 273 095 bytes**.
+- Zrealizowane punkty (z zachowaniem wszystkich 16 plików z Audytu 24.12 poniżej):
+  1. **E1.3** (`openmill-core/src/job.rs`, `openmill-ui/src/app/sidebar.rs`): `WorkSide`, `MachiningSetup`, `Job::setups`/`active_setup`/`ensure_default_setup`/`add_setup`/`activate_setup` (+1 test) oraz karta `Ustawienia / strony obróbki (WCS)` z szybkim dodawaniem stron `Góra`/`Spód`/`Indeks` i przełączaniem G54–G59.
+  2. **E11.3** (`openmill-core/src/relief_ops.rs`, `openmill-ui/src/app/mod.rs`, `sidebar.rs`): rzadka historia różnic `ReliefDelta`, `ReliefDeltaHistory`, `diff_heightfields`, `apply_sculpt_brush_with_delta` (+2 testy, w tym 512×512 gdzie pociągnięcie pędzlem zapisuje < 5% siatki) oraz przyciski `↶ Cofnij` / `↷ Ponów` w studiu rzeźbienia.
+  3. **E12.4** (`openmill-ui/src/app/design.rs`): panel „Import meblarski (CSV/JSON · System 32)” rozdzielający obiekty na kolorowe warstwy `Cabinet Panels`, `Cabinet Bores`, `Cabinet Grooves`, zliczający skoki `plan_drill_bank` oraz przycisk przykładowej szafki System 32.
+  4. **E9.3 / E10.3 / E13.1** (`openmill-post/tests/multiaxis_and_strategies_matrix.rs`): macierz testów integracyjnych dla `ReliefRoughing`/`ReliefFinishing` (naddatek + NC LinuxCNC/GRBL), `PhotoVCarve`/`SketchCarve`/`DiamondDragEngrave` (blokada `M3`/`M4` na wszystkich 7 postach) oraz 8 strategii wieloosiowych na szczelnej bryle kątowej L (eksport na 6 postach obrotowych i odmowa na GRBL).
+  5. **Poprawka błędu `PencilTracing`** (`openmill-core/src/strategies/pencil.rs`): macierz E13.1 wykryła odwrócony próg kąta dwuściennego (`180° - threshold_deg` zamiast `threshold_deg`), brak filtru wklęsłości (współczynnik `(c2 - c1) · n1`) oraz brak ochrony przed zerową dwusieczną `n1 + n2`. Naprawiono strategię i odwrócone uzwojenie trójkątów w teście jednostkowym `concave_corner_model()`.
+  6. **Test akceptacyjny UI (headless egui)** (`openmill-ui/src/app/design/interaction_tests.rs`): `multi_setup_relief_delta_and_cabinet_ui_acceptance` (setups + `.omp`, delta undo/redo reliefu, import System 32).
+- **Dalej otwarte:** pełna geometria B-rep i naprawa powierzchni CAD (nie siatkowych) w STEP, ręczny odbiór nowych paneli w oknie Windows, instalatory Linux/macOS, formaty własnościowe CRV3D/V3M i integracje producentów meblarskich, usługi współdzielonej biblioteki w chmurze oraz testy na fizycznych maszynach CNC/laserze (nie uruchamiać CNC bez ręcznej weryfikacji i próby na sucho).
+
+## Audyt 24.12.2026 · baza 4e60055 · wielokolorowa wektoryzacja w Windows
+
+W osobnym profilu uruchomiono natywny Release przed poprawkami i po nich. Materiały lokalne znajdują się w `target/audit/color-2412/`. W obu próbach ustawiono 4 kolory łącznie z tłem.
+
+- **pol.bmp** (120 × 80 px, szerokość 20 mm). Przy włączonym „Pomiń tło” przed poprawką pozostał tylko niebieski prostokąt. Teraz widoczne są obie połowy. Tłem może być tylko kolor mający ponad połowę pikseli brzegu. Przy motywie zajmującym większość brzegu należy wyłączyć tę opcję.
+- **trzy.bmp** (120 × 80 px). Przed poprawką zaznaczenie zasłaniało kolory. Teraz żółta obwódka zachowuje widoczne RGB. Po zmianie szerokości na 60 mm zapisano z GUI **RGB-60mm.omp**. Niezależny odczyt job.json potwierdził 3 obiekty, warstwy #FF0000, #0000FF i #00FF00 oraz 4 zamknięte kontury. Czerwona ramka ma 20 × 30 mm, otwór 10 × 20 mm. Ctrl+Z cofnęło cały import. Ponowny import z wyłączonym pomijaniem tła dodał #FFFFFF. Na małej elipsie przy powiększeniu nadal widać nierówności rastra. Nie oceniano zdjęć ani dużych gradientów.
+- **E3.5**. Naprawa unieważnia ścieżki i kontrolę NC. Zapis przechowuje oryginalny model oraz flagę ponowienia naprawy przy odczycie OMP/JSON. Test OMP z duplikatem trójkąta potwierdza 13 ścian bez naprawy i 12 po naprawie przy identycznych bajtach źródła. Starsze wersje mogą pominąć flagę.
+- **E12.3, E14.1–2**. Po kafelkowaniu, rzucie i owinięciu program anuluje starą kontrolę NC, odświeża podgląd kodu i oznacza zależne wyniki resztek jako niedostępne. Te przekształcenia dotyczą bieżących ścieżek i trzeba je ponowić po regeneracji. Testy automatyczne nie zastępują odbioru tych paneli w oknie ani weryfikacji na maszynie. CNC nie uruchamiano.
+
+Końcowe uruchomienia z lokalnym Pythonem STEP oraz Cargo offline
+
+- `cargo test --locked --workspace -j 2 -- --quiet --test-threads=3` — 731 zaliczonych, 23 pominięte.
+- `cargo test --locked --workspace --lib --bins --tests -- --ignored --test-threads=1 --quiet` — 22 zaliczone, w tym 10 z step_import. Łącznie 753 zaliczone, 0 błędów, 1 pominięty przykład dokumentacyjny.
+- Clippy dla workspace i wszystkich celów z `-A clippy::all -D clippy::correctness -D clippy::suspicious` bez ostrzeżeń. Release i kontrola paczki `-SkipBuild -AuditOnly` przeszły (74 pliki, 15 593 332 B). Podczas prac Windows zablokował nadpisanie trwającego testu, a kompilacja rozpoczęta przed zmianą Job korzystała ze starszego rdzenia. Powyżej podano wyniki po ponowieniu na spójnej wersji.
+
 **Realizacja E3.4/E3.5 (naprawa siatek 3D), E5.3 (regresja migracji cykli), E12.2/E12.3 (Flip/kołki bazowe/kafelkowanie UI) i E14.1/E14.2 (rzut 5-osiowy/owijanie UI) + Audyt 24.12 (24.12.2026)**
 
 - `cargo test --workspace --locked -- --quiet`: **731 zaliczonych, 0 błędów, 23 pominiętych**.

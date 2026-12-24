@@ -57,7 +57,8 @@ pub use import::{
     StepSolid,
 };
 pub use job::{
-    Job, JobSettings, MachineTravelReference, Operation, ProjectDocument, StockDef, WorkOriginPreset,
+    Job, JobSettings, MachineTravelReference, MachiningSetup, Operation, ProjectDocument, StockDef,
+    WorkOriginPreset, WorkSide,
 };
 pub use kinematics::{
     check_joint_dynamics, AxisLimits, ForwardKinematics, IkError, InverseKinematics,
@@ -75,9 +76,10 @@ pub use relief::{
     TiltFade,
 };
 pub use relief_ops::{
-    apply_draft_angle, clip_heightfield_to_region, extrude_and_weave, offset_heightfield,
-    sculpt_brush, slice_heightfield_to_z_layers, smooth_heightfield, turn_spin_profile,
-    two_rail_sweep, two_rail_sweep_multi, ReliefSlice, SculptBrushKind,
+    apply_draft_angle, apply_sculpt_brush_with_delta, clip_heightfield_to_region,
+    diff_heightfields, extrude_and_weave, offset_heightfield, sculpt_brush,
+    slice_heightfield_to_z_layers, smooth_heightfield, turn_spin_profile, two_rail_sweep,
+    two_rail_sweep_multi, ReliefDelta, ReliefDeltaHistory, ReliefSlice, SculptBrushKind,
 };
 pub use production::{
     apply_nesting_to_entities, generate_registration_dowels, merge_and_optimize_toolpaths,

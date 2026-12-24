@@ -227,7 +227,10 @@ impl OpenMillApp {
             ui.checkbox(
                 &mut self.design.color_trace_ignore_bg,
                 tr(lang, "Pomiń tło", "Ignore background"),
-            );
+            ).on_hover_text(tr(lang,
+                "Pomiń kolor zajmujący ponad połowę brzegu obrazu. Liczba kolorów obejmuje tło.",
+                "Skip a color covering more than half the image border. The color count includes the background.",
+            ));
         });
         if ui
             .button(tr(
@@ -428,7 +431,7 @@ impl OpenMillApp {
             ui.selectable_value(&mut options.invert, true, tr(lang, "Jasny", "Light"));
         });
         if ui.checkbox(&mut options.smooth_curves, tr(
-            lang, "Wygładź krzywymi Béziera", "Smooth with Bézier curves",
+            lang, "Wygładź łukami i krzywymi Béziera", "Smooth with arcs and Bézier curves",
         )).changed() && options.smooth_curves && options.smoothing_pixels == 0. {
             options.smoothing_pixels = 1.;
         }
@@ -495,8 +498,10 @@ impl OpenMillApp {
                 let segments = trace.paths.iter().flat_map(|p| &p.segments);
                 let curves = segments.clone().filter(|s| matches!(s,
                     openmill_core::geometry2d::Curve2::Quadratic { .. })).count();
-                ui.label(format!("{} {} · {} Bézier", segments.count(),
-                    tr(lang, "segmentów", "segments"), curves));
+                let arcs = segments.clone().filter(|s| matches!(s,
+                    openmill_core::geometry2d::Curve2::Arc { .. })).count();
+                ui.label(format!("{} {} · {} {} · {} Bézier", segments.count(),
+                    tr(lang, "segmentów", "segments"), arcs, tr(lang, "łuków", "arcs"), curves));
                 if trace.frame_selected {
                     ui.colored_label(theme::ACCENT_AMBER, tr(lang,
                         "Zaznaczono całą ramkę obrazu. Jeśli to tło, zmień motyw.",

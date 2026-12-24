@@ -4,6 +4,19 @@ use super::*;
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use openmill_core::geometry2d::Guide;
 
+#[test]
+fn multicolor_selection_keeps_layer_rgb_and_adds_a_highlight() {
+    for rgb in [egui::Color32::RED, egui::Color32::BLUE, egui::Color32::BLACK] {
+        let (outer, inner) = contour_strokes(true, Some(rgb));
+        assert_eq!(inner.color, rgb);
+        assert!(outer.unwrap().width > inner.width);
+        let (normal, line) = contour_strokes(false, Some(rgb));
+        assert!(normal.is_none());
+        assert_eq!(line.color, rgb);
+    }
+    assert_eq!(contour_strokes(true, None).1.color, crate::app::theme::ACCENT_YELLOW);
+}
+
 struct Canvas {
     ctx: egui::Context,
     app: OpenMillApp,
@@ -611,7 +624,12 @@ fn two_sided_flip_dowels_tiling_mesh_repair_and_e14_wrap_ui_acceptance() {
         TriMesh::new(soup_v, soup_i),
         StockShape::BoundingBox { margin: Vector3::new(2.0, 2.0, 2.0) },
     ));
+    app.toolpaths.push(vec![Toolpath::new(1, OperationType::Contour, "stale")]);
+    app.sim_gcode.push(("stale".into(), None));
     let report = app.action_repair_model_mesh().unwrap();
+    assert!(app.toolpaths.iter().all(Vec::is_empty));
+    assert!(app.sim_gcode.is_empty());
+    assert!(app.job.repair_imported_mesh);
     assert!(!report.before.is_watertight);
     assert!(report.after.is_watertight);
     assert!((report.after.signed_volume_mm3 - 500.0).abs() < 1e-3);
@@ -666,9 +684,101 @@ fn two_sided_flip_dowels_tiling_mesh_repair_and_e14_wrap_ui_acceptance() {
     });
     wrap_tp.points.push(ToolpathPoint::retract(Point3::new(0.0, 20.0, 10.0)));
     app.toolpaths[0] = vec![wrap_tp];
+    app.sim_gcode.push(("stale".into(), None));
     assert_eq!(app.action_wrap_cylinder_selected(30.0, WrapAxis::AroundX).unwrap(), 1);
+    assert!(!app.sim_gcode.iter().any(|(line, _)| line == "stale"));
     assert!(app.toolpaths[0][0]
         .points
         .iter()
         .any(|p| p.move_type.is_cutting() && p.orientation.y.abs() > 0.1));
+}
+
+#[test]
+fn multi_setup_relief_delta_and_cabinet_ui_acceptance() {
+    let mut app = OpenMillApp::initial_state(None, None);
+
+    // 1. E1.3 multi-setup switching + .omp round-trip.
+    let idx = app
+        .job
+        .add_setup(
+            "Spód",
+            openmill_core::WorkSide::Bottom,
+            "G55",
+            openmill_core::WorkOriginPreset::BottomFrontLeft,
+            Some(openmill_core::FlipAxis::FlipAroundX),
+        )
+        .unwrap();
+    app.job.activate_setup(idx).unwrap();
+    assert_eq!(app.job.machine.post_config.work_offset, "G55");
+    assert!(app.job.program_uses_work_origin);
+    let dir = tempfile::tempdir().unwrap();
+    let omp = dir.path().join("setups.omp");
+    crate::bundle::save_bundle(&omp, &app.job, None).unwrap();
+    let reopened = crate::bundle::load_bundle(&omp).unwrap().job;
+    assert_eq!(reopened.setups.len(), 2);
+    assert_eq!(reopened.active_setup, 1);
+
+    // 2. E11.3 sparse relief delta undo/redo wired to UI helpers.
+    let mut hf = openmill_core::Heightfield {
+        cols: 32,
+        rows: 32,
+        origin: [0.0, 0.0],
+        pixel_size_mm: 1.0,
+        z: vec![2.0; 32 * 32],
+    };
+    let initial_z = hf.z.clone();
+    let d1 = openmill_core::apply_sculpt_brush_with_delta(
+        &mut hf,
+        openmill_core::SculptBrushKind::Raise,
+        [16.0, 16.0],
+        5.0,
+        1.0,
+    )
+    .unwrap();
+    let after_1 = hf.z.clone();
+    app.relief_history.record(d1);
+    let d2 = openmill_core::apply_sculpt_brush_with_delta(
+        &mut hf,
+        openmill_core::SculptBrushKind::Lower,
+        [8.0, 8.0],
+        4.0,
+        0.5,
+    )
+    .unwrap();
+    app.relief_history.record(d2);
+    app.active_heightfield = Some(hf);
+
+    assert!(app.action_relief_undo().unwrap());
+    assert_eq!(app.active_heightfield.as_ref().unwrap().z, after_1);
+    assert!(app.action_relief_undo().unwrap());
+    assert_eq!(app.active_heightfield.as_ref().unwrap().z, initial_z);
+    assert!(app.action_relief_redo().unwrap());
+    assert_eq!(app.active_heightfield.as_ref().unwrap().z, after_1);
+
+    // 3. E12.4 cabinet CSV + System-32 bores import UI helper.
+    let order = openmill_core::CabinetOrder {
+        order_name: "Test".into(),
+        panels: vec![openmill_core::CabinetPanel {
+            name: "Side".into(),
+            width_mm: 300.0,
+            height_mm: 500.0,
+            thickness_mm: 18.0,
+            quantity: 1,
+            grain_along_x: false,
+            bores: (0..4)
+                .map(|i| openmill_core::CabinetBore {
+                    x_mm: 37.0,
+                    y_mm: 100.0 + i as f64 * 32.0,
+                    diameter_mm: 5.0,
+                    depth_mm: 13.0,
+                })
+                .collect(),
+            grooves: vec![],
+        }],
+    };
+    let (entities, strokes) = app.import_cabinet_order_into_design(&order).unwrap();
+    assert!(entities >= 5, "expected panel + 4 bores, got {entities}");
+    assert!(strokes > 0, "expected System-32 drill bank strokes > 0");
+    assert!(app.job.vectors.layers.iter().any(|l| l.name == "Cabinet Panels"));
+    assert!(app.job.vectors.layers.iter().any(|l| l.name == "Cabinet Bores"));
 }

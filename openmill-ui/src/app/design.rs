@@ -158,6 +158,15 @@ impl Default for DesignState {
         }
     }
 }
+fn contour_strokes(selected: bool, color: Option<egui::Color32>) -> (Option<egui::Stroke>, egui::Stroke) {
+    let yellow = super::theme::ACCENT_YELLOW;
+    match (selected, color) {
+        (true, Some(rgb)) => (Some(egui::Stroke::new(4.2_f32, yellow)), egui::Stroke::new(2.2_f32, rgb)),
+        (true, None) => (None, egui::Stroke::new(2.2_f32, yellow)),
+        (false, rgb) => (None, egui::Stroke::new(1.3_f32, rgb.unwrap_or(super::theme::ACCENT_ORANGE_HOVER))),
+    }
+}
+
 impl OpenMillApp {
     pub(super) fn show_design_tab(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed:true, .. }))) {
@@ -417,6 +426,105 @@ impl OpenMillApp {
             cfg.diameter_mm
         ));
         Ok(count)
+    }
+
+    pub(super) fn import_cabinet_order_into_design(
+        &mut self,
+        order: &openmill_core::CabinetOrder,
+    ) -> anyhow::Result<(usize, usize)> {
+        let panels_layer = self.ensure_named_layer("Cabinet Panels", [220, 140, 40]);
+        let bores_layer = self.ensure_named_layer("Cabinet Bores", [60, 170, 230]);
+        let grooves_layer = self.ensure_named_layer("Cabinet Grooves", [190, 100, 220]);
+        // Validate order geometry via core converter first.
+        let mut panel_entities =
+            openmill_core::cabinet_order_to_vector_entities(order, &panels_layer)?;
+
+        let mut extra_count = 0usize;
+        for panel in &order.panels {
+            extra_count += panel.quantity * (panel.bores.len() + panel.grooves.len());
+        }
+        anyhow::ensure!(
+            self.job.vectors.entities.len() + panel_entities.len() + extra_count <= 10_000,
+            "Cabinet import would exceed the 10,000 object limit"
+        );
+
+        let mut stroke_count = 0usize;
+        let drill_cfg = openmill_core::DrillBankConfig::default();
+        let fallback_tool = self
+            .job
+            .tools
+            .first()
+            .cloned()
+            .unwrap_or_else(|| openmill_core::Tool::flat_end(1, "Drill Ø5", 5.0, 20.0));
+        for panel in &order.panels {
+            if !panel.bores.is_empty() {
+                if let Ok(plan) = openmill_core::plan_drill_bank(
+                    &panel.bores,
+                    &fallback_tool,
+                    &self.job.machine,
+                    &drill_cfg,
+                ) {
+                    stroke_count += plan.strokes.len();
+                }
+            }
+        }
+
+        let mut ids = Vec::with_capacity(panel_entities.len() + extra_count);
+        let mut offset_x = 0.0_f64;
+        for (panel, mut pe) in order
+            .panels
+            .iter()
+            .flat_map(|p| std::iter::repeat_n(p, p.quantity))
+            .zip(panel_entities.drain(..))
+        {
+            pe.paths = vec![Path2::rectangle(0.0, 0.0, panel.width_mm, panel.height_mm)?];
+            pe.transform = Affine2::translate(offset_x, 0.0);
+            pe.layer_id = panels_layer.clone();
+            ids.push(pe.id.clone());
+            self.job.vectors.entities.push(pe);
+
+            for (bi, bore) in panel.bores.iter().enumerate() {
+                let r = bore.diameter_mm * 0.5;
+                let id = self
+                    .job
+                    .vectors
+                    .add(format!("{} bore {}", panel.name, bi + 1), vec![Path2::ellipse([bore.x_mm, bore.y_mm], [r, r])]);
+                if let Some(e) = self.job.vectors.entities.last_mut() {
+                    e.layer_id = bores_layer.clone();
+                    e.transform = Affine2::translate(offset_x, 0.0);
+                }
+                ids.push(id);
+            }
+            for groove in &panel.grooves {
+                let id = self.job.vectors.add(
+                    format!("{} groove {}", panel.name, groove.name),
+                    vec![Path2::rectangle(
+                        groove.x_mm,
+                        groove.y_mm,
+                        groove.width_mm,
+                        groove.height_mm,
+                    )?],
+                );
+                if let Some(e) = self.job.vectors.entities.last_mut() {
+                    e.layer_id = grooves_layer.clone();
+                    e.transform = Affine2::translate(offset_x, 0.0);
+                }
+                ids.push(id);
+            }
+            offset_x += panel.width_mm + 20.0;
+        }
+        let entity_count = ids.len();
+        self.design.selected = ids;
+        self.design.fit = true;
+        self.log.push(format!(
+            "{} {entity_count} (System-32 strokes: {stroke_count})",
+            tr(
+                self.lang,
+                "Zaimportowano obiekty meblarskie:",
+                "Imported cabinet entities:",
+            )
+        ));
+        Ok((entity_count, stroke_count))
     }
 
     fn add_design_paths(&mut self, name: &str, paths: Vec<Path2>) -> anyhow::Result<String> {
@@ -1590,6 +1698,97 @@ impl OpenMillApp {
                 }
             });
         });
+        ui.collapsing(
+            tr(
+                self.lang,
+                "Import meblarski (CSV/JSON · System 32)",
+                "Cabinet Cutlist (CSV/JSON · System 32)",
+            ),
+            |ui| {
+                let lang = self.lang;
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(tr(
+                            lang,
+                            "Importuj listę formatek (CSV/JSON)...",
+                            "Import Cutlist (CSV/JSON)...",
+                        ))
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Cabinet Cutlist", &["csv", "json"])
+                            .pick_file()
+                        {
+                            let res = (|| -> anyhow::Result<()> {
+                                let text = std::fs::read_to_string(&path)?;
+                                let order = if path
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                                {
+                                    openmill_core::import_cabinet_json(&text)?
+                                } else {
+                                    openmill_core::import_cabinet_csv(&text, "Cabinet Import")?
+                                };
+                                self.import_cabinet_order_into_design(&order)?;
+                                Ok(())
+                            })();
+                            self.design_result(res);
+                        }
+                    }
+                    if ui
+                        .button(tr(
+                            lang,
+                            "Przykładowa szafka (System 32)",
+                            "Sample Cabinet (System 32)",
+                        ))
+                        .clicked()
+                    {
+                        let sample = openmill_core::CabinetOrder {
+                            order_name: "Sample System-32".into(),
+                            panels: vec![
+                                openmill_core::CabinetPanel {
+                                    name: "Bok L".into(),
+                                    width_mm: 300.0,
+                                    height_mm: 600.0,
+                                    thickness_mm: 18.0,
+                                    quantity: 1,
+                                    grain_along_x: false,
+                                    bores: (0..5)
+                                        .map(|i| openmill_core::CabinetBore {
+                                            x_mm: 37.0,
+                                            y_mm: 128.0 + i as f64 * 32.0,
+                                            diameter_mm: 5.0,
+                                            depth_mm: 13.0,
+                                        })
+                                        .collect(),
+                                    grooves: vec![openmill_core::CabinetGroove {
+                                        name: "HDF Back".into(),
+                                        x_mm: 276.0,
+                                        y_mm: 0.0,
+                                        width_mm: 4.0,
+                                        height_mm: 600.0,
+                                        depth_mm: 8.0,
+                                    }],
+                                },
+                                openmill_core::CabinetPanel {
+                                    name: "Wieniec".into(),
+                                    width_mm: 464.0,
+                                    height_mm: 300.0,
+                                    thickness_mm: 18.0,
+                                    quantity: 1,
+                                    grain_along_x: true,
+                                    bores: vec![],
+                                    grooves: vec![],
+                                },
+                            ],
+                        };
+                        let res = self.import_cabinet_order_into_design(&sample).map(|_| ());
+                        self.design_result(res);
+                    }
+                });
+            },
+        );
         ui.separator();
         if ui.button(tr(self.lang, "Utwórz operację Outline V-Carve", "Create Outline V-Carve operation")).clicked() {
             let result = self.create_outline_from_selection();
@@ -1929,14 +2128,7 @@ impl OpenMillApp {
                 .find(|l| l.id == entity.layer_id)
                 .and_then(|l| l.color)
                 .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b));
-            let stroke = egui::Stroke::new(
-                if selected { 2.2_f32 } else { 1.3_f32 },
-                if selected {
-                    super::theme::ACCENT_YELLOW
-                } else {
-                    layer_color.unwrap_or(super::theme::ACCENT_ORANGE_HOVER)
-                },
-            );
+            let (highlight, stroke) = contour_strokes(selected, layer_color);
             for (path_index, points) in paths.iter().enumerate() {
                 if let Some(snap) = snap.as_mut().filter(|_| self.design.snap_nodes && !alt) {
                     let path = &entity.paths[path_index];
@@ -1944,7 +2136,14 @@ impl OpenMillApp {
                         snap.consider(Some((*index, path_index, n)), entity.transform.apply(p));
                     }
                 }
-                for k in 0..points.len() - 1 + usize::from(entity.paths[path_index].closed) {
+                let edges = points.len() - 1 + usize::from(entity.paths[path_index].closed);
+                // Paint the entire highlight first so it never covers short segments at joins.
+                if let Some(outer) = highlight {
+                    for k in 0..edges {
+                        painter.line_segment([screen(points[k]), screen(points[(k + 1) % points.len()])], outer);
+                    }
+                }
+                for k in 0..edges {
                     if let Some(snap) = snap.as_mut().filter(|_| self.design.snap_edges && !alt) {
                         snap.edge((*index, path_index), points[k], points[(k + 1) % points.len()]);
                     }

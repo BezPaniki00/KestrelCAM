@@ -621,6 +621,193 @@ pub fn sculpt_brush(
     Ok(())
 }
 
+/// Sparse per-cell delta representing one sculpting or filtering change (E11.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReliefDelta {
+    pub width: usize,
+    pub height: usize,
+    /// `(cell_index, old_z, new_z)` for every cell modified by more than `1e-12 mm`.
+    pub changes: Vec<(usize, f64, f64)>,
+}
+
+/// Bounded undo/redo stack storing sparse [`ReliefDelta`] entries so even large
+/// heightfields (e.g. 512×512+) only retain modified cells per stroke.
+#[derive(Debug, Clone)]
+pub struct ReliefDeltaHistory {
+    undo_stack: Vec<ReliefDelta>,
+    redo_stack: Vec<ReliefDelta>,
+    max_entries: usize,
+}
+
+impl Default for ReliefDeltaHistory {
+    fn default() -> Self {
+        Self::new(64)
+    }
+}
+
+impl ReliefDeltaHistory {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    pub fn record(&mut self, delta: ReliefDelta) {
+        if delta.changes.is_empty() {
+            return;
+        }
+        self.redo_stack.clear();
+        self.undo_stack.push(delta);
+        if self.undo_stack.len() > self.max_entries {
+            let overflow = self.undo_stack.len() - self.max_entries;
+            self.undo_stack.drain(0..overflow);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    pub fn undo_len(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    pub fn redo_len(&self) -> usize {
+        self.redo_stack.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    pub fn undo(&mut self, hf: &mut Heightfield) -> Result<bool> {
+        let Some(delta) = self.undo_stack.pop() else {
+            return Ok(false);
+        };
+        if hf.cols != delta.width || hf.rows != delta.height {
+            let (dw, dh) = (delta.width, delta.height);
+            self.undo_stack.push(delta);
+            anyhow::bail!(
+                "Relief dimensions ({}×{}) do not match undo delta ({dw}×{dh})",
+                hf.cols,
+                hf.rows,
+            );
+        }
+        for &(idx, old_z, _) in delta.changes.iter().rev() {
+            if let Some(cell) = hf.z.get_mut(idx) {
+                *cell = old_z;
+            }
+        }
+        self.redo_stack.push(delta);
+        Ok(true)
+    }
+
+    pub fn redo(&mut self, hf: &mut Heightfield) -> Result<bool> {
+        let Some(delta) = self.redo_stack.pop() else {
+            return Ok(false);
+        };
+        if hf.cols != delta.width || hf.rows != delta.height {
+            let (dw, dh) = (delta.width, delta.height);
+            self.redo_stack.push(delta);
+            anyhow::bail!(
+                "Relief dimensions ({}×{}) do not match redo delta ({dw}×{dh})",
+                hf.cols,
+                hf.rows,
+            );
+        }
+        for &(idx, _, new_z) in &delta.changes {
+            if let Some(cell) = hf.z.get_mut(idx) {
+                *cell = new_z;
+            }
+        }
+        self.undo_stack.push(delta);
+        Ok(true)
+    }
+}
+
+/// Compute a sparse cell-level diff between two identically sized heightfields.
+pub fn diff_heightfields(before: &Heightfield, after: &Heightfield) -> Result<ReliefDelta> {
+    ensure!(
+        before.cols == after.cols && before.rows == after.rows && before.z.len() == after.z.len(),
+        "Cannot diff heightfields of different dimensions"
+    );
+    let mut changes = Vec::new();
+    for (idx, (&old_z, &new_z)) in before.z.iter().zip(after.z.iter()).enumerate() {
+        if (new_z - old_z).abs() > 1e-12 {
+            changes.push((idx, old_z, new_z));
+        }
+    }
+    Ok(ReliefDelta {
+        width: after.cols,
+        height: after.rows,
+        changes,
+    })
+}
+
+/// Apply a sculpting brush stroke and record a sparse [`ReliefDelta`] touching
+/// only cells within the brush's bounding window.
+pub fn apply_sculpt_brush_with_delta(
+    hf: &mut Heightfield,
+    kind: SculptBrushKind,
+    center: [f64; 2],
+    radius_mm: f64,
+    strength: f64,
+) -> Result<ReliefDelta> {
+    hf.validate()?;
+    ensure!(
+        center.iter().all(|v| v.is_finite()),
+        "Brush center must be finite"
+    );
+    ensure!(
+        radius_mm.is_finite() && radius_mm > 0.0,
+        "Brush radius_mm must be finite and positive"
+    );
+    ensure!(
+        strength.is_finite() && strength > 0.0,
+        "Brush strength must be finite and positive"
+    );
+    let cols = hf.cols;
+    let rows = hf.rows;
+    let c0 = (((center[0] - radius_mm - hf.origin[0]) / hf.pixel_size_mm).floor() as isize)
+        .clamp(0, cols as isize - 1) as usize;
+    let c1 = (((center[0] + radius_mm - hf.origin[0]) / hf.pixel_size_mm).ceil() as isize)
+        .clamp(0, cols as isize - 1) as usize;
+    let r0 = (((center[1] - radius_mm - hf.origin[1]) / hf.pixel_size_mm).floor() as isize)
+        .clamp(0, rows as isize - 1) as usize;
+    let r1 = (((center[1] + radius_mm - hf.origin[1]) / hf.pixel_size_mm).ceil() as isize)
+        .clamp(0, rows as isize - 1) as usize;
+
+    let mut saved = Vec::with_capacity((r1 - r0 + 1) * (c1 - c0 + 1));
+    for row in r0..=r1 {
+        for col in c0..=c1 {
+            let idx = row * cols + col;
+            saved.push((idx, hf.z[idx]));
+        }
+    }
+
+    sculpt_brush(hf, kind, center, radius_mm, strength)?;
+
+    let mut changes = Vec::new();
+    for (idx, old_z) in saved {
+        let new_z = hf.z[idx];
+        if (new_z - old_z).abs() > 1e-12 {
+            changes.push((idx, old_z, new_z));
+        }
+    }
+    Ok(ReliefDelta {
+        width: cols,
+        height: rows,
+        changes,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReliefSlice {
     pub index: usize,
@@ -828,5 +1015,60 @@ mod tests {
         clip_heightfield_to_region(&mut hf, &region, true, -1.0).unwrap();
         assert!((hf.sample_bilinear(2.0, 2.0).unwrap() - (-1.0)).abs() < 1e-9);
         assert!(hf.sample_bilinear(10.0, 10.0).unwrap() > 10.0);
+    }
+
+    #[test]
+    fn relief_delta_history_undoes_and_redoes_multi_stroke_sculpt_exact() {
+        let mut hf = Heightfield {
+            cols: 32,
+            rows: 32,
+            origin: [0.0, 0.0],
+            pixel_size_mm: 1.0,
+            z: vec![1.0; 32 * 32],
+        };
+        let initial = hf.z.clone();
+        let mut history = ReliefDeltaHistory::new(16);
+
+        let d1 = apply_sculpt_brush_with_delta(&mut hf, SculptBrushKind::Raise, [10.0, 10.0], 5.0, 1.5).unwrap();
+        assert!(!d1.changes.is_empty());
+        let after_s1 = hf.z.clone();
+        history.record(d1);
+
+        let d2 = apply_sculpt_brush_with_delta(&mut hf, SculptBrushKind::Lower, [20.0, 20.0], 4.0, 0.8).unwrap();
+        let after_s2 = hf.z.clone();
+        history.record(d2);
+
+        assert_eq!(history.undo_len(), 2);
+        assert!(history.undo(&mut hf).unwrap());
+        assert_eq!(hf.z, after_s1);
+        assert!(history.undo(&mut hf).unwrap());
+        assert_eq!(hf.z, initial);
+        assert!(!history.undo(&mut hf).unwrap());
+        assert!(history.redo(&mut hf).unwrap());
+        assert_eq!(hf.z, after_s1);
+        assert!(history.redo(&mut hf).unwrap());
+        assert_eq!(hf.z, after_s2);
+    }
+
+    #[test]
+    fn relief_delta_history_scales_sparsely_on_512x512_large_grid() {
+        let mut hf = Heightfield {
+            cols: 512,
+            rows: 512,
+            origin: [0.0, 0.0],
+            pixel_size_mm: 0.5,
+            z: vec![0.0; 512 * 512],
+        };
+        let mut history = ReliefDeltaHistory::new(32);
+        let delta = apply_sculpt_brush_with_delta(&mut hf, SculptBrushKind::Raise, [128.0, 128.0], 10.0, 2.0).unwrap();
+        // A 10 mm radius on a 0.5 mm grid touches ~1,250 cells (< 1% of 262,144).
+        assert!(!delta.changes.is_empty() && delta.changes.len() < 12_000, "sparse delta size = {}", delta.changes.len());
+        let peak = hf.z[256 * 512 + 256];
+        assert!((peak - 2.0).abs() < 1e-9);
+        history.record(delta);
+        assert!(history.undo(&mut hf).unwrap());
+        assert!(hf.z.iter().all(|&v| v == 0.0));
+        assert!(history.redo(&mut hf).unwrap());
+        assert!((hf.z[256 * 512 + 256] - 2.0).abs() < 1e-9);
     }
 }

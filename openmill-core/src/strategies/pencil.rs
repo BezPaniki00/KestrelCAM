@@ -91,24 +91,37 @@ impl ToolpathStrategy for PencilTracing {
             }
         }
 
-        let threshold_cos = (180.0 - params.threshold_deg).to_radians().cos();
+        let threshold_cos = params.threshold_deg.to_radians().cos();
 
         for (edge_verts, tris) in edges {
             crate::toolpath::cancellation::checkpoint()?;
             if tris.len() == 2 {
-                let (_idx1, n1) = tris[0];
-                let (_idx2, n2) = tris[1];
+                let (idx1, n1) = tris[0];
+                let (idx2, n2) = tris[1];
 
-                // Concavity check: dot product of normals and vector between centers.
+                // Trigger whenever the dihedral turn between adjacent normals exceeds threshold_deg.
                 let dot = n1.dot(&n2);
                 if dot < threshold_cos as f32 {
-                    // It's a sharp corner. Check if it's concave.
+                    let tri_centroid = |ti: usize| {
+                        let t = indices[ti];
+                        let a = vertices[t[0] as usize].coords;
+                        let b = vertices[t[1] as usize].coords;
+                        let c = vertices[t[2] as usize].coords;
+                        (a + b + c) / 3.0
+                    };
+                    let c1 = tri_centroid(idx1);
+                    let c2 = tri_centroid(idx2);
+                    // Skip convex outer edges: on a concave valley, tri2 lies on the +n1 side of tri1.
+                    if (c2 - c1).dot(&n1) <= 1e-5 {
+                        continue;
+                    }
+                    let sum_n = n1 + n2;
+                    if sum_n.norm() <= 1e-5 {
+                        continue;
+                    }
                     let v0 = vertices[edge_verts.0 as usize];
                     let v1 = vertices[edge_verts.1 as usize];
-
-                    // Vector from center of one tri to the other.
-                    // This is a rough check.
-                    let bisector = (n1 + n2).normalize();
+                    let bisector = sum_n.normalize();
 
                     // Add the edge to the toolpath.
                     let p1 = Point3::from(v0).cast::<f64>();
@@ -176,7 +189,8 @@ mod tests {
             PPoint::new(0.0, 10.0, 0.0),
             PPoint::new(10.0, 10.0, 0.0),
         ];
-        let tris = vec![[0u32, 1, 2], [1, 3, 2], [0, 4, 1], [1, 4, 5]];
+        // Normals point into the open concave (+Y, +Z) quadrant: (0,+1,0) and (0,0,+1).
+        let tris = vec![[0u32, 2, 1], [1, 2, 3], [0, 1, 4], [1, 5, 4]];
         WorkpieceModel::new(
             TriMesh::new(verts, tris),
             StockShape::BoundingBox {
@@ -199,6 +213,7 @@ mod tests {
             .generate(&model, &tool, &machine, &params)
             .unwrap();
         assert!(!paths.is_empty(), "expected at least one toolpath");
+        assert!(paths.iter().any(|p| !p.points.is_empty()), "expected concave corner toolpath points");
         let safe_z = model.aabb.maxs.z as f64 + 10.0;
         for tp in &paths {
             for pt in &tp.points {

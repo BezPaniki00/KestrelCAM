@@ -337,6 +337,7 @@ impl OpenMillApp {
         self.job.model_rotation_deg = [0.0; 3];
         self.job.model_path = Some(path.to_string_lossy().into_owned());
         self.job.model_source_id = None;
+        self.job.repair_imported_mesh = false;
         self.job.model_is_sculpted = false;
         self.model_sources.remember(&mut self.job, &blob, &model);
         self.active_heightfield = None;

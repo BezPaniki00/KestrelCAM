@@ -61,6 +61,15 @@ pub struct Job {
     /// Identity of the immutable imported source revision (independent of path).
     #[serde(default)]
     pub model_source_id: Option<String>,
+    /// Multi-setup machining definitions (top/bottom/indexed sides with WCS offsets).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setups: Vec<MachiningSetup>,
+    /// Index of the active setup inside [`setups`].
+    #[serde(default)]
+    pub active_setup: usize,
+    /// Replay the same mesh repair on the original embedded source when reopening.
+    #[serde(default)]
+    pub repair_imported_mesh: bool,
     /// Translation applied to the imported mesh to place it in the work area.
     /// Persisted so the part shows up in the same position when a saved job
     /// is reopened. Defaults to zero for backward compatibility.
@@ -110,6 +119,36 @@ impl MachineTravelReference {
         let [x, y] = self.project_zero_machine_xy;
         Some(nalgebra::Vector3::new(x, y, *self.tool_machine_z.get(&tool_id)?))
     }
+}
+
+fn default_setup_wcs() -> String {
+    "G54".to_string()
+}
+
+/// Which physical orientation of the workpiece a machining setup addresses (E1.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkSide {
+    #[default]
+    Top,
+    Bottom,
+    Indexed,
+}
+
+/// A named machining setup binding side, work offset (G54–G59.3), and work origin (E1.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachiningSetup {
+    #[serde(default = "new_entity_id")]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub side: WorkSide,
+    #[serde(default = "default_setup_wcs")]
+    pub wcs_offset: String,
+    #[serde(default)]
+    pub work_origin: WorkOriginPreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flip_axis: Option<crate::FlipAxis>,
 }
 
 /// Active G54 work coordinate zero preset relative to stock or model bounds.
@@ -322,6 +361,9 @@ impl Default for Job {
             model_path: None,
             model_is_sculpted: false,
             model_source_id: None,
+            setups: Vec::new(),
+            active_setup: 0,
+            repair_imported_mesh: false,
             model_position: [0.0, 0.0, 0.0],
             model_rotation_deg: [0.0, 0.0, 0.0],
             material_id: Some("al-6061".into()),
@@ -342,6 +384,71 @@ impl Default for Job {
 }
 
 impl Job {
+    /// Ensure at least one default setup exists reflecting the current WCS and origin.
+    pub fn ensure_default_setup(&mut self) {
+        if self.setups.is_empty() {
+            let wcs = if self.machine.post_config.work_offset.trim().is_empty() {
+                "G54".to_string()
+            } else {
+                self.machine.post_config.work_offset.clone()
+            };
+            self.setups.push(MachiningSetup {
+                id: new_entity_id(),
+                name: format!("Strona górna ({wcs})"),
+                side: WorkSide::Top,
+                wcs_offset: wcs,
+                work_origin: self.work_origin,
+                flip_axis: None,
+            });
+            self.active_setup = 0;
+        } else if self.active_setup >= self.setups.len() {
+            self.active_setup = 0;
+        }
+    }
+
+    /// Add a new validated machining setup (top, bottom, or indexed side) and return its index.
+    pub fn add_setup(
+        &mut self,
+        name: impl Into<String>,
+        side: WorkSide,
+        wcs_offset: impl Into<String>,
+        work_origin: WorkOriginPreset,
+        flip_axis: Option<crate::FlipAxis>,
+    ) -> anyhow::Result<usize> {
+        let name = name.into();
+        anyhow::ensure!(!name.trim().is_empty(), "Setup name cannot be empty");
+        let wcs = wcs_offset.into().trim().to_ascii_uppercase();
+        let valid_wcs = matches!(
+            wcs.as_str(),
+            "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3"
+        );
+        anyhow::ensure!(valid_wcs, "Unsupported WCS offset for setup: {wcs}");
+        self.ensure_default_setup();
+        self.setups.push(MachiningSetup {
+            id: new_entity_id(),
+            name,
+            side,
+            wcs_offset: wcs,
+            work_origin,
+            flip_axis,
+        });
+        Ok(self.setups.len() - 1)
+    }
+
+    /// Activate the setup at `index`, synchronizing the machine WCS offset and work origin.
+    pub fn activate_setup(&mut self, index: usize) -> anyhow::Result<()> {
+        let setup = self
+            .setups
+            .get(index)
+            .ok_or_else(|| anyhow::anyhow!("Setup index {index} out of bounds"))?
+            .clone();
+        self.active_setup = index;
+        self.machine.post_config.work_offset = setup.wcs_offset;
+        self.work_origin = setup.work_origin;
+        self.program_uses_work_origin = true;
+        Ok(())
+    }
+
     /// Convert legacy inline images once, at the document boundary.
     pub fn migrate_image_assets(&mut self) -> anyhow::Result<()> {
         use anyhow::Context;
@@ -550,5 +657,32 @@ mod tests {
         stripped.as_object_mut().unwrap().remove("work_origin");
         let parsed: Job = serde_json::from_value(stripped).unwrap();
         assert_eq!(parsed.work_origin, WorkOriginPreset::TopFrontLeft);
+    }
+
+    #[test]
+    fn multi_setup_switches_wcs_origin_and_roundtrips_json() {
+        let mut job = Job::default();
+        let bottom_idx = job
+            .add_setup(
+                "Strona dolna",
+                WorkSide::Bottom,
+                "G55",
+                WorkOriginPreset::BottomFrontLeft,
+                Some(crate::FlipAxis::FlipAroundX),
+            )
+            .unwrap();
+        assert_eq!(bottom_idx, 1);
+        job.activate_setup(bottom_idx).unwrap();
+        assert_eq!(job.machine.post_config.work_offset, "G55");
+        assert_eq!(job.work_origin, WorkOriginPreset::BottomFrontLeft);
+        assert!(job.program_uses_work_origin);
+        assert!(job.add_setup("Bad", WorkSide::Top, "G99", WorkOriginPreset::TopCenter, None).is_err());
+
+        let json = serde_json::to_string(&job).unwrap();
+        let back: Job = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.setups.len(), 2);
+        assert_eq!(back.active_setup, 1);
+        assert_eq!(back.setups[1].wcs_offset, "G55");
+        assert_eq!(back.setups[1].flip_axis, Some(crate::FlipAxis::FlipAroundX));
     }
 }

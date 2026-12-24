@@ -101,12 +101,15 @@ Wyłączenie projekcji generuje grawerowanie na płaszczyźnie **Reference Z**.
 
 1. W **Projekt 2D → Trasowanie bitmapy** zaimportuj oryginalny PNG, JPEG lub BMP. Dłuższy bok ma maksymalnie 1024 px. Przy ponownym otwarciu dawnego OMP pozostaje osadzona rozdzielczość. Aby odzyskać detale, ponownie zaimportuj oryginał. Oddzielny import do obróbki rastrowej zachowuje limit 512 px.
 2. Dla czarnej plecionki na białym tle wybierz **Automatycznie** i sprawdź **Motyw → Ciemny**. Jeśli pojawia się ramka wokół całego obrazu, sprawdź polaryzację. Program pozostawia możliwość celowego zaznaczenia tła.
-3. **Wygładź krzywymi Béziera** łagodzi schodki i tworzy edytowalne łuki kwadratowe. **Automatycznie** stosuje 1 px, **Drobne detale** 0,8 px bez usuwania drobin. Przy 0 px zachowane są krawędzie pikseli po progowaniu i odszumianiu. Panel podaje przybliżony odpowiednik w mm. Przy zmianie topologii program może powrócić do polilinii.
-4. Porównaj oryginał i kontury, sprawdź prześwity i otwory, następnie wybierz **Utwórz kontury** lub **Zaktualizuj kontury**. Przelicz powiązane operacje CAM. Krzywe rysunku i kołowe ruchy G02/G03 to oddzielne funkcje.
+3. **Wygładź łukami i krzywymi Béziera** rozpoznaje pełne koła, elipsy o osiach zgodnych z siatką bitmapy oraz półkola z prostą średnicą. Obrót całej bitmapy obraca też łuki. Pozostałe obrysy są wygładzane lokalnie z użyciem odcinków i krzywych Béziera. Panel zlicza oba rodzaje krzywych. Ten sam mechanizm działa przy trasowaniu wielokolorowym.
+4. **Automatycznie** stosuje 1 px, **Drobne detale** 0,8 px bez usuwania drobin. Przy 0 px zachowane są krawędzie pikseli po progowaniu i odszumianiu. Dopasowanie idealnego łuku wymaga odchyłki nie większej niż wybrane wygładzenie i maksymalnie 0,85 px. Program odrzuca zmianę przecinającą obrysy lub zmieniającą zagnieżdżenie otworów. Panel podaje przybliżony odpowiednik tolerancji w mm.
+5. Porównaj oryginał i kontury, sprawdź prześwity i otwory, następnie wybierz **Utwórz kontury** lub **Zaktualizuj kontury**. Przelicz powiązane operacje CAM. Krzywe rysunku i kołowe ruchy G02/G03 to oddzielne funkcje.
 
 ### Trasowanie kolorowe
 
-Ustaw szerokość obrazu, wybierz od 2 do 12 kolorów łącznie z tłem i kliknij **Trasuj wielokolorowo**. **Pomiń tło** pomija kolor dominujący na brzegu bitmapy. Przy grafice dochodzącej do krawędzi sprawdź wynik również z wyłączoną opcją. Każdy zachowany kolor trafia na osobną warstwę. Wypełnianie drobnych otworów obejmuje tylko pominięte tło.
+Ustaw szerokość całego obrazu, wybierz od 2 do 12 kolorów łącznie z tłem i kliknij **Trasuj wielokolorowo**. **Pomiń tło** usuwa kolor tylko wtedy, gdy zajmuje ponad połowę pikseli brzegu bitmapy. Przy podziale 50/50 oba kolory pozostają. Jeżeli motyw zajmuje większość brzegu, wyłącz tę opcję. Wypełnianie drobnych otworów obejmuje tylko pominięte tło.
+
+Każdy zachowany kolor trafia na osobną warstwę. Żółta obwódka oznacza zaznaczenie, a środek linii pokazuje kolor warstwy. **Wyczyść zaznaczenie** ukrywa obwódkę. Szerokość obrysów może być mniejsza od szerokości obrazu o usunięte marginesy tła.
 
 Jeżeli kolor przekroczy limit 100 000 krawędzi, import zgłosi błąd przed dodaniem warstw. Spróbuj zmniejszyć rozdzielczość lub usunąć drobiny. Limit rysunku wynosi 10 000 obiektów. Otwórz ponownie OMP, aby sprawdzić zapisane warstwy. SVG zachowuje ich kolory obrysu.
 

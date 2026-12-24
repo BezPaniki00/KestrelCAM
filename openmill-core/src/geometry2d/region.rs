@@ -205,7 +205,7 @@ pub(crate) fn signed_area(ring: &[Point2]) -> f64 {
         .sum::<f64>()
         * 0.5
 }
-fn contains_ring(ring: &[Point2], point: Point2) -> bool {
+pub(super) fn contains_ring(ring: &[Point2], point: Point2) -> bool {
     let mut inside = false;
     for (a, b) in ring
         .iter()

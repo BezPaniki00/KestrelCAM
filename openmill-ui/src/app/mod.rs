@@ -151,6 +151,7 @@ pub struct OpenMillApp {
     sculpt_kind: openmill_core::SculptBrushKind,
     sculpt_radius_mm: f64,
     sculpt_strength: f64,
+    relief_history: openmill_core::ReliefDeltaHistory,
     tile_axis: openmill_core::TileAxis,
     tile_size_mm: f64,
     tile_overlap_mm: f64,
@@ -547,6 +548,7 @@ impl OpenMillApp {
             sculpt_kind: openmill_core::SculptBrushKind::Raise,
             sculpt_radius_mm: 8.0,
             sculpt_strength: 0.35,
+            relief_history: openmill_core::ReliefDeltaHistory::new(64),
             tile_axis: openmill_core::TileAxis::AlongX,
             tile_size_mm: 200.0,
             tile_overlap_mm: 2.0,
@@ -1345,6 +1347,7 @@ impl OpenMillApp {
             task.request_cancel();
         }
         self.design = Default::default();
+        self.relief_history.clear();
         self.show_add_op_modal = false;
         self.selected_tool = None;
         self.selected_op = None;
@@ -1426,22 +1429,19 @@ impl OpenMillApp {
             .model
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("Import a 3D model first"))?;
-        let old_tris = model.mesh_orig.indices().len();
-        let (repaired, report) = openmill_core::repair_mesh(&model.mesh_orig, 1e-4)?;
-        let pos = model.position;
-        let rot = model.rotation_deg;
-        if repaired.indices().len() != old_tris {
-            model.step_faces = Default::default();
-            model.step_solids = Default::default();
+        anyhow::ensure!(!self.job.repair_imported_mesh, "Mesh repair already applied");
+        let report = crate::bundle::repair_imported_mesh(model)?;
+        self.job.repair_imported_mesh = true;
+        if let Some(blob) = &self.imported_model {
+            self.job.model_source_id = None;
+            self.model_sources.remember(&mut self.job, blob, model);
         }
-        model.mesh_orig = repaired;
-        model.set_transform(pos, rot);
         let mesh_clone = model.mesh.clone();
         if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
             vp.upload_mesh(&rs.device, &mesh_clone);
         }
         self.refresh_viewport_stock();
-        self.reset_playback();
+        self.invalidate_toolpaths();
         self.log.push(format!(
             "Mesh repair: welded {}, removed {}, flipped {} (boundary {} → {}, inverted {} → {}, watertight: {}).",
             report.welded_vertices,
@@ -1454,6 +1454,26 @@ impl OpenMillApp {
             report.after.is_watertight,
         ));
         Ok(report)
+    }
+
+    fn replace_mapped_paths(&mut self, idx: usize, paths: Vec<Toolpath>) -> anyhow::Result<()> {
+        anyhow::ensure!(self.generation.is_none(), "Wait for toolpath generation to finish");
+        anyhow::ensure!(!paths.is_empty(), "Mapping produced no paths");
+        self.cancel_nc_check();
+        self.verified_contact = None;
+        self.toolpaths[idx] = paths;
+        for path in self.toolpaths.iter_mut().skip(idx + 1).flatten() {
+            if path.projection_residual.is_some() {
+                path.projection_residual = Some(openmill_core::surface::residual_finish::ProjectionResidual::PreviousUnavailable);
+            }
+        }
+        self.reset_playback();
+        self.update_sim_gcode();
+        self.job_timing = file_actions::estimate_job_timing(&self.job, self.model.as_ref(), &self.toolpaths);
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            vp.upload_toolpath(&rs.device, &self.toolpaths[idx], None, &[]);
+        }
+        Ok(())
     }
 
     pub(super) fn action_tile_selected_toolpath(&mut self) -> anyhow::Result<usize> {
@@ -1486,16 +1506,7 @@ impl OpenMillApp {
             }
         }
         let count = tiled.len();
-        self.toolpaths[idx] = tiled;
-        self.reset_playback();
-        self.job_timing = file_actions::estimate_job_timing(
-            &self.job,
-            self.model.as_ref(),
-            &self.toolpaths,
-        );
-        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
-            vp.upload_toolpath(&rs.device, &self.toolpaths[idx], None, &[]);
-        }
+        self.replace_mapped_paths(idx, tiled)?;
         self.log.push(format!(
             "{} #{}: {count}",
             theme::tr(self.lang, "Kafelkowanie operacji", "Tiled operation"),
@@ -1526,16 +1537,7 @@ impl OpenMillApp {
             projected.push(openmill_core::project_toolpath_normal(tp, model, &params)?);
         }
         let count = projected.len();
-        self.toolpaths[idx] = projected;
-        self.reset_playback();
-        self.job_timing = file_actions::estimate_job_timing(
-            &self.job,
-            self.model.as_ref(),
-            &self.toolpaths,
-        );
-        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
-            vp.upload_toolpath(&rs.device, &self.toolpaths[idx], None, &[]);
-        }
+        self.replace_mapped_paths(idx, projected)?;
         self.log.push(format!(
             "{} #{}: {count}",
             theme::tr(self.lang, "Rzut po normalnej 5-osiowej operacji", "Projected 5-axis normal op"),
@@ -1568,16 +1570,7 @@ impl OpenMillApp {
             wrapped.push(openmill_core::wrap_toolpath_cylinder(tp, &params)?);
         }
         let count = wrapped.len();
-        self.toolpaths[idx] = wrapped;
-        self.reset_playback();
-        self.job_timing = file_actions::estimate_job_timing(
-            &self.job,
-            self.model.as_ref(),
-            &self.toolpaths,
-        );
-        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
-            vp.upload_toolpath(&rs.device, &self.toolpaths[idx], None, &[]);
-        }
+        self.replace_mapped_paths(idx, wrapped)?;
         self.log.push(format!(
             "{} #{}: {count} (R={radius_mm:.1} mm)",
             theme::tr(self.lang, "Owinięto na walec operację", "Wrapped operation onto cylinder"),

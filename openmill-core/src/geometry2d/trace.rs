@@ -286,7 +286,7 @@ pub(super) fn trace_mask(
     let frame_selected = (0..w).all(|x| black(x,0) && black(x,h-1))
         && (0..h).all(|y| black(0,y) && black(w-1,y));
     let fit = options.smooth_curves && options.smoothing_pixels > 0.;
-    let fitted = fit.then(|| smooth::fit(&region, pitch, pitch * options.smoothing_pixels)).transpose();
+    let fitted = fit.then(|| smooth::fit(&region, transform, pitch, pitch * options.smoothing_pixels)).transpose();
     let curves_fallback = fitted.is_err();
     let (paths,region) = if let Ok(Some(outlines)) = fitted {
         outlines
@@ -433,7 +433,7 @@ mod tests {
         assert!(!result.region.contains([10.,10.]));
         assert!(result.region.contains([15.,10.]));
         assert!(result.paths.iter().all(|p| p.closed &&
-            p.segments.iter().any(|s| matches!(s,Curve2::Quadratic{..}))));
+            matches!(p.segments.as_slice(), [Curve2::Arc { .. }])));
         let rings = result.paths.iter().map(|p|
             p.flatten(opt.tolerance_mm,Affine2::default()).unwrap()).collect();
         assert_eq!(Region2::new(rings,opt.tolerance_mm).unwrap().rings,result.region.rings);
@@ -447,6 +447,67 @@ mod tests {
         assert!(exact.paths.iter().flat_map(|p| &p.segments).all(|s| matches!(s,Curve2::Line{..})));
         assert!(result.paths.iter().map(|p| p.segments.len()).sum::<usize>()
             < exact.paths.iter().map(|p| p.segments.len()).sum::<usize>());
+    }
+
+    #[test]
+    fn low_resolution_semicircle_keeps_the_straight_base() {
+        let img = RasterImage {
+            width: 48, height: 24,
+            pixels: (0..48 * 24).map(|i| {
+                let x = (i % 48) as f64 - 23.5;
+                let y = 21.5 - (i / 48) as f64;
+                if y > 0. && x.hypot(y) < 20. { 0 } else { 255 }
+            }).collect(),
+        };
+        let opt = TraceOptions { width_mm: 48., smooth_curves: true, smoothing_pixels: 0.8, ..Default::default() };
+        let result = trace_image(&img, &opt).unwrap();
+        let ring = &result.region.rings[0];
+        assert!(ring.iter().any(|&p| crate::geometry2d::distance(p, [4., 2.]) < 1e-8));
+        assert!(ring.iter().any(|&p| crate::geometry2d::distance(p, [44., 2.]) < 1e-8));
+        assert!(matches!(result.paths[0].segments.as_slice(),
+            [crate::geometry2d::Curve2::Arc { sweep, .. }] if *sweep == std::f64::consts::PI));
+        let mut turn = 0.;
+        for i in 0..ring.len() {
+            let a = ring[i];
+            let b = ring[(i + 1) % ring.len()];
+            let c = ring[(i + 2) % ring.len()];
+            let u = [b[0] - a[0], b[1] - a[1]];
+            let v = [c[0] - b[0], c[1] - b[1]];
+            turn += (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs();
+        }
+        assert!((turn.to_degrees() - 360.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn low_resolution_ellipse_respects_scale_rotation_and_budget() {
+        use crate::geometry2d::Curve2;
+        // Pixel spans from the small blue oval in the 120 x 80 Windows audit.
+        let widths = [50,49,49,49,49,49,47,47,45,45,43,41,39,37,35,33,29,26,21,15];
+        let mut img = RasterImage { width: 120, height: 80, pixels: vec![255; 120 * 80] };
+        for y in 30usize..69 {
+            let w = widths[y.abs_diff(49)];
+            let start = (79 - y) * 120 + 85 - (w - 1) / 2 - usize::from(w == 50);
+            img.pixels[start..start + w].fill(0);
+        }
+        let mut opt = TraceOptions {
+            width_mm: 60., rotation_deg: 31., origin: [-7., 13.],
+            smooth_curves: true, smoothing_pixels: 0.8, ..Default::default()
+        };
+        let result = trace_image(&img, &opt).unwrap();
+        let [Curve2::Arc { center, radii, sweep, .. }] = result.paths[0].segments.as_slice() else {
+            panic!("expected a single ellipse");
+        };
+        let expected = Affine2::rotate(31.).then(Affine2::translate(-7., 13.)).apply([42.75, 24.75]);
+        assert!(crate::geometry2d::distance(expected, *center) < 0.001);
+        assert!((radii[0] - 12.4275).abs() < 0.001 && (radii[1] - 9.9059).abs() < 0.001);
+        assert_eq!(*sweep, std::f64::consts::TAU);
+        opt.smoothing_pixels = 0.25;
+        assert!(!trace_image(&img, &opt).unwrap().paths[0].segments.iter()
+            .any(|s| matches!(s, Curve2::Arc { .. })));
+        opt.smoothing_pixels = 1.;
+        img.pixels[30 * 120 + 60..30 * 120 + 68].fill(255);
+        assert!(!trace_image(&img, &opt).unwrap().paths[0].segments.iter()
+            .any(|s| matches!(s, Curve2::Arc { .. })));
     }
 
     #[test]

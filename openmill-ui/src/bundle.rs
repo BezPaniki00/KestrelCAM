@@ -25,6 +25,17 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+pub(crate) fn repair_imported_mesh(model: &mut WorkpieceModel) -> Result<openmill_core::MeshRepairReport> {
+    let (mesh, report) = openmill_core::repair_mesh(&model.mesh_orig, 1e-4)?;
+    if mesh.indices().len() != model.mesh_orig.indices().len() {
+        model.step_faces = Default::default();
+        model.step_solids = Default::default();
+    }
+    model.mesh_orig = mesh;
+    model.set_transform(model.position, model.rotation_deg);
+    Ok(report)
+}
+
 const FORMAT_VERSION: u32 = 2;
 const APP_NAME: &str = "OpenMill";
 
@@ -239,6 +250,9 @@ pub fn load_json_job(path: &Path) -> Result<LoadedBundle> {
         let blob = ModelBlob::from_path(&source)
             .context("Restore the referenced model file next to the JSON or open its OMP bundle")?;
         let mut model = blob.parse_with_step_options(job.settings.step_import)?;
+        if job.repair_imported_mesh {
+            repair_imported_mesh(&mut model)?;
+        }
         crate::model_sources::ModelSources::position(&job, &mut model)?;
         job.model_path = Some(source.to_string_lossy().into_owned());
         (Some(model), Some(blob))
@@ -339,9 +353,12 @@ fn load_bundle_reader<R: Read + Seek>(reader: R) -> Result<LoadedBundle> {
             ext,
             bytes,
         };
-        let parsed = blob
+        let mut parsed = blob
             .parse_with_step_options(job.settings.step_import)
             .context("Cannot import model embedded in OMP bundle")?;
+        if job.repair_imported_mesh {
+            repair_imported_mesh(&mut parsed)?;
+        }
         (Some(parsed), Some(blob))
     } else {
         (None, None)
@@ -515,6 +532,25 @@ mod tests {
         job.operations.push(serde_json::from_value(serde_json::json!({"name":"engraving","tool_id":1,"strategy":"Projected V-Carve","params":params,"spindle_speed":12000.,"enabled":true})).unwrap());
         job
     }
+    #[test]
+    fn repaired_mesh_roundtrip_replays_repair_on_original_stl() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repair.omp");
+        let mut bytes = include_bytes!("../../openmill-core/tests/fixtures/box_mm.stl").to_vec();
+        // Binary STL with the first triangle duplicated.
+        bytes.extend_from_within(84..134);
+        bytes[80..84].copy_from_slice(&13u32.to_le_bytes());
+        let blob = ModelBlob { filename: "box.stl".into(), ext: "stl".into(), bytes };
+        let mut job = job_with_image();
+        for repair in [false, true] {
+            job.repair_imported_mesh = repair;
+            save_bundle(&path, &job, Some(&blob)).unwrap();
+            let loaded = load_bundle(&path).unwrap();
+            assert_eq!(loaded.model_blob.unwrap().bytes, blob.bytes);
+            assert_eq!(loaded.model.unwrap().mesh_orig.indices().len(), if repair { 12 } else { 13 });
+        }
+    }
+
     #[test]
     fn closed_model_stock_roundtrips_and_requires_a_source() {
         let dir = tempfile::tempdir().unwrap();
