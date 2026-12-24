@@ -1665,6 +1665,35 @@ impl OpenMillApp {
                                     self.log.push(format!("Cylinder wrap failed: {err:#}"));
                                 }
                             }
+                            ui.separator();
+                            ui.checkbox(
+                                &mut self.uv_align_normal,
+                                tr(lang, "Wyrównaj oś do normalnej UV", "Align axis to UV normal"),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label(tr(lang, "Maks. rozciągnięcie:", "Max stretch:"));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.uv_max_stretch)
+                                        .speed(0.1)
+                                        .range(1.1..=20.0)
+                                        .suffix("x"),
+                                );
+                            });
+                            if ui
+                                .add_enabled(
+                                    self.model.is_some(),
+                                    egui::Button::new(tr(
+                                        lang,
+                                        "Mapuj UV na model 3D",
+                                        "UV-map onto 3D model",
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                if let Err(err) = self.action_map_uv_selected() {
+                                    self.log.push(format!("UV mapping failed: {err:#}"));
+                                }
+                            }
                         });
                     }
                 }

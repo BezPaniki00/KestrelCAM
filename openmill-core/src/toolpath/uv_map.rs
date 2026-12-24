@@ -81,6 +81,100 @@ impl UvSurfacePatch {
         })
     }
 
+    /// Build a continuous top-projected UV patch from the upper-facing skin (`normal.z > 0.15`)
+    /// of any `parry3d::shape::TriMesh`, mapping mesh XY bounds onto `[0, 1] x [0, 1]`.
+    pub fn from_mesh_top_projection(mesh: &parry3d::shape::TriMesh) -> Result<Self> {
+        let aabb = mesh.local_aabb();
+        let dx = (aabb.maxs.x - aabb.mins.x) as f64;
+        let dy = (aabb.maxs.y - aabb.mins.y) as f64;
+        ensure!(
+            dx.is_finite() && dy.is_finite() && dx > 1e-4 && dy > 1e-4,
+            "Model XY footprint is too small for UV projection"
+        );
+        let min_x = aabb.mins.x as f64;
+        let min_y = aabb.mins.y as f64;
+
+        let verts = mesh.vertices();
+        let mut remap = vec![usize::MAX; verts.len()];
+        let mut vertices = Vec::new();
+        let mut uvs = Vec::new();
+        let mut accum_normals = Vec::new();
+        let mut triangles = Vec::new();
+
+        for &[i0, i1, i2] in mesh.indices() {
+            let p0 = Point3::new(
+                verts[i0 as usize].x as f64,
+                verts[i0 as usize].y as f64,
+                verts[i0 as usize].z as f64,
+            );
+            let p1 = Point3::new(
+                verts[i1 as usize].x as f64,
+                verts[i1 as usize].y as f64,
+                verts[i1 as usize].z as f64,
+            );
+            let p2 = Point3::new(
+                verts[i2 as usize].x as f64,
+                verts[i2 as usize].y as f64,
+                verts[i2 as usize].z as f64,
+            );
+            let fnrm = (p1 - p0).cross(&(p2 - p0));
+            let area2 = fnrm.norm();
+            if area2 < 1e-10 {
+                continue;
+            }
+            let unit_n = fnrm / area2;
+            if unit_n.z <= 0.15 {
+                continue;
+            }
+            let mut local_tri = [0usize; 3];
+            for (k, (&orig_i, p)) in [i0, i1, i2].iter().zip([p0, p1, p2]).enumerate() {
+                let slot = orig_i as usize;
+                let dst = if remap[slot] == usize::MAX {
+                    let id = vertices.len();
+                    remap[slot] = id;
+                    vertices.push(p);
+                    uvs.push([
+                        ((p.x - min_x) / dx).clamp(0.0, 1.0),
+                        ((p.y - min_y) / dy).clamp(0.0, 1.0),
+                    ]);
+                    accum_normals.push(Vector3::zeros());
+                    id
+                } else {
+                    remap[slot]
+                };
+                accum_normals[dst] += fnrm;
+                local_tri[k] = dst;
+            }
+            triangles.push(local_tri);
+        }
+
+        ensure!(
+            !triangles.is_empty(),
+            "Model contains no upper-facing triangles (normal.z > 0.15) for UV projection"
+        );
+        let normals = accum_normals
+            .into_iter()
+            .map(|n| {
+                let len = n.norm();
+                if len > 1e-12 {
+                    let u = n / len;
+                    if u.z >= 0.0 { u } else { -u }
+                } else {
+                    Vector3::z()
+                }
+            })
+            .collect();
+
+        let patch = Self {
+            vertices,
+            uvs,
+            normals: Some(normals),
+            triangles,
+        };
+        patch.validate()?;
+        Ok(patch)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(!self.vertices.is_empty(), "UvSurfacePatch has zero vertices");
         ensure!(
@@ -543,5 +637,72 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("out_of_chart="));
+    }
+
+    #[test]
+    fn from_mesh_top_projection_maps_toolpath_onto_curved_dome_trimesh() {
+        use parry3d::math::Point as PPoint;
+        use parry3d::shape::TriMesh;
+
+        let n = 10usize;
+        let mut verts = Vec::new();
+        for iy in 0..=n {
+            for ix in 0..=n {
+                let x = -20.0 + (ix as f64 / n as f64) * 40.0;
+                let y = -20.0 + (iy as f64 / n as f64) * 40.0;
+                let z = (10.0 - (x * x + y * y) * 0.012).max(0.0);
+                verts.push(PPoint::new(x as f32, y as f32, z as f32));
+            }
+        }
+        let mut tris = Vec::new();
+        let stride = (n + 1) as u32;
+        for iy in 0..n as u32 {
+            for ix in 0..n as u32 {
+                let i00 = iy * stride + ix;
+                let i10 = i00 + 1;
+                let i01 = (iy + 1) * stride + ix;
+                let i11 = i01 + 1;
+                tris.push([i00, i10, i11]);
+                tris.push([i00, i11, i01]);
+            }
+        }
+        let mesh = TriMesh::new(verts, tris);
+        let patch = UvSurfacePatch::from_mesh_top_projection(&mesh).unwrap();
+
+        let mut tp = Toolpath::new(1, OperationType::Contour, "Dome UV");
+        for [x, y] in [[-10.0, -10.0], [0.0, 0.0], [10.0, 10.0]] {
+            tp.points.push(ToolpathPoint {
+                position: Point3::new(x, y, 0.0),
+                orientation: Vector3::z_axis(),
+                feed_rate: 400.0,
+                move_type: MoveType::Linear,
+            });
+        }
+        let (mapped, report) = map_toolpath_uv(
+            &tp,
+            &patch,
+            &UvMapParams {
+                xy_origin: [-20.0, -20.0],
+                xy_size: [40.0, 40.0],
+                align_to_normal: true,
+                max_segment_mm: Some(2.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.out_of_chart_points, 0);
+        let center_pt = mapped
+            .points
+            .iter()
+            .min_by(|a, b| a.position.x.hypot(a.position.y).total_cmp(&b.position.x.hypot(b.position.y)))
+            .unwrap();
+        let corner_pt = &mapped.points[0];
+        assert!(
+            center_pt.position.z > corner_pt.position.z + 1.5,
+            "center z={} should exceed corner z={}",
+            center_pt.position.z,
+            corner_pt.position.z
+        );
+        assert!(corner_pt.orientation.into_inner().z < 0.99, "corner normal should tilt outward");
     }
 }

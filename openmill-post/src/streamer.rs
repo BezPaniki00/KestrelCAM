@@ -13,6 +13,70 @@ pub trait MachineTransport {
     fn read_line(&mut self) -> Result<Option<String>>;
 }
 
+/// Real TCP socket transport for GRBL/FluidNC Wi-Fi or serial-to-TCP bridges (stdlib only).
+pub struct TcpBridgeTransport {
+    writer: std::net::TcpStream,
+    reader: std::io::BufReader<std::net::TcpStream>,
+}
+
+impl TcpBridgeTransport {
+    /// Connect to a `host:port` TCP bridge (e.g. FluidNC Telnet `192.168.4.1:23`).
+    pub fn connect(addr: &str, timeout: std::time::Duration) -> Result<Self> {
+        use std::net::ToSocketAddrs;
+        let sock_addr = addr
+            .trim()
+            .to_socket_addrs()
+            .map_err(|e| anyhow::anyhow!("Invalid TCP bridge address '{addr}': {e}"))?
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("Could not resolve TCP bridge address '{addr}'"))?;
+        let stream = std::net::TcpStream::connect_timeout(&sock_addr, timeout)
+            .map_err(|e| anyhow::anyhow!("Failed to connect to TCP bridge '{addr}': {e}"))?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        let _ = stream.set_nodelay(true);
+        let reader_stream = stream.try_clone()?;
+        Ok(Self {
+            writer: stream,
+            reader: std::io::BufReader::new(reader_stream),
+        })
+    }
+}
+
+impl MachineTransport for TcpBridgeTransport {
+    fn write_line(&mut self, line: &str) -> Result<()> {
+        use std::io::Write;
+        self.writer.write_all(line.as_bytes())?;
+        self.writer.write_all(b"\n")?;
+        self.writer.flush()?;
+        Ok(())
+    }
+
+    fn write_byte(&mut self, byte: u8) -> Result<()> {
+        use std::io::Write;
+        self.writer.write_all(&[byte])?;
+        self.writer.flush()?;
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> Result<Option<String>> {
+        use std::io::BufRead;
+        let mut buf = String::new();
+        match self.reader.read_line(&mut buf) {
+            Ok(0) => anyhow::bail!("TCP bridge closed connection (EOF)"),
+            Ok(_) => Ok(Some(buf.trim_end_matches(&['\r', '\n'][..]).to_string())),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
 /// Deterministic in-memory transport simulating GRBL `ok`, `error:N`, `ALARM:N`, and `?` responses.
 #[derive(Debug, Default)]
 pub struct LoopbackTransport {
@@ -469,5 +533,82 @@ mod tests {
         assert!(streamer.stream_program("G21\n").is_err());
         streamer.soft_reset().unwrap();
         assert_eq!(streamer.state(), StreamState::Idle);
+    }
+
+    #[test]
+    fn tcp_bridge_streams_gcode_verifies_wcs_and_handles_disconnect() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock GRBL server");
+        let addr = listener.local_addr().unwrap().to_string();
+
+        let server = std::thread::spawn(move || {
+            use std::io::Read;
+            // Session 1: normal stream + single-byte realtime '?' status query
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut sent = Vec::new();
+            let mut line_buf = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                match sock.read(&mut byte) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => match byte[0] {
+                        b'?' if line_buf.is_empty() => {
+                            let _ = sock.write_all(b"<Idle|MPos:1.000,2.000,3.000|FS:0,0>\n");
+                            let _ = sock.flush();
+                        }
+                        b'\n' => {
+                            let trimmed = String::from_utf8_lossy(&line_buf).trim().to_string();
+                            line_buf.clear();
+                            if !trimmed.is_empty() {
+                                sent.push(trimmed);
+                                let _ = sock.write_all(b"ok\n");
+                                let _ = sock.flush();
+                            }
+                        }
+                        b'\r' => {}
+                        b => line_buf.push(b),
+                    },
+                }
+            }
+            // Session 2: disconnect immediately after first line
+            if let Ok((mut sock2, _)) = listener.accept() {
+                let mut r2 = BufReader::new(sock2.try_clone().unwrap());
+                let mut buf = String::new();
+                let _ = r2.read_line(&mut buf);
+                let _ = sock2.write_all(b"ok\n");
+                let _ = sock2.flush();
+                drop(sock2);
+            }
+            sent
+        });
+
+        let transport = TcpBridgeTransport::connect(&addr, Duration::from_secs(2)).unwrap();
+        let mut streamer = GrblStreamer::new(transport, Units::Metric);
+        let prog = "G90 G21 G54\nG0 X0 Y0 Z5\nG1 Z-1 F300\nM30\n";
+        streamer.verify_work_offset(prog, Some("G54")).unwrap();
+        let report = streamer.stream_program(prog).unwrap();
+        assert_eq!(report.state, StreamState::Completed);
+        assert_eq!(report.lines_acked, 4);
+        assert!(report
+            .last_status
+            .as_deref()
+            .is_some_and(|s| s.contains("MPos:1.000,2.000,3.000")));
+        drop(streamer);
+
+        // Second session drops mid-stream -> StreamState::Disconnected
+        let transport2 = TcpBridgeTransport::connect(&addr, Duration::from_secs(2)).unwrap();
+        let mut streamer2 = GrblStreamer::new(transport2, Units::Metric);
+        let err = streamer2
+            .stream_program("G21 G54\nG0 X10\nM30\n")
+            .expect_err("server drop must halt stream");
+        assert_eq!(streamer2.state(), StreamState::Disconnected);
+        assert!(err.to_string().contains("G20/G21"), "{err}");
+
+        let sent = server.join().unwrap();
+        assert_eq!(sent.len(), 4);
     }
 }

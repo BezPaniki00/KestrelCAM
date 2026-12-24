@@ -1,5 +1,21 @@
 # KestrelCAM (baza: OpenMill) • przekazanie projektu 24.12.2026
 
+**Realizacja E15F.1 (TCP Bridge + UI transmisji CNC), E15C.1 (UI pakietów współdzielonych FNV-1a), E14.2 (rzutowanie UV na dowolną siatkę 3D + UI) oraz E1.3/E12.3 (karta ustawcza HTML: `Model scale` + `WCS Setups`) (24.12.2026)**
+
+- `cargo test --workspace --locked -- --quiet`: **752 zaliczonych, 0 błędów, 23 pominiętych** (+4 nowe testy: `tcp_bridge_streams_gcode_verifies_wcs_and_handles_disconnect`, `from_mesh_top_projection_maps_toolpath_onto_curved_dome_trimesh`, `setup_sheet_renders_model_scale_and_wcs_setups_table`, `streamer_shared_library_uv_map_and_setup_sheet_acceptance`).
+- Testy STEP / Open CASCADE (`step_import -- --ignored --test-threads=1 --quiet`): **10/10 zaliczonych**.
+- Testy sprzętowe GPU (Vulkan, `gpu_ -- --ignored --test-threads=1 --quiet`): **9/9 zaliczonych**.
+- `cargo check --workspace --all-targets --locked`: **0 ostrzeżeń**.
+- `cargo clippy --workspace --all-targets --locked -- -A clippy::all -W clippy::correctness -W clippy::suspicious`: **0 ostrzeżeń**.
+- `cargo build --release --locked -p openmill-ui`: **OK** (2 min 59 s).
+- `scripts/package-windows.ps1 -SkipBuild -AuditOnly` (Windows PowerShell 5.1): **Verified 74 files in 15 372 742 bytes**.
+- Zrealizowane zmiany:
+  1. **E15F.1 (`openmill-post/src/streamer.rs`, `openmill-post/src/lib.rs`, `openmill-ui/src/app/mod.rs`, `tabs.rs`)**: `TcpBridgeTransport` (czysty `std::net::TcpStream` bez nowych zależności) z obsługą timeoutów i rozłączeń (`StreamState::Disconnected`), przetestowany z lokalnym serwerem mock GRBL/FluidNC (w tym jednobajtowe `?`). W zakładce Maszyna dodano zwijaną sekcję **„Transmisja CNC (GRBL / FluidNC · E15F)”** z ostrzeżeniem `air-cut`, wyborem `Loopback (test)` / `TCP Bridge`, kontrolą offsetu WCS `G54–G59` i przyciskami `? / ! / ~ / Ctrl-X`. Gdy `sim_gcode` jest puste, `current_nc_program_text()` używa zweryfikowanego `file_actions::build_nc_program(...)`.
+  2. **E15C.1 (`openmill-ui/src/app/mod.rs`, `tabs.rs`)**: `action_export_shared_library` / `action_import_shared_library` z sumą kontrolną FNV-1a, odrzucaniem zmienionego pliku, automatycznym `fork_editable` dla pakietów `ReadOnly` i nieniszczącym scalaniem narzędzi; kontrolki **„Pakiet zespołu (E15C)”** w zakładce Narzędzia.
+  3. **E14.2 (`openmill-core/src/toolpath/uv_map.rs`, `openmill-ui/src/app/mod.rs`, `sidebar.rs`)**: `UvSurfacePatch::from_mesh_top_projection(mesh)` budujący gładką łatę UV z górnych ścian siatki (`normal.z > 0.15`), metoda `action_map_uv_selected()` oraz przycisk **„Mapuj UV na model 3D”** z opcją wyrównania osi do normalnej i limitem rozciągnięcia.
+  4. **E1.3 / E12.3 (`openmill-ui/src/setup_sheet.rs`)**: wiersz `Model scale` (gdy skala modelu ≠ 100%) oraz tabela `Machining Setups (WCS)` z aktywnym ustawieniem, stroną obróbki, offsetem `G54–G59`, zerem roboczym i osią `Flip`.
+- **Ograniczenia:** transmisję TCP sprawdzono wyłącznie na lokalnym serwerze mock i trybie `Loopback` — testy na fizycznym sterowniku GRBL/FluidNC pozostają otwarte. Nie uruchamiać NC na fizycznej maszynie bez próby na sucho (`air-cut`).
+
 **Pływający panel manipulacji 2D i 3D w stylu PrusaSlicer + trwała skala 3D `model_scale` (24.12.2026)**
 
 - `cargo test --workspace --locked -- --quiet`: **748 zaliczonych, 0 błędów, 23 pominiętych** (+4 nowe testy: skala 3D w `job.rs`/`model.rs`, interaktywne testy headless `egui` dla gizmo 2D i 3D).

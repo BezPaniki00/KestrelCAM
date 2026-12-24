@@ -223,6 +223,37 @@ pub struct OpenMillApp {
     show_spoilboard: bool,
     /// PrusaSlicer-style floating 3D manipulation toolbar & gizmo state.
     manip3d: gizmo::Gizmo3DState,
+    /// CNC Streamer / TCP Bridge UI state (E15F).
+    streamer_ui: StreamerUiState,
+    /// Shared library package UI state (E15C).
+    shared_lib_read_only: bool,
+    shared_lib_status: Option<String>,
+    /// General freeform mesh UV mapping options (E14.2).
+    uv_align_normal: bool,
+    uv_max_stretch: f64,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct StreamerUiState {
+    pub use_tcp_bridge: bool,
+    pub tcp_addr: String,
+    pub check_work_offset: bool,
+    pub last_status: Option<String>,
+    pub last_report: Option<String>,
+    pub last_error: Option<String>,
+}
+
+impl Default for StreamerUiState {
+    fn default() -> Self {
+        Self {
+            use_tcp_bridge: false,
+            tcp_addr: "127.0.0.1:23".into(),
+            check_work_offset: true,
+            last_status: None,
+            last_report: None,
+            last_error: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -503,6 +534,11 @@ impl OpenMillApp {
             show_stock_dims: true,
             show_spoilboard: true,
             manip3d: gizmo::Gizmo3DState::default(),
+            streamer_ui: StreamerUiState::default(),
+            shared_lib_read_only: true,
+            shared_lib_status: None,
+            uv_align_normal: true,
+            uv_max_stretch: 4.0,
             job,
             model: None,
             toolpaths: Vec::new(),
@@ -1461,6 +1497,272 @@ impl OpenMillApp {
             self.verified_contact = None;
             self.deviation.reset_field();
         }
+    }
+
+    pub(super) fn current_nc_program_text(&self) -> anyhow::Result<String> {
+        if !self.sim_gcode.is_empty() {
+            let text = self
+                .sim_gcode
+                .iter()
+                .map(|(line, _)| line.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Ok(text);
+        }
+        let any_paths = self.toolpaths.iter().any(|ops| !ops.is_empty());
+        anyhow::ensure!(
+            any_paths,
+            "{}",
+            theme::tr(
+                self.lang,
+                "Brak wygenerowanego kodu NC. Najpierw wygeneruj ścieżki.",
+                "No generated NC code yet. Generate toolpaths first.",
+            )
+        );
+        let post = openmill_post::get_post(&self.job.machine.post_processor);
+        let checked = file_actions::build_nc_program(
+            post.as_ref(),
+            &self.job,
+            self.model.as_ref(),
+            &self.toolpaths,
+        )?;
+        Ok(checked.text)
+    }
+
+    pub(super) fn action_stream_current_nc(&mut self) -> anyhow::Result<openmill_post::StreamReport> {
+        let program = self.current_nc_program_text()?;
+        let units = self.job.machine.post_config.units;
+        let expected_offset = self
+            .streamer_ui
+            .check_work_offset
+            .then(|| self.job.machine.post_config.work_offset.clone());
+        let report = if self.streamer_ui.use_tcp_bridge {
+            let addr = self.streamer_ui.tcp_addr.trim().to_string();
+            let transport = openmill_post::TcpBridgeTransport::connect(
+                &addr,
+                std::time::Duration::from_secs(3),
+            )?;
+            let mut streamer = openmill_post::GrblStreamer::new(transport, units);
+            streamer.verify_work_offset(&program, expected_offset.as_deref())?;
+            streamer.stream_program(&program)?
+        } else {
+            let mut streamer =
+                openmill_post::GrblStreamer::new(openmill_post::LoopbackTransport::new(), units);
+            streamer.verify_work_offset(&program, expected_offset.as_deref())?;
+            streamer.stream_program(&program)?
+        };
+        let mode = if self.streamer_ui.use_tcp_bridge {
+            "TCP"
+        } else {
+            "Loopback"
+        };
+        let summary = format!(
+            "{mode}: {:?} · {}/{} {}",
+            report.state,
+            report.lines_acked,
+            report.lines_total,
+            theme::tr(self.lang, "linii OK", "lines acked")
+        );
+        self.streamer_ui.last_status = report.last_status.clone();
+        self.streamer_ui.last_report = Some(summary.clone());
+        self.streamer_ui.last_error = None;
+        self.log.push(format!("CNC Streamer — {summary}"));
+        Ok(report)
+    }
+
+    pub(super) fn action_streamer_realtime(&mut self, byte: u8) -> anyhow::Result<Option<String>> {
+        let units = self.job.machine.post_config.units;
+        let status = if self.streamer_ui.use_tcp_bridge {
+            let addr = self.streamer_ui.tcp_addr.trim().to_string();
+            let transport = openmill_post::TcpBridgeTransport::connect(
+                &addr,
+                std::time::Duration::from_secs(2),
+            )?;
+            let mut streamer = openmill_post::GrblStreamer::new(transport, units);
+            match byte {
+                b'?' => streamer.query_status()?,
+                b'!' => {
+                    streamer.feed_hold()?;
+                    Some("Hold sent (!)".into())
+                }
+                b'~' => {
+                    streamer.cycle_start()?;
+                    Some("Resume sent (~)".into())
+                }
+                0x18 => {
+                    streamer.soft_reset()?;
+                    Some("Soft-reset sent (Ctrl-X)".into())
+                }
+                _ => anyhow::bail!("Unsupported realtime byte 0x{byte:02x}"),
+            }
+        } else {
+            let mut streamer =
+                openmill_post::GrblStreamer::new(openmill_post::LoopbackTransport::new(), units);
+            match byte {
+                b'?' => streamer.query_status()?,
+                b'!' => {
+                    streamer.feed_hold()?;
+                    Some("Loopback Hold (!)".into())
+                }
+                b'~' => {
+                    streamer.cycle_start()?;
+                    Some("Loopback Resume (~)".into())
+                }
+                0x18 => {
+                    streamer.soft_reset()?;
+                    Some("Loopback Soft-reset (Ctrl-X)".into())
+                }
+                _ => anyhow::bail!("Unsupported realtime byte 0x{byte:02x}"),
+            }
+        };
+        if let Some(ref s) = status {
+            self.streamer_ui.last_status = Some(s.clone());
+            self.log.push(format!("CNC Streamer: {s}"));
+        }
+        self.streamer_ui.last_error = None;
+        Ok(status)
+    }
+
+    pub(super) fn action_export_shared_library(
+        &mut self,
+        path: &std::path::Path,
+        package_id: &str,
+        version: &str,
+        read_only: bool,
+    ) -> anyhow::Result<String> {
+        let mat_lib = MaterialLibrary::default();
+        let doc = ToolLibraryDocument::from_legacy_tools(
+            &self.job.tools,
+            &self.job.machine.name,
+            &mat_lib,
+        );
+        let access = if read_only {
+            LibraryAccessMode::ReadOnly
+        } else {
+            LibraryAccessMode::Editable
+        };
+        let pkg = SharedLibraryPackage::new(
+            package_id,
+            version,
+            access,
+            format!("kestrelcam:{}", self.job.machine.name),
+            doc,
+            mat_lib.materials,
+        )?;
+        let checksum = pkg.fnv1a64_checksum.clone();
+        let json = serde_json::to_vec_pretty(&pkg)?;
+        persistence::write_atomic(path, &json)?;
+        let msg = format!(
+            "{} {} (FNV-1a: {})",
+            theme::tr(self.lang, "Zapisano pakiet:", "Exported package:"),
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("package.json"),
+            checksum
+        );
+        self.shared_lib_status = Some(msg.clone());
+        self.log.push(msg);
+        Ok(checksum)
+    }
+
+    pub(super) fn action_import_shared_library(
+        &mut self,
+        path: &std::path::Path,
+    ) -> anyhow::Result<(usize, MergeReport, bool)> {
+        let text = std::fs::read_to_string(path)?;
+        let pkg: SharedLibraryPackage = serde_json::from_str(&text)?;
+        pkg.verify_integrity()?;
+        let was_forked = pkg.access_mode == LibraryAccessMode::ReadOnly;
+        let incoming = if was_forked {
+            pkg.fork_editable(format!("{}-local", pkg.package_id), pkg.version.clone())?
+        } else {
+            pkg
+        };
+        let mat_lib = MaterialLibrary::default();
+        let local_doc = ToolLibraryDocument::from_legacy_tools(
+            &self.job.tools,
+            &self.job.machine.name,
+            &mat_lib,
+        );
+        let mut local_pkg = SharedLibraryPackage::new(
+            "local-workspace",
+            "1.0",
+            LibraryAccessMode::Editable,
+            "local",
+            local_doc,
+            mat_lib.materials,
+        )?;
+        let merge_report = local_pkg.merge_non_destructive(&incoming.library, &incoming.materials)?;
+        let imported = tabs::import_assigned_tools(&mut self.job, &incoming.library)?;
+        self.selected_tool = self.job.tools.iter().position(|t| t.library.is_some());
+        let msg = format!(
+            "{}: +{}/{} {} ({})",
+            theme::tr(self.lang, "Scalono pakiet", "Merged package"),
+            merge_report.added_tools,
+            imported,
+            theme::tr(self.lang, "narzędzi", "tools"),
+            if was_forked { "fork ReadOnly" } else { "Editable" }
+        );
+        self.shared_lib_status = Some(msg.clone());
+        self.log.push(msg);
+        Ok((imported, merge_report, was_forked))
+    }
+
+    pub(super) fn action_map_uv_selected(&mut self) -> anyhow::Result<UvDistortionReport> {
+        let idx = self
+            .selected_op
+            .ok_or_else(|| anyhow::anyhow!("Select an operation first"))?;
+        let model = self
+            .model
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Import a 3D model first"))?;
+        let paths = self
+            .toolpaths
+            .get(idx)
+            .ok_or_else(|| anyhow::anyhow!("Selected operation has no generated toolpaths"))?;
+        anyhow::ensure!(!paths.is_empty(), "Generate toolpath before UV mapping");
+
+        let patch = UvSurfacePatch::from_mesh_top_projection(&model.mesh)?;
+        let aabb = model.aabb;
+        let params = UvMapParams {
+            xy_origin: [aabb.mins.x as f64, aabb.mins.y as f64],
+            xy_size: [
+                (aabb.maxs.x - aabb.mins.x).max(1e-4) as f64,
+                (aabb.maxs.y - aabb.mins.y).max(1e-4) as f64,
+            ],
+            u_range: [0.0, 1.0],
+            v_range: [0.0, 1.0],
+            surface_offset_mm: 0.0,
+            align_to_normal: self.uv_align_normal,
+            max_stretch_ratio: self.uv_max_stretch.max(1.0),
+            max_anisotropy: self.uv_max_stretch.max(1.0),
+            reject_excessive_distortion: true,
+            max_segment_mm: Some(1.0),
+        };
+        let mut mapped = Vec::with_capacity(paths.len());
+        let mut worst: Option<UvDistortionReport> = None;
+        for tp in paths {
+            let (m, rep) = map_toolpath_uv(tp, &patch, &params)?;
+            mapped.push(m);
+            worst = Some(match worst {
+                None => rep,
+                Some(prev) => UvDistortionReport {
+                    max_stretch: prev.max_stretch.max(rep.max_stretch),
+                    min_stretch: prev.min_stretch.min(rep.min_stretch),
+                    max_anisotropy: prev.max_anisotropy.max(rep.max_anisotropy),
+                    out_of_chart_points: prev.out_of_chart_points + rep.out_of_chart_points,
+                    exceeds_threshold: prev.exceeds_threshold || rep.exceeds_threshold,
+                },
+            });
+        }
+        let report = worst.ok_or_else(|| anyhow::anyhow!("UV mapping produced no paths"))?;
+        self.replace_mapped_paths(idx, mapped)?;
+        self.log.push(format!(
+            "{} #{}: stretch {:.2}x, anisotropy {:.2}x",
+            theme::tr(self.lang, "Mapowanie UV operacji", "UV-mapped operation"),
+            idx + 1,
+            report.max_stretch,
+            report.max_anisotropy
+        ));
+        Ok(report)
     }
 
     pub(super) fn action_repair_model_mesh(&mut self) -> anyhow::Result<openmill_core::MeshRepairReport> {

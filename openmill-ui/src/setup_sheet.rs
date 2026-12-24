@@ -69,6 +69,18 @@ pub fn render_html(job: &Job, toolpaths: &[Vec<Toolpath>], timing: &JobTiming) -
         row(&mut s, "Model", &html_escape(p));
     }
     row(&mut s, "Stock", &stock_label(&job.stock));
+    if job.model_scale.iter().any(|v| (v - 1.0).abs() > 1e-4) {
+        row(
+            &mut s,
+            "Model scale",
+            &format!(
+                "{:.1}% × {:.1}% × {:.1}%",
+                job.model_scale[0] * 100.0,
+                job.model_scale[1] * 100.0,
+                job.model_scale[2] * 100.0,
+            ),
+        );
+    }
     row(
         &mut s,
         "Work offset",
@@ -132,6 +144,48 @@ pub fn render_html(job: &Job, toolpaths: &[Vec<Toolpath>], timing: &JobTiming) -
         row(&mut s, "Estimated runtime", "Unavailable until all enabled operations have valid NC");
     }
     s.push_str("</table>\n");
+
+    // ── Machining Setups (WCS) ──
+    if !job.setups.is_empty() {
+        s.push_str("<h2>Machining Setups (WCS)</h2>\n");
+        s.push_str("<table class=\"data\">\n");
+        s.push_str("<thead><tr><th>#</th><th>Setup</th><th>Side</th><th>WCS</th><th>Origin</th><th>Flip Axis</th></tr></thead>\n<tbody>\n");
+        for (i, setup) in job.setups.iter().enumerate() {
+            let active_badge = if i == job.active_setup {
+                " <strong>(active)</strong>"
+            } else {
+                ""
+            };
+            let side = match setup.side {
+                openmill_core::WorkSide::Top => "Top",
+                openmill_core::WorkSide::Bottom => "Bottom",
+                openmill_core::WorkSide::Indexed => "Indexed",
+            };
+            let origin = match setup.work_origin {
+                TopFrontLeft => "Stock top, front left",
+                TopCenter => "Stock top, center",
+                BottomFrontLeft => "Stock bottom, front left",
+                BottomCenter => "Stock bottom, center",
+                ModelOrigin => "Model coordinate zero",
+            };
+            let flip = match setup.flip_axis {
+                Some(openmill_core::FlipAxis::FlipAroundX) => "Around X",
+                Some(openmill_core::FlipAxis::FlipAroundY) => "Around Y",
+                None => "—",
+            };
+            s.push_str(&format!(
+                "<tr><td>{}</td><td>{}{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+                i + 1,
+                html_escape(&setup.name),
+                active_badge,
+                side,
+                html_escape(&setup.wcs_offset),
+                origin,
+                flip,
+            ));
+        }
+        s.push_str("</tbody></table>\n");
+    }
 
     // ── Tools ──
     s.push_str("<h2>Tools</h2>\n");
@@ -445,4 +499,33 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = if m <= 2 { y + 1 } else { y };
     (y, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_sheet_renders_model_scale_and_wcs_setups_table() {
+        let mut job = Job::default();
+        job.model_scale = [1.5, 0.75, 2.0];
+        let idx = job
+            .add_setup(
+                "Strona <dolna>",
+                openmill_core::WorkSide::Bottom,
+                "G55",
+                openmill_core::WorkOriginPreset::BottomFrontLeft,
+                Some(openmill_core::FlipAxis::FlipAroundX),
+            )
+            .unwrap();
+        job.activate_setup(idx).unwrap();
+        let html = render_html(&job, &[], &JobTiming::default());
+        assert!(html.contains("Model scale"), "missing model scale row");
+        assert!(html.contains("150.0% × 75.0% × 200.0%"), "bad scale formatting");
+        assert!(html.contains("Machining Setups (WCS)"), "missing setups table");
+        assert!(html.contains("Strona &lt;dolna&gt;"), "missing escaped setup name");
+        assert!(html.contains("(active)"), "missing active setup marker");
+        assert!(html.contains("G55"));
+        assert!(html.contains("Around X"));
+    }
 }

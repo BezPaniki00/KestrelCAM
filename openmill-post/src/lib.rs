@@ -22,7 +22,10 @@ pub use program::{
 pub use motion_check::{MotionCheckedProgram, PostedMotionSite};
 pub use posted_motion::rotary_angles_by_point;
 pub use motion_check::MotionCheckedProgram as FixtureProgram;
-pub use streamer::{GrblStreamer, LoopbackTransport, MachineTransport, StreamReport, StreamState};
+pub use streamer::{
+    GrblStreamer, LoopbackTransport, MachineTransport, StreamReport, StreamState,
+    TcpBridgeTransport,
+};
 pub use timing::{PlaybackTimeline, ProgramTimer};
 
 pub use centroid::CentroidPost;

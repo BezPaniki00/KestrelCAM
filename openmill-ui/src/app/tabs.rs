@@ -26,7 +26,7 @@ fn tool_reference(job: &Job, id: u32) -> Option<&str> {
 
 /// Import the active magazine only. Resolve and verify every change before
 /// replacing the project list, keeping unrelated project slots and local feeds.
-fn import_assigned_tools(job: &mut Job, doc: &ToolLibraryDocument) -> anyhow::Result<usize> {
+pub(super) fn import_assigned_tools(job: &mut Job, doc: &ToolLibraryDocument) -> anyhow::Result<usize> {
     let imported = doc.assigned_tools(&job.machine.name, job.material_id.as_deref())?;
     let count = imported.len();
     let mut next = job.tools.clone();
@@ -178,6 +178,91 @@ impl OpenMillApp {
                     }
                 }
             });
+
+            ui.separator();
+
+            ui.collapsing(
+                tr(
+                    lang,
+                    "Transmisja CNC (GRBL / FluidNC · E15F)",
+                    "CNC Streamer (GRBL / FluidNC · E15F)",
+                ),
+                |ui| {
+                    ui.colored_label(
+                        super::theme::ACCENT_AMBER,
+                        tr(
+                            lang,
+                            "⚠ Nie uruchamiaj na fizycznej maszynie bez próby na sucho (air-cut).",
+                            "⚠ Never run on a physical machine without an air-cut test.",
+                        ),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.radio_value(
+                            &mut self.streamer_ui.use_tcp_bridge,
+                            false,
+                            tr(lang, "Loopback (test)", "Loopback (dry-run)"),
+                        );
+                        ui.radio_value(
+                            &mut self.streamer_ui.use_tcp_bridge,
+                            true,
+                            "TCP Bridge (FluidNC / Wi-Fi)",
+                        );
+                    });
+                    if self.streamer_ui.use_tcp_bridge {
+                        ui.horizontal(|ui| {
+                            ui.label(tr(lang, "Adres TCP:", "TCP address:"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.streamer_ui.tcp_addr)
+                                    .desired_width(180.0)
+                                    .hint_text("192.168.4.1:23"),
+                            );
+                        });
+                    }
+                    ui.checkbox(
+                        &mut self.streamer_ui.check_work_offset,
+                        tr(
+                            lang,
+                            "Sprawdź offset WCS (G54–G59)",
+                            "Verify WCS offset (G54–G59)",
+                        ),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        let send_label = if self.streamer_ui.use_tcp_bridge {
+                            tr(lang, "Wyślij NC (TCP)", "Stream NC (TCP)")
+                        } else {
+                            tr(lang, "Test Loopback NC", "Test Loopback NC")
+                        };
+                        if ui.add(primary_button(send_label)).clicked() {
+                            if let Err(err) = self.action_stream_current_nc() {
+                                self.streamer_ui.last_error = Some(format!("{err:#}"));
+                                self.log.push(format!("CNC Streamer error: {err:#}"));
+                            }
+                        }
+                        for (label, byte) in [
+                            (tr(lang, "Status ?", "Status ?"), b'?'),
+                            (tr(lang, "Pauza !", "Hold !"), b'!'),
+                            (tr(lang, "Wznów ~", "Resume ~"), b'~'),
+                            ("Reset Ctrl-X", 0x18),
+                        ] {
+                            if ui.button(label).clicked() {
+                                if let Err(err) = self.action_streamer_realtime(byte) {
+                                    self.streamer_ui.last_error = Some(format!("{err:#}"));
+                                    self.log.push(format!("CNC Streamer error: {err:#}"));
+                                }
+                            }
+                        }
+                    });
+                    if let Some(ref rep) = self.streamer_ui.last_report {
+                        ui.label(egui::RichText::new(rep).color(super::theme::ACCENT_YELLOW));
+                    }
+                    if let Some(ref st) = self.streamer_ui.last_status {
+                        ui.small(format!("{}: {st}", tr(lang, "Status", "Status")));
+                    }
+                    if let Some(ref err) = self.streamer_ui.last_error {
+                        ui.colored_label(super::theme::ACCENT_DANGER, err);
+                    }
+                },
+            );
 
             ui.separator();
 
@@ -595,6 +680,61 @@ impl OpenMillApp {
                         }
                     }
                 });
+                ui.separator();
+                ui.label(tr(lang, "Pakiet zespołu (E15C)", "Team Package (E15C)"));
+                ui.checkbox(
+                    &mut self.shared_lib_read_only,
+                    tr(lang, "Tylko do odczytu (ReadOnly)", "Read-only package"),
+                );
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(tr(lang, "Eksportuj FNV", "Export FNV"))
+                        .on_hover_text(tr(
+                            lang,
+                            "Zapisz współdzielony pakiet JSON z sumą kontrolną FNV-1a.",
+                            "Export checksummed SharedLibraryPackage JSON (FNV-1a).",
+                        ))
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("KestrelCAM Shared Library", &["json"])
+                            .set_file_name("shared_library.json")
+                            .save_file()
+                        {
+                            if let Err(err) = self.action_export_shared_library(
+                                &path,
+                                "team-catalog",
+                                "1.0",
+                                self.shared_lib_read_only,
+                            ) {
+                                self.shared_lib_status = Some(format!("{err:#}"));
+                                self.log.push(format!("SharedLibrary export failed: {err:#}"));
+                            }
+                        }
+                    }
+                    if ui
+                        .button(tr(lang, "Importuj / Scal", "Import / Merge"))
+                        .on_hover_text(tr(
+                            lang,
+                            "Weryfikuje FNV-1a, tworzy fork dla ReadOnly i scala narzędzia bez nadpisywania.",
+                            "Verifies FNV-1a, forks ReadOnly packages, and merges non-destructively.",
+                        ))
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("KestrelCAM Shared Library", &["json"])
+                            .pick_file()
+                        {
+                            if let Err(err) = self.action_import_shared_library(&path) {
+                                self.shared_lib_status = Some(format!("{err:#}"));
+                                self.log.push(format!("SharedLibrary import failed: {err:#}"));
+                            }
+                        }
+                    }
+                });
+                if let Some(ref st) = self.shared_lib_status {
+                    ui.small(st);
+                }
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {

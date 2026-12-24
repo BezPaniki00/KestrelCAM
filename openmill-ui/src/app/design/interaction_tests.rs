@@ -956,3 +956,127 @@ fn manip_3d_toolbar_move_scale_rotate_drop_to_bed_and_omp_roundtrip() {
     assert_eq!(app.job.model_rotation_deg, [0.0; 3]);
     assert_eq!(app.job.model_scale, [1.0; 3]);
 }
+
+#[test]
+fn streamer_shared_library_uv_map_and_setup_sheet_acceptance() {
+    use parry3d::math::Point as PPoint;
+    use parry3d::shape::TriMesh;
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. E15F.1 Streamer Loopback + WCS mismatch rejection
+    app.job.machine.post_config.work_offset = "G54".into();
+    app.job.machine.post_config.units = openmill_core::Units::Metric;
+    app.sim_gcode = vec![
+        ("G90 G21 G54".into(), None),
+        ("G0 X0 Y0 Z5".into(), None),
+        ("G1 Z-1 F300".into(), None),
+        ("M30".into(), None),
+    ];
+    let rep = app.action_stream_current_nc().unwrap();
+    assert_eq!(rep.state, openmill_post::StreamState::Completed);
+    assert_eq!(rep.lines_acked, 4);
+    assert!(app.action_streamer_realtime(b'?').unwrap().is_some());
+    assert!(app.action_streamer_realtime(b'!').unwrap().is_some());
+    assert!(app.action_streamer_realtime(b'~').unwrap().is_some());
+    assert!(app.action_streamer_realtime(0x18).unwrap().is_some());
+
+    // WCS mismatch must be rejected before streaming
+    app.sim_gcode[0].0 = "G90 G21 G55".into();
+    assert!(app.action_stream_current_nc().is_err());
+
+    // 2. E15C.1 Shared Library export (ReadOnly), tamper detection, and auto-fork merge
+    let pkg_path = dir.path().join("team.json");
+    let checksum = app
+        .action_export_shared_library(&pkg_path, "team-cat", "1.0", true)
+        .unwrap();
+    assert_eq!(checksum.len(), 16);
+
+    let bad_path = dir.path().join("team_tampered.json");
+    let tampered = std::fs::read_to_string(&pkg_path)
+        .unwrap()
+        .replace("6mm Flat End", "6mm Hacked End");
+    std::fs::write(&bad_path, tampered).unwrap();
+    assert!(app.action_import_shared_library(&bad_path).is_err());
+
+    let (imported, _merge, was_forked) = app.action_import_shared_library(&pkg_path).unwrap();
+    assert!(was_forked, "ReadOnly package must fork before merge");
+    assert!(imported >= 1);
+
+    // 3. E14.2 Mesh UV mapping onto dome TriMesh
+    let n = 8usize;
+    let mut verts = Vec::new();
+    for iy in 0..=n {
+        for ix in 0..=n {
+            let x = -15.0 + (ix as f64 / n as f64) * 30.0;
+            let y = -15.0 + (iy as f64 / n as f64) * 30.0;
+            let z = (8.0 - (x * x + y * y) * 0.015).max(0.0);
+            verts.push(PPoint::new(x as f32, y as f32, z as f32));
+        }
+    }
+    let mut tris = Vec::new();
+    let stride = (n + 1) as u32;
+    for iy in 0..n as u32 {
+        for ix in 0..n as u32 {
+            let i00 = iy * stride + ix;
+            let i10 = i00 + 1;
+            let i01 = (iy + 1) * stride + ix;
+            let i11 = i01 + 1;
+            tris.push([i00, i10, i11]);
+            tris.push([i00, i11, i01]);
+        }
+    }
+    app.model = Some(WorkpieceModel::new(
+        TriMesh::new(verts, tris),
+        StockShape::BoundingBox {
+            margin: nalgebra::Vector3::zeros(),
+        },
+    ));
+    let op: Operation = serde_json::from_value(serde_json::json!({
+        "name": "UV Test",
+        "tool_id": 1,
+        "strategy": "2D Profile",
+        "params": {},
+        "spindle_speed": 10000.0,
+        "enabled": true
+    }))
+    .unwrap();
+    app.job.operations.push(op);
+    let mut tp = Toolpath::new(1, OperationType::Contour, "Planar");
+    for [x, y] in [[-10.0, -10.0], [0.0, 0.0], [10.0, 10.0]] {
+        tp.points.push(ToolpathPoint {
+            position: nalgebra::Point3::new(x, y, 0.0),
+            orientation: nalgebra::Vector3::z_axis(),
+            feed_rate: 400.0,
+            move_type: MoveType::Linear,
+        });
+    }
+    app.toolpaths.push(vec![tp]);
+    app.selected_op = Some(0);
+    let uv_report = app.action_map_uv_selected().unwrap();
+    assert_eq!(uv_report.out_of_chart_points, 0);
+    let mapped_pts = &app.toolpaths[0][0].points;
+    let center_z = mapped_pts
+        .iter()
+        .min_by(|a, b| a.position.x.hypot(a.position.y).total_cmp(&b.position.x.hypot(b.position.y)))
+        .unwrap()
+        .position
+        .z;
+    assert!(center_z > mapped_pts[0].position.z + 1.0, "expected dome curvature");
+    assert!(app.verified_contact.is_none());
+
+    // 4. Headless egui render check for Machine & Tools tabs
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1024.0, 720.0))),
+        ..Default::default()
+    };
+    let _ = ctx.run(input.clone(), |ctx| {
+        app.show_machine_tab(ctx);
+    });
+    app.selected_tool = Some(0);
+    let _ = ctx.run(input, |ctx| {
+        app.show_tools_tab(ctx);
+    });
+}
