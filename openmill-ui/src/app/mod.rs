@@ -98,6 +98,7 @@ pub struct OpenMillApp {
 
     // Simulation
     sim_playing: bool,
+    sim_play_all: bool,
     sim_progress: f32,
     sim_prev_progress: f64,
     sim_playback_progress: f64,
@@ -287,12 +288,15 @@ pub struct PendingVoxelReplay {
     pub cur_op: usize,
     pub cur_tp: usize,
     pub cur_pt: usize,
+    /// Optional partial starting progress (`0.0..=1.0`) for `cur_op` when
+    /// resuming cumulatively from an already-carved prior operation.
+    pub start_progress: Option<f64>,
 }
 
 /// How many GPU carve dispatches we permit per frame while
 /// fast-forwarding the voxel grid through prior operations.
 /// The cursor resumes next frame when this dispatch budget is exhausted.
-const VOXEL_REPLAY_BUDGET_PER_FRAME: usize = 64;
+const VOXEL_REPLAY_BUDGET_PER_FRAME: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -565,6 +569,7 @@ impl OpenMillApp {
             camera: OrbitCamera::default(),
             log: vec![theme::tr(theme::Lang::default(), "Uruchomiono KestrelCAM.", "KestrelCAM started.").into()],
             sim_playing: false,
+            sim_play_all: false,
             sim_progress: 0.0,
             sim_prev_progress: 0.0,
             sim_playback_progress: 0.0,
@@ -670,7 +675,17 @@ impl eframe::App for OpenMillApp {
                 self.step_playback_frame(f64::from(dt * self.sim_speed));
                 if self.sim_progress >= 1.0 {
                     self.sim_progress = 1.0;
-                    self.sim_playing = false;
+                    if self.sim_play_all {
+                        if let Some(next_op) = self.next_enabled_sim_op() {
+                            self.select_simulation_operation(next_op);
+                            self.sim_playing = true;
+                        } else {
+                            self.sim_playing = false;
+                            self.sim_play_all = false;
+                        }
+                    } else {
+                        self.sim_playing = false;
+                    }
                 }
             }
             ctx.request_repaint();
@@ -1299,6 +1314,7 @@ fn displayed_sim_progress_tracks_carved_voxel_cursor_during_simulation() {
         cur_op: 0,
         cur_tp: 0,
         cur_pt: 0,
+        start_progress: None,
     });
     assert_eq!(app.displayed_sim_progress(), 0.75);
 }
@@ -2105,6 +2121,7 @@ impl OpenMillApp {
     fn reset_playback(&mut self) {
         self.deviation.reset_stock();
         self.sim_playing = false;
+        self.sim_play_all = false;
         self.sim_op_idx = None;
         self.sim_progress = 0.0;
         self.sim_prev_progress = 0.0;
@@ -2118,6 +2135,115 @@ impl OpenMillApp {
             }
             vp.upload_collisions(&rs.device, &[]);
         }
+    }
+
+    pub(super) fn next_enabled_sim_op(&self) -> Option<usize> {
+        let start = self.selected_op.map_or(0, |i| i + 1);
+        (start..self.job.operations.len()).find(|&idx| {
+            self.job.operations[idx].enabled
+                && self
+                    .toolpaths
+                    .get(idx)
+                    .is_some_and(|paths| paths.iter().any(|p| !p.is_empty()))
+        })
+    }
+
+    pub(super) fn first_enabled_sim_op(&self) -> Option<usize> {
+        (0..self.job.operations.len()).find(|&idx| {
+            self.job.operations[idx].enabled
+                && self
+                    .toolpaths
+                    .get(idx)
+                    .is_some_and(|paths| paths.iter().any(|p| !p.is_empty()))
+        })
+    }
+
+    /// Aspire-style cumulative operation switching: moving forward from a carved
+    /// operation preserves the existing voxel stock and finishes only the missing
+    /// delta before carving `new_op` on top. Moving backward resets and replays.
+    pub(super) fn select_simulation_operation(&mut self, new_op: usize) {
+        let prev_op = self.sim_op_idx;
+        let prev_progress = self.sim_prev_progress;
+        self.deviation.reset_stock();
+        self.sim_nc_seconds = None;
+        self.selected_op = Some(new_op);
+        self.sim_progress = 0.0;
+        self.sim_prev_progress = 0.0;
+        self.sim_playback_progress = 0.0;
+
+        if let Some(prev) = prev_op {
+            if new_op == prev && self.pending_voxel_replay.is_none() {
+                self.sim_progress = prev_progress as f32;
+                self.sim_prev_progress = prev_progress;
+                self.sim_playback_progress = prev_progress;
+                return;
+            }
+            if new_op > prev && self.pending_voxel_replay.is_none() {
+                let any_between = (prev + 1..new_op).any(|i| {
+                    self.job.operations.get(i).is_some_and(|op| op.enabled)
+                        && self.toolpaths.get(i).is_some_and(|ps| ps.iter().any(|p| !p.is_empty()))
+                });
+                if prev_progress >= 1.0 - 1e-6 && !any_between {
+                    // Direct cumulative handoff — zero voxel wipe!
+                    self.sim_op_idx = Some(new_op);
+                    self.pending_voxel_replay = None;
+                    self.update_sim_gcode();
+                    self.update_sim_viewport();
+                    return;
+                }
+                // Keep existing carved material and fast-forward remaining delta from prev -> new_op.
+                self.sim_op_idx = None;
+                self.pending_voxel_replay = Some(PendingVoxelReplay {
+                    target_op: new_op,
+                    cur_op: prev,
+                    cur_tp: 0,
+                    cur_pt: 0,
+                    start_progress: Some(prev_progress),
+                });
+                self.update_sim_gcode();
+                self.update_sim_viewport();
+                return;
+            }
+        }
+
+        // Backward jump or cold start: rebuild cumulatively from blank through 0..new_op.
+        self.sim_op_idx = None;
+        self.sim_collisions.clear();
+        if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
+            if self.view_mode == ViewMode::Simulation {
+                vp.reset_voxel(&rs.queue);
+            }
+            vp.upload_collisions(&rs.device, &[]);
+        }
+        self.pending_voxel_replay = Some(PendingVoxelReplay {
+            target_op: new_op,
+            cur_op: 0,
+            cur_tp: 0,
+            cur_pt: 0,
+            start_progress: None,
+        });
+        self.update_sim_gcode();
+        self.update_sim_viewport();
+    }
+
+    pub(super) fn start_preview_all_operations(&mut self) {
+        let Some(first) = self.first_enabled_sim_op() else {
+            return;
+        };
+        if self.view_mode != ViewMode::Simulation {
+            self.enter_simulation_view();
+        }
+        let at_end = self.sim_progress >= 1.0 - 1e-6 && self.next_enabled_sim_op().is_none();
+        if at_end || self.selected_op.is_none() {
+            self.reset_playback();
+            self.select_simulation_operation(first);
+        } else if self.sim_progress >= 1.0 - 1e-6 {
+            if let Some(next) = self.next_enabled_sim_op() {
+                self.select_simulation_operation(next);
+            }
+        }
+        self.sim_play_all = true;
+        self.sim_playing = true;
     }
 
     fn focus_selected_toolpath(&mut self) {
@@ -2222,6 +2348,7 @@ impl OpenMillApp {
                 cur_op: 0,
                 cur_tp: 0,
                 cur_pt: 0,
+                start_progress: None,
             });
         }
         self.process_voxel_replay(ctx);
@@ -2287,14 +2414,54 @@ impl OpenMillApp {
 
         let mut budget = VOXEL_REPLAY_BUDGET_PER_FRAME;
         while budget > 0 && pending.cur_op < target {
-            // Skip ops that have no toolpath yet.
-            if pending.cur_op >= self.toolpaths.len() {
+            // Skip disabled operations or ops that have no toolpath yet.
+            if pending.cur_op >= self.toolpaths.len()
+                || !self
+                    .job
+                    .operations
+                    .get(pending.cur_op)
+                    .is_some_and(|op| op.enabled)
+            {
                 pending.cur_op += 1;
                 pending.cur_tp = 0;
                 pending.cur_pt = 0;
+                pending.start_progress = None;
                 continue;
             }
             let paths = &self.toolpaths[pending.cur_op];
+            if let Some(start_p) = pending.start_progress {
+                let batch = openmill_core::toolpath::playback::cutting_slices(
+                    paths,
+                    start_p,
+                    1.0,
+                    budget,
+                );
+                for slice in &batch.segments {
+                    if let Some(tool) = self.job.tools.iter().find(|t| t.id == slice.tool_id) {
+                        let start = slice.start.cast::<f32>();
+                        let end = slice.end.cast::<f32>();
+                        vp.carve_voxel(
+                            &rs.device,
+                            &rs.queue,
+                            &start,
+                            &end,
+                            tool,
+                            pending.cur_op as u32,
+                        );
+                    }
+                }
+                budget = budget.saturating_sub(batch.segments.len());
+                if batch.completed_progress >= 1.0 - 1e-6 || batch.segments.is_empty() {
+                    pending.cur_op += 1;
+                    pending.cur_tp = 0;
+                    pending.cur_pt = 0;
+                    pending.start_progress = None;
+                } else {
+                    pending.start_progress = Some(batch.completed_progress);
+                    break;
+                }
+                continue;
+            }
             if pending.cur_tp >= paths.len() {
                 pending.cur_op += 1;
                 pending.cur_tp = 0;

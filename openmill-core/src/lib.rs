@@ -7,7 +7,7 @@ pub use strategies::{
     OutlineVCarveParams, PhotoVCarve, PhotoVCarveParams, Pocket2D, Pocket2DParams,
     Pocket2DPattern, PrismCarving, PrismCarvingParams, Profile2D, Profile2DParams,
     Profile2DSource, ProfileSide, ReliefFinishing, ReliefFinishingParams, ReliefRoughing,
-    ReliefRoughingParams, TabConfig, VCarveInlay, VCarveInlayParams,
+    ReliefRoughingParams, ReliefRoughingPattern, TabConfig, VCarveInlay, VCarveInlayParams,
 };
 pub mod assets;
 pub mod cabinet;
@@ -77,9 +77,10 @@ pub use relief::{
 };
 pub use relief_ops::{
     apply_draft_angle, apply_sculpt_brush_with_delta, clip_heightfield_to_region,
-    diff_heightfields, extrude_and_weave, offset_heightfield, sculpt_brush,
-    slice_heightfield_to_z_layers, smooth_heightfield, turn_spin_profile, two_rail_sweep,
-    two_rail_sweep_multi, ReliefDelta, ReliefDeltaHistory, ReliefSlice, SculptBrushKind,
+    curved_substrate_uv_patch, diff_heightfields, drape_heightfield_onto_curved_surface,
+    extrude_and_weave, offset_heightfield, sculpt_brush, slice_heightfield_to_z_layers,
+    smooth_heightfield, turn_spin_profile, two_rail_sweep, two_rail_sweep_multi,
+    CurvedSubstrateKind, ReliefDelta, ReliefDeltaHistory, ReliefSlice, SculptBrushKind,
 };
 pub use production::{
     apply_nesting_to_entities, generate_registration_dowels, merge_and_optimize_toolpaths,

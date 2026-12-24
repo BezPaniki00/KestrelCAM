@@ -1124,3 +1124,638 @@ fn gpu_viewport_shaders_and_pipelines_validate() {
     crate::viewport::validate_viewport_shaders(&device);
     device.poll(wgpu::Maintain::Wait);
 }
+
+/// Read back all raw voxel tags from the 3D texture.
+/// In `voxel.rs`, `0` = untouched solid material, `1` = initial air, `2 + op_id` = carved by op `op_id`.
+fn read_voxel_tags(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    volume: &VoxelVolume,
+) -> Vec<u32> {
+    let [nx, ny, nz] = volume.resolution;
+    assert_eq!(nx % 64, 0, "nx must be a multiple of 64 for 256-byte row alignment");
+    let bpr = nx * 4;
+    let total_bytes = (bpr * ny * nz) as u64;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("voxel_count_readback"),
+        size: total_bytes,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::ImageCopyTexture {
+            texture: &volume.texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::ImageCopyBuffer {
+            buffer: &buffer,
+            layout: wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr),
+                rows_per_image: Some(ny),
+            },
+        },
+        wgpu::Extent3d {
+            width: nx,
+            height: ny,
+            depth_or_array_layers: nz,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+    device.poll(wgpu::Maintain::Wait);
+    rx.recv().unwrap().unwrap();
+    let data = buffer.slice(..).get_mapped_range();
+    data.chunks_exact(4)
+        .map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap()))
+        .collect()
+}
+
+/// Return `(removed_voxels, op0_voxels, op1_voxels, total_voxels)` from a voxel tag snapshot.
+fn summarize_voxel_tags(tags: &[u32]) -> (usize, usize, usize, usize) {
+    let mut removed = 0usize;
+    let mut op0 = 0usize;
+    let mut op1 = 0usize;
+    for &val in tags {
+        if val >= 2 {
+            removed += 1;
+            if val == 2 {
+                op0 += 1;
+            } else if val == 3 {
+                op1 += 1;
+            }
+        }
+    }
+    (removed, op0, op1, tags.len())
+}
+
+/// Count voxels that were carved in `prev` (`>= 2`) but reverted back to untouched solid (`0`) in `next`.
+fn count_reverted_voxels(prev: &[u32], next: &[u32]) -> usize {
+    assert_eq!(prev.len(), next.len());
+    prev.iter()
+        .zip(next.iter())
+        .filter(|&(&a, &b)| a >= 2 && b == 0)
+        .count()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn carve_toolpath_slice_cumulative(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    volume: &VoxelVolume,
+    bind: &wgpu::BindGroup,
+    stock_min: [f32; 3],
+    stock_max: [f32; 3],
+    tp: &openmill_core::Toolpath,
+    start_idx: usize,
+    end_idx: usize,
+    tool: &openmill_core::Tool,
+    op_id: u32,
+) -> usize {
+    let end = end_idx.min(tp.points.len());
+    let start = start_idx.min(end);
+    let mut carved = 0usize;
+    for w in tp.points[start..end].windows(2) {
+        if !w[1].move_type.is_cutting() {
+            continue;
+        }
+        let s = w[0].position;
+        let e = w[1].position;
+        let ax = w[0].orientation.into_inner();
+        let ae = w[1].orientation.into_inner();
+        let mut u = VoxelUniforms {
+            stock_min: [stock_min[0], stock_min[1], stock_min[2], 0.0],
+            stock_max: [stock_max[0], stock_max[1], stock_max[2], 0.0],
+            tool_start: [s.x as f32, s.y as f32, s.z as f32, 0.0],
+            tool_end: [e.x as f32, e.y as f32, e.z as f32, 0.0],
+            tool_axis_start: [ax.x as f32, ax.y as f32, ax.z as f32, 0.0],
+            tool_axis_end: [ae.x as f32, ae.y as f32, ae.z as f32, 0.0],
+            tool_params: [0.0; 4],
+            op_info: [0.0; 4],
+            dispatch_origin: [0; 4],
+            sdf_min: [0.0; 4],
+            sdf_max: [0.0; 4],
+        };
+        u.set_cutter(&tool.shape, op_id);
+        let Some([sx, sy, sz]) = u.swept_region(volume.resolution) else {
+            continue;
+        };
+        if sx == 0 || sy == 0 || sz == 0 {
+            continue;
+        }
+        queue.write_buffer(&volume.uniform_buffer, 0, bytemuck::bytes_of(&u));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&volume.compute_pipeline);
+            pass.set_bind_group(0, bind, &[]);
+            pass.dispatch_workgroups(sx.div_ceil(4), sy.div_ceil(4), sz.div_ceil(4));
+        }
+        queue.submit(Some(encoder.finish()));
+        carved += 1;
+    }
+    carved
+}
+
+fn toolpath_metrics_summary(tp: &openmill_core::Toolpath) -> (usize, usize, f64, f64) {
+    let mut retracts = 0usize;
+    let mut cut_moves = 0usize;
+    let mut rapid_mm = 0.0_f64;
+    let mut cut_mm = 0.0_f64;
+    for w in tp.points.windows(2) {
+        let d = (w[1].position - w[0].position).norm();
+        if w[1].move_type == openmill_core::MoveType::Rapid {
+            rapid_mm += d;
+            if w[0].move_type.is_cutting() {
+                retracts += 1;
+            }
+        } else {
+            cut_mm += d;
+            cut_moves += 1;
+        }
+    }
+    (retracts, cut_moves, rapid_mm, cut_mm)
+}
+
+#[test]
+#[ignore = "requires a GPU adapter; explicit hardware validation"]
+fn gpu_cumulative_roughing_then_finishing_and_curved_relief_audit() {
+    use openmill_core::{
+        curved_substrate_uv_patch, drape_heightfield_onto_curved_surface, map_toolpath_uv,
+        tool_tip_z_on_heightfield, CurvedSubstrateKind, Heightfield, ReliefFinishing,
+        ReliefFinishingParams, ReliefRoughing, ReliefRoughingParams, ReliefRoughingPattern,
+        Tool, ToolpathStrategy, UvMapParams, WorkpieceModel,
+    };
+    use openmill_core::kinematics::default_machines::default_trunnion_config;
+    use openmill_core::surface::contact::BottomProfile;
+
+    let mut z = vec![0.0_f64; 61 * 31];
+    for r in 0..31 {
+        let y = r as f64;
+        for c in 0..61 {
+            let x = c as f64;
+            let h1 = (6.0 - (x - 18.0).hypot(y - 15.0) * 0.5).max(0.0);
+            let h2 = (5.0 - (x - 42.0).hypot(y - 15.0) * 0.45).max(0.0);
+            z[r * 61 + c] = h1.max(h2);
+        }
+    }
+    let hf = Heightfield {
+        cols: 61,
+        rows: 31,
+        origin: [0.0, 0.0],
+        pixel_size_mm: 1.0,
+        z,
+    };
+    let substrate = CurvedSubstrateKind::ArchX { radius_mm: 70.0 };
+    let curved_hf = drape_heightfield_onto_curved_surface(&hf, substrate).unwrap();
+    let mesh = curved_hf.to_tri_mesh(-2.0).unwrap();
+    let model = WorkpieceModel::with_uniform_stock(mesh, 1.0);
+    let machine = default_trunnion_config();
+    let rough_tool = Tool::flat_end(1, "6mm Flat", 6.0, 30.0);
+    let finish_tool = Tool::ball_end(2, "2mm Ball", 2.0, 30.0);
+
+    let rough_tp = ReliefRoughing {
+        heightfield: curved_hf.clone(),
+        boundary: None,
+    }
+    .generate(
+        &model,
+        &rough_tool,
+        &machine,
+        &ReliefRoughingParams {
+            step_over: 2.5,
+            step_down: 2.5,
+            stock_to_leave: 0.5,
+            pattern: ReliefRoughingPattern::ZLevelOffset,
+            ramp_length_mm: 6.0,
+            sample_step_mm: 1.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let finish_tp = ReliefFinishing {
+        heightfield: curved_hf.clone(),
+        boundary: None,
+    }
+    .generate(
+        &model,
+        &finish_tool,
+        &machine,
+        &ReliefFinishingParams {
+            step_over: 1.5,
+            sample_step_mm: 1.0,
+            stock_to_leave: 0.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Verify zero gouges on curved relief
+    let prof_r = BottomProfile::from_tool(&rough_tool).unwrap();
+    for pt in &rough_tp[0].points {
+        if pt.move_type == openmill_core::MoveType::Linear {
+            let min_z = tool_tip_z_on_heightfield(&curved_hf, prof_r, pt.position.x, pt.position.y, 0.5).unwrap();
+            assert!(pt.position.z >= min_z - 1e-6);
+        }
+    }
+
+    // Also verify UV patch mapping works cleanly on the curved substrate
+    let patch = curved_substrate_uv_patch(&hf, substrate, 16, 8).unwrap();
+    let (_mapped_uv, rep) = map_toolpath_uv(
+        &finish_tp[0],
+        &patch,
+        &UvMapParams {
+            xy_origin: [0.0, 0.0],
+            xy_size: [60.0, 30.0],
+            align_to_normal: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rep.out_of_chart_points, 0);
+
+    // Cumulative GPU voxel test WITHOUT resetting between Op 1 and Op 2!
+    let adapter = block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default(), None)).unwrap();
+    let volume = VoxelVolume::new(
+        &device,
+        [64, 32, 32],
+        &shader_test_viewport_layout(&device),
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    let bind = volume.bind(&device, true);
+    let (_, z_max) = curved_hf.z_range();
+    let stock_min = [0.0_f32, 0.0, -2.0];
+    let stock_max = [60.0_f32, 30.0, (z_max + 2.0) as f32];
+    volume.reset(&queue);
+    let tags_blank = read_voxel_tags(&device, &queue, &volume);
+    let (v_blank, _, _, _) = summarize_voxel_tags(&tags_blank);
+
+    carve_toolpath_slice_cumulative(&device, &queue, &volume, &bind, stock_min, stock_max, &rough_tp[0], 0, rough_tp[0].points.len(), &rough_tool, 0);
+    let tags_rough = read_voxel_tags(&device, &queue, &volume);
+    let (v_rough, r_op0, r_op1, _) = summarize_voxel_tags(&tags_rough);
+
+    // NO volume.reset here — Op 2 carves straight on top of Op 1 (Aspire-style)!
+    let fin_len = finish_tp[0].points.len();
+    let fin_mid = fin_len / 2;
+    carve_toolpath_slice_cumulative(&device, &queue, &volume, &bind, stock_min, stock_max, &finish_tp[0], 0, fin_mid, &finish_tool, 1);
+    let tags_mid = read_voxel_tags(&device, &queue, &volume);
+    let (v_mid, m_op0, m_op1, _) = summarize_voxel_tags(&tags_mid);
+
+    carve_toolpath_slice_cumulative(&device, &queue, &volume, &bind, stock_min, stock_max, &finish_tp[0], fin_mid.saturating_sub(1), fin_len, &finish_tool, 1);
+    let tags_finish = read_voxel_tags(&device, &queue, &volume);
+    let (v_finish, _, _, _) = summarize_voxel_tags(&tags_finish);
+
+    assert_eq!(v_blank, 0);
+    assert!(v_rough > 0 && r_op0 == v_rough && r_op1 == 0);
+    assert!(v_mid > v_rough, "50% finishing must add removal over roughing: {v_mid} vs {v_rough}");
+    assert_eq!(count_reverted_voxels(&tags_rough, &tags_mid), 0, "roughing voxels must not revert during 50% finishing");
+    assert!(m_op0 > 0 && m_op1 > 0, "at 50% finishing both op0 ({m_op0}) and op1 ({m_op1}) tags must coexist!");
+    assert!(v_finish >= v_mid && v_finish > v_rough);
+    assert_eq!(count_reverted_voxels(&tags_rough, &tags_finish), 0, "roughing voxels must not revert during 100% finishing");
+    assert_eq!(count_reverted_voxels(&tags_mid, &tags_finish), 0, "mid-finishing voxels must not revert during 100% finishing");
+}
+
+#[test]
+#[ignore = "requires OPENMILL_AUDIT_STL env var and a GPU adapter"]
+fn audit_external_stl_relief_planar_and_curved() {
+    use openmill_core::{
+        curved_substrate_uv_patch, drape_heightfield_onto_curved_surface, import_stl,
+        map_toolpath_uv, tool_tip_z_on_heightfield, CurvedSubstrateKind, Heightfield,
+        ReliefFinishing, ReliefFinishingParams, ReliefRoughing, ReliefRoughingParams,
+        ReliefRoughingPattern, Tool, ToolpathStrategy, UvMapParams,
+    };
+    use openmill_core::kinematics::default_machines::default_trunnion_config;
+    use openmill_core::surface::contact::BottomProfile;
+    use std::time::Instant;
+
+    let stl_path = std::env::var("OPENMILL_AUDIT_STL")
+        .expect("Set OPENMILL_AUDIT_STL to the STL model path to run this audit");
+    let t0 = Instant::now();
+    let model = import_stl(std::path::Path::new(&stl_path)).expect("import STL");
+    let import_ms = t0.elapsed().as_millis();
+    let ext = model.aabb.maxs - model.aabb.mins;
+    println!(
+        "STL IMPORT: {} ms | tris={} | verts={} | dims={:.2}x{:.2}x{:.2} mm",
+        import_ms,
+        model.mesh.indices().len(),
+        model.mesh.vertices().len(),
+        ext.x,
+        ext.y,
+        ext.z
+    );
+
+    let t_hf = Instant::now();
+    let hf = Heightfield::from_model_top(&model, 1.0).expect("rasterize heightfield");
+    let hf_ms = t_hf.elapsed().as_millis();
+    let (zmin, zmax) = hf.z_range();
+    println!(
+        "HEIGHTFIELD (1.0 mm): {} ms | {}x{} = {} cells | z=[{:.2}, {:.2}] mm",
+        hf_ms,
+        hf.cols,
+        hf.rows,
+        hf.cols * hf.rows,
+        zmin,
+        zmax
+    );
+
+    let machine = default_trunnion_config();
+    let rough_tool = Tool::flat_end(1, "6mm Flat", 6.0, 30.0);
+    let finish_tool = Tool::ball_end(2, "2mm Ball", 2.0, 30.0);
+    let prof_r = BottomProfile::from_tool(&rough_tool).unwrap();
+    let prof_f = BottomProfile::from_tool(&finish_tool).unwrap();
+
+    // 1. A/B/C comparison on PLANAR relief
+    println!("--- PLANAR ROUGHING BENCHMARK (6mm Flat, step_over=2.5, step_down=2.5, stock=0.5) ---");
+    let mut best_planar_rough = None;
+    for pattern in [
+        ReliefRoughingPattern::LegacyRaster,
+        ReliefRoughingPattern::SmartRaster,
+        ReliefRoughingPattern::ZLevelOffset,
+    ] {
+        let t = Instant::now();
+        let tp = ReliefRoughing {
+            heightfield: hf.clone(),
+            boundary: None,
+        }
+        .generate(
+            &model,
+            &rough_tool,
+            &machine,
+            &ReliefRoughingParams {
+                step_over: 2.5,
+                step_down: 2.5,
+                stock_to_leave: 0.5,
+                pattern,
+                ramp_length_mm: 8.0,
+                sample_step_mm: 1.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ms = t.elapsed().as_millis();
+        let mut gouges = 0usize;
+        for pt in &tp[0].points {
+            if pt.move_type == openmill_core::MoveType::Linear {
+                let min_z = tool_tip_z_on_heightfield(&hf, prof_r, pt.position.x, pt.position.y, 0.5).unwrap();
+                if pt.position.z < min_z - 1e-5 {
+                    gouges += 1;
+                }
+            }
+        }
+        let (retracts, cut_moves, rapid_mm, cut_mm) = toolpath_metrics_summary(&tp[0]);
+        println!(
+            "  {pattern:?}: gen={ms} ms | pts={} | retracts={retracts} | cut_moves={cut_moves} | rapid={rapid_mm:.1} mm | cut={cut_mm:.1} mm | gouges={gouges}",
+            tp[0].points.len()
+        );
+        assert_eq!(gouges, 0, "{pattern:?} planar gouged!");
+        if pattern == ReliefRoughingPattern::ZLevelOffset {
+            best_planar_rough = Some(tp[0].clone());
+        }
+    }
+    let planar_rough = best_planar_rough.unwrap();
+
+    // Planar finishing (2mm ball)
+    let tf = Instant::now();
+    let planar_finish = ReliefFinishing {
+        heightfield: hf.clone(),
+        boundary: None,
+    }
+    .generate(
+        &model,
+        &finish_tool,
+        &machine,
+        &ReliefFinishingParams {
+            step_over: 1.5,
+            sample_step_mm: 1.0,
+            stock_to_leave: 0.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let fin_ms = tf.elapsed().as_millis();
+    let mut fin_gouges = 0usize;
+    for pt in &planar_finish[0].points {
+        if pt.move_type == openmill_core::MoveType::Linear {
+            let min_z = tool_tip_z_on_heightfield(&hf, prof_f, pt.position.x, pt.position.y, 0.0).unwrap();
+            if pt.position.z < min_z - 1e-5 {
+                fin_gouges += 1;
+            }
+        }
+    }
+    let (fr, fcm, frap, fcut) = toolpath_metrics_summary(&planar_finish[0]);
+    println!(
+        "PLANAR FINISHING (2mm Ball, step=1.5): gen={fin_ms} ms | pts={} | retracts={fr} | cut_moves={fcm} | rapid={frap:.1} mm | cut={fcut:.1} mm | gouges={fin_gouges}",
+        planar_finish[0].points.len()
+    );
+    assert_eq!(fin_gouges, 0, "planar finishing gouged!");
+
+    // 2. Drape relief onto CURVED arch material (R=350 mm across ~408 mm width -> ~66 mm crown rise!)
+    let substrate = CurvedSubstrateKind::ArchX { radius_mm: 350.0 };
+    let (hmin, hmax) = hf.bounds_xy();
+    let rise = substrate
+        .crown_rise_mm((hmax[0] - hmin[0]) * 0.5, (hmax[1] - hmin[1]) * 0.5)
+        .unwrap();
+    let curved_hf = drape_heightfield_onto_curved_surface(&hf, substrate).unwrap();
+    let (czmin, czmax) = curved_hf.z_range();
+    println!(
+        "CURVED SUBSTRATE (ArchX R=350 mm): crown_rise={rise:.2} mm | z=[{czmin:.2}, {czmax:.2}] mm"
+    );
+
+    let t_cr = Instant::now();
+    let curved_rough = ReliefRoughing {
+        heightfield: curved_hf.clone(),
+        boundary: None,
+    }
+    .generate(
+        &model,
+        &rough_tool,
+        &machine,
+        &ReliefRoughingParams {
+            step_over: 4.0,
+            step_down: 5.0,
+            stock_to_leave: 0.5,
+            pattern: ReliefRoughingPattern::ZLevelOffset,
+            ramp_length_mm: 10.0,
+            sample_step_mm: 2.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cr_ms = t_cr.elapsed().as_millis();
+    let mut cr_gouges = 0usize;
+    for pt in &curved_rough[0].points {
+        if pt.move_type == openmill_core::MoveType::Linear {
+            let min_z = tool_tip_z_on_heightfield(&curved_hf, prof_r, pt.position.x, pt.position.y, 0.5).unwrap();
+            if pt.position.z < min_z - 1e-5 {
+                cr_gouges += 1;
+            }
+        }
+    }
+    let (crr, crcm, crrap, crcut) = toolpath_metrics_summary(&curved_rough[0]);
+    println!(
+        "CURVED ROUGHING (ZLevelOffset, 6mm Flat, step=4/5): gen={cr_ms} ms | pts={} | retracts={crr} | cut_moves={crcm} | rapid={crrap:.1} mm | cut={crcut:.1} mm | gouges={cr_gouges}",
+        curved_rough[0].points.len()
+    );
+    assert_eq!(cr_gouges, 0, "curved roughing gouged!");
+
+    let t_cf = Instant::now();
+    let curved_finish = ReliefFinishing {
+        heightfield: curved_hf.clone(),
+        boundary: None,
+    }
+    .generate(
+        &model,
+        &finish_tool,
+        &machine,
+        &ReliefFinishingParams {
+            step_over: 2.0,
+            sample_step_mm: 1.5,
+            stock_to_leave: 0.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cf_ms = t_cf.elapsed().as_millis();
+    let mut cf_gouges = 0usize;
+    for pt in &curved_finish[0].points {
+        if pt.move_type == openmill_core::MoveType::Linear {
+            let min_z = tool_tip_z_on_heightfield(&curved_hf, prof_f, pt.position.x, pt.position.y, 0.0).unwrap();
+            if pt.position.z < min_z - 1e-5 {
+                cf_gouges += 1;
+            }
+        }
+    }
+    let (cfr, cfcm, cfrap, cfcut) = toolpath_metrics_summary(&curved_finish[0]);
+    println!(
+        "CURVED FINISHING 3-AXIS (2mm Ball, step=2.0): gen={cf_ms} ms | pts={} | retracts={cfr} | cut_moves={cfcm} | rapid={cfrap:.1} mm | cut={cfcut:.1} mm | gouges={cf_gouges}",
+        curved_finish[0].points.len()
+    );
+    assert_eq!(cf_gouges, 0, "curved finishing gouged!");
+
+    // 3. 5-Axis Surface-Normal UV mapping onto the curved substrate patch
+    let patch = curved_substrate_uv_patch(&hf, substrate, 32, 16).unwrap();
+    let (mapped_5ax, uv_rep) = map_toolpath_uv(
+        &planar_finish[0],
+        &patch,
+        &UvMapParams {
+            xy_origin: hmin,
+            xy_size: [hmax[0] - hmin[0], hmax[1] - hmin[1]],
+            align_to_normal: true,
+            max_stretch_ratio: 6.0,
+            max_anisotropy: 6.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let max_tilt_deg = mapped_5ax
+        .points
+        .iter()
+        .map(|p| p.orientation.into_inner().z.clamp(-1.0, 1.0).acos().to_degrees())
+        .fold(0.0_f64, f64::max);
+    println!(
+        "CURVED 5-AXIS UV MAP: pts={} | out_of_chart={} | stretch={:.3}x | anisotropy={:.3}x | max_tilt={:.2} deg",
+        mapped_5ax.points.len(),
+        uv_rep.out_of_chart_points,
+        uv_rep.max_stretch,
+        uv_rep.max_anisotropy,
+        max_tilt_deg
+    );
+    assert_eq!(uv_rep.out_of_chart_points, 0);
+
+    // 4. NC export verification (GRBL & LinuxCNC)
+    let grbl_nc = openmill_post::get_post("GRBL")
+        .process_toolpath(&curved_rough[0], &machine)
+        .unwrap();
+    let lnx_nc = openmill_post::get_post("LinuxCNC")
+        .process_toolpath(&curved_rough[0], &machine)
+        .unwrap();
+    println!(
+        "NC EXPORT (curved roughing): GRBL={} lines | LinuxCNC={} lines",
+        grbl_nc.len(),
+        lnx_nc.len()
+    );
+    assert!(!grbl_nc.is_empty() && !lnx_nc.is_empty());
+
+    // 5. Cumulative Vulkan GPU voxel volume audit (PLANAR + CURVED)
+    let adapter = block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default(), None)).unwrap();
+    let volume = VoxelVolume::new(
+        &device,
+        [64, 32, 32],
+        &shader_test_viewport_layout(&device),
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    let bind = volume.bind(&device, true);
+
+    // Planar cumulative (4 stages without reset)
+    let p_min = [hmin[0] as f32, hmin[1] as f32, zmin as f32 - 2.0];
+    let p_max = [hmax[0] as f32, hmax[1] as f32, zmax as f32 + 1.0];
+    volume.reset(&queue);
+    let pt_blank = read_voxel_tags(&device, &queue, &volume);
+    let (vp_blank, _, _, vp_tot) = summarize_voxel_tags(&pt_blank);
+    carve_toolpath_slice_cumulative(&device, &queue, &volume, &bind, p_min, p_max, &planar_rough, 0, planar_rough.points.len(), &rough_tool, 0);
+    let pt_rough = read_voxel_tags(&device, &queue, &volume);
+    let (vp_rough, pr_op0, pr_op1, _) = summarize_voxel_tags(&pt_rough);
+    let pf_len = planar_finish[0].points.len();
+    let pf_mid = pf_len / 2;
+    carve_toolpath_slice_cumulative(&device, &queue, &volume, &bind, p_min, p_max, &planar_finish[0], 0, pf_mid, &finish_tool, 1);
+    let pt_mid = read_voxel_tags(&device, &queue, &volume);
+    let (vp_mid, pm_op0, pm_op1, _) = summarize_voxel_tags(&pt_mid);
+    carve_toolpath_slice_cumulative(&device, &queue, &volume, &bind, p_min, p_max, &planar_finish[0], pf_mid.saturating_sub(1), pf_len, &finish_tool, 1);
+    let pt_fin = read_voxel_tags(&device, &queue, &volume);
+    let (vp_fin, pf_op0, pf_op1, _) = summarize_voxel_tags(&pt_fin);
+    let p_rev_mid = count_reverted_voxels(&pt_rough, &pt_mid);
+    let p_rev_fin_r = count_reverted_voxels(&pt_rough, &pt_fin);
+    let p_rev_fin_m = count_reverted_voxels(&pt_mid, &pt_fin);
+    println!(
+        "GPU CUMULATIVE PLANAR (64x32x32={vp_tot}): blank={vp_blank} | after_rough={vp_rough} ({:.1}%, op0={pr_op0}, op1={pr_op1}) | mid_finish_50pct={vp_mid} ({:.1}%, op0={pm_op0}, op1={pm_op1}, reverted={p_rev_mid}) | after_finish_100pct={vp_fin} ({:.1}%, op0={pf_op0}, op1={pf_op1}, reverted_vs_rough={p_rev_fin_r}, reverted_vs_mid={p_rev_fin_m})",
+        100.0 * vp_rough as f64 / vp_tot as f64,
+        100.0 * vp_mid as f64 / vp_tot as f64,
+        100.0 * vp_fin as f64 / vp_tot as f64
+    );
+    assert_eq!(vp_blank, 0);
+    assert!(vp_rough > 0 && pr_op0 == vp_rough && pr_op1 == 0);
+    assert!(vp_mid > vp_rough && p_rev_mid == 0);
+    assert!(pm_op0 > 0 && pm_op1 > 0, "planar 50% finishing must show both op0 ({pm_op0}) and op1 ({pm_op1})");
+    assert!(vp_fin >= vp_mid && vp_fin > vp_rough && p_rev_fin_r == 0 && p_rev_fin_m == 0);
+
+    // Curved cumulative (4 stages without reset)
+    let c_min = [hmin[0] as f32, hmin[1] as f32, czmin as f32 - 2.0];
+    let c_max = [hmax[0] as f32, hmax[1] as f32, czmax as f32 + 1.0];
+    volume.reset(&queue);
+    let ct_blank = read_voxel_tags(&device, &queue, &volume);
+    let (vc_blank, _, _, vc_tot) = summarize_voxel_tags(&ct_blank);
+    carve_toolpath_slice_cumulative(&device, &queue, &volume, &bind, c_min, c_max, &curved_rough[0], 0, curved_rough[0].points.len(), &rough_tool, 0);
+    let ct_rough = read_voxel_tags(&device, &queue, &volume);
+    let (vc_rough, cr_op0, cr_op1, _) = summarize_voxel_tags(&ct_rough);
+    let cf_len = curved_finish[0].points.len();
+    let cf_mid = cf_len / 2;
+    carve_toolpath_slice_cumulative(&device, &queue, &volume, &bind, c_min, c_max, &curved_finish[0], 0, cf_mid, &finish_tool, 1);
+    let ct_mid = read_voxel_tags(&device, &queue, &volume);
+    let (vc_mid, cm_op0, cm_op1, _) = summarize_voxel_tags(&ct_mid);
+    carve_toolpath_slice_cumulative(&device, &queue, &volume, &bind, c_min, c_max, &curved_finish[0], cf_mid.saturating_sub(1), cf_len, &finish_tool, 1);
+    let ct_fin = read_voxel_tags(&device, &queue, &volume);
+    let (vc_fin, cf_op0, cf_op1, _) = summarize_voxel_tags(&ct_fin);
+    let c_rev_mid = count_reverted_voxels(&ct_rough, &ct_mid);
+    let c_rev_fin_r = count_reverted_voxels(&ct_rough, &ct_fin);
+    let c_rev_fin_m = count_reverted_voxels(&ct_mid, &ct_fin);
+    println!(
+        "GPU CUMULATIVE CURVED (64x32x32={vc_tot}): blank={vc_blank} | after_rough={vc_rough} ({:.1}%, op0={cr_op0}, op1={cr_op1}) | mid_finish_50pct={vc_mid} ({:.1}%, op0={cm_op0}, op1={cm_op1}, reverted={c_rev_mid}) | after_finish_100pct={vc_fin} ({:.1}%, op0={cf_op0}, op1={cf_op1}, reverted_vs_rough={c_rev_fin_r}, reverted_vs_mid={c_rev_fin_m})",
+        100.0 * vc_rough as f64 / vc_tot as f64,
+        100.0 * vc_mid as f64 / vc_tot as f64,
+        100.0 * vc_fin as f64 / vc_tot as f64
+    );
+    assert_eq!(vc_blank, 0);
+    assert!(vc_rough > 0 && cr_op0 == vc_rough && cr_op1 == 0);
+    assert!(vc_mid > vc_rough && c_rev_mid == 0);
+    assert!(cm_op0 > 0 && cm_op1 > 0, "curved 50% finishing must show both op0 ({cm_op0}) and op1 ({cm_op1})");
+    assert!(vc_fin >= vc_mid && vc_fin > vc_rough && c_rev_fin_r == 0 && c_rev_fin_m == 0);
+}

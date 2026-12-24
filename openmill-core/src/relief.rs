@@ -8,9 +8,8 @@
 use crate::geometry2d::VectorDocument;
 use crate::{AssetStore, WorkpieceModel};
 use anyhow::{ensure, Result};
-use nalgebra::{Point3, Vector3};
+use nalgebra::Point3;
 use parry3d::math::Real;
-use parry3d::query::{Ray, RayCast};
 use parry3d::shape::TriMesh;
 use serde::{Deserialize, Serialize};
 
@@ -582,7 +581,8 @@ impl Heightfield {
         Ok(0.125 * diag * diag * max_curvature_inv_mm)
     }
 
-    /// Sample the top surface of an existing [`WorkpieceModel`] by `-Z` raycast.
+    /// Sample the top surface of an existing [`WorkpieceModel`] by exact
+    /// barycentric triangle rasterization (max-Z buffer; O(triangles + covered cells)).
     pub fn from_model_top(model: &WorkpieceModel, pixel_size_mm: f64) -> Result<Self> {
         ensure!(
             pixel_size_mm.is_finite() && pixel_size_mm >= 0.02,
@@ -593,7 +593,6 @@ impl Heightfield {
         let y0 = model.aabb.mins.y as f64;
         let y1 = model.aabb.maxs.y as f64;
         let z_min = model.aabb.mins.z as f64;
-        let z_max = model.aabb.maxs.z as f64;
 
         let span_x = (x1 - x0).max(pixel_size_mm);
         let span_y = (y1 - y0).max(pixel_size_mm);
@@ -604,22 +603,67 @@ impl Heightfield {
             "Model top heightfield exceeds {MAX_HEIGHTFIELD_CELLS} cells; increase pixel_size_mm"
         );
 
-        let ray_start_z = (z_max + 50.0) as Real;
-        let down = Vector3::new(0.0, 0.0, -1.0);
-        let max_toi = (ray_start_z - (z_min as Real - 10.0)).max(100.0);
-        let ident = parry3d::math::Isometry::identity();
+        let inv_step = 1.0 / pixel_size_mm;
+        let mut z = vec![f64::NEG_INFINITY; cols * rows];
+        let verts = model.mesh.vertices();
+        let max_c = (cols - 1) as isize;
+        let max_r = (rows - 1) as isize;
 
-        let mut z = Vec::with_capacity(cols * rows);
-        for row in 0..rows {
-            let y = y0 + row as f64 * pixel_size_mm;
-            for col in 0..cols {
-                let x = x0 + col as f64 * pixel_size_mm;
-                let ray = Ray::new(Point3::new(x as Real, y as Real, ray_start_z), down);
-                let h = match model.mesh.cast_ray(&ident, &ray, max_toi, true) {
-                    Some(toi) => ray_start_z as f64 - toi as f64,
-                    None => z_min,
-                };
-                z.push(h);
+        for tri in model.mesh.indices() {
+            let a = verts[tri[0] as usize];
+            let b = verts[tri[1] as usize];
+            let c = verts[tri[2] as usize];
+            let (ax, ay, az) = (a.x as f64, a.y as f64, a.z as f64);
+            let (bx, by, bz) = (b.x as f64, b.y as f64, b.z as f64);
+            let (cx, cy, cz) = (c.x as f64, c.y as f64, c.z as f64);
+
+            let det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+            if det.abs() < 1e-12 {
+                for (px, py, pz) in [(ax, ay, az), (bx, by, bz), (cx, cy, cz)] {
+                    let col = ((px - x0) * inv_step).round() as isize;
+                    let row = ((py - y0) * inv_step).round() as isize;
+                    if col >= 0 && col <= max_c && row >= 0 && row <= max_r {
+                        let slot = &mut z[row as usize * cols + col as usize];
+                        if pz > *slot {
+                            *slot = pz;
+                        }
+                    }
+                }
+                continue;
+            }
+            let inv_det = 1.0 / det;
+            let c0 = (((ax.min(bx).min(cx) - x0) * inv_step).floor() as isize).max(0);
+            let c1 = (((ax.max(bx).max(cx) - x0) * inv_step).ceil() as isize).min(max_c);
+            let r0 = (((ay.min(by).min(cy) - y0) * inv_step).floor() as isize).max(0);
+            let r1 = (((ay.max(by).max(cy) - y0) * inv_step).ceil() as isize).min(max_r);
+            if c0 > c1 || r0 > r1 {
+                continue;
+            }
+            let dw0_dx = (by - cy) * inv_det * pixel_size_mm;
+            let dw1_dx = (cy - ay) * inv_det * pixel_size_mm;
+            for row in r0..=r1 {
+                let gy = y0 + row as f64 * pixel_size_mm;
+                let gx0 = x0 + c0 as f64 * pixel_size_mm;
+                let mut w0 = ((by - cy) * (gx0 - cx) + (cx - bx) * (gy - cy)) * inv_det;
+                let mut w1 = ((cy - ay) * (gx0 - cx) + (ax - cx) * (gy - cy)) * inv_det;
+                let row_off = row as usize * cols;
+                for col in c0..=c1 {
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6 {
+                        let pz = w0 * az + w1 * bz + w2 * cz;
+                        let slot = &mut z[row_off + col as usize];
+                        if pz > *slot {
+                            *slot = pz;
+                        }
+                    }
+                    w0 += dw0_dx;
+                    w1 += dw1_dx;
+                }
+            }
+        }
+        for h in &mut z {
+            if !h.is_finite() {
+                *h = z_min;
             }
         }
         Ok(Self {
@@ -929,5 +973,37 @@ mod tests {
         assert!((hf1.sample_bilinear(2.0, 2.0).unwrap() - 2.0).abs() < 1e-9);
         // At center (10, 10): raw = 1.0 + 5.0 = 6.0, mid fade factor = 1 - 0.5*0.5 = 0.75 => 4.5 > 2.0
         assert!((hf1.sample_bilinear(10.0, 10.0).unwrap() - 4.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn from_model_top_triangle_raster_matches_analytical_dome() {
+        let n = 24usize;
+        let mut verts = Vec::new();
+        for iy in 0..=n {
+            for ix in 0..=n {
+                let x = -20.0 + (ix as f64 / n as f64) * 40.0;
+                let y = -15.0 + (iy as f64 / n as f64) * 30.0;
+                let z = (10.0 - (x * x + y * y) * 0.015).max(0.0);
+                verts.push(Point3::new(x as Real, y as Real, z as Real));
+            }
+        }
+        let mut tris = Vec::new();
+        let stride = (n + 1) as u32;
+        for iy in 0..n as u32 {
+            for ix in 0..n as u32 {
+                let i00 = iy * stride + ix;
+                let i10 = i00 + 1;
+                let i01 = (iy + 1) * stride + ix;
+                let i11 = i01 + 1;
+                tris.push([i00, i10, i11]);
+                tris.push([i00, i11, i01]);
+            }
+        }
+        let model = crate::WorkpieceModel::with_uniform_stock(TriMesh::new(verts, tris), 1.0);
+        let hf = Heightfield::from_model_top(&model, 0.5).unwrap();
+        let center_z = hf.sample_bilinear(0.0, 0.0).unwrap();
+        assert!((center_z - 10.0).abs() < 0.05, "center_z={center_z}");
+        let off_z = hf.sample_bilinear(10.0, 0.0).unwrap();
+        assert!((off_z - 8.5).abs() < 0.05, "off_z={off_z}");
     }
 }

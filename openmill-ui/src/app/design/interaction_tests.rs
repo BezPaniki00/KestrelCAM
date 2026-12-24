@@ -1381,3 +1381,80 @@ fn keyboard_shortcuts_2d_and_3d_work_and_respect_locks_and_sculpt_history() {
     press(&mut app, &ctx, egui::Key::Y, true, false);
     assert_eq!(app.active_heightfield.as_ref().unwrap().z, z1);
 }
+
+#[test]
+fn cumulative_simulation_preserves_prior_op_and_plays_all_sequentially() {
+    let mut app = OpenMillApp::initial_state(None, None);
+    for name in ["Roughing", "Finishing"] {
+        let op: Operation = serde_json::from_value(serde_json::json!({
+            "name": name,
+            "tool_id": 1,
+            "strategy": "2D Profile",
+            "params": {},
+            "spindle_speed": 10000.0,
+            "enabled": true
+        }))
+        .unwrap();
+        app.job.operations.push(op);
+        let mut tp = Toolpath::new(1, OperationType::Contour, name);
+        tp.points.push(ToolpathPoint::rapid(nalgebra::Point3::new(0.0, 0.0, 5.0)));
+        tp.points.push(ToolpathPoint {
+            position: nalgebra::Point3::new(0.0, 0.0, -1.0),
+            orientation: nalgebra::Vector3::z_axis(),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+        tp.points.push(ToolpathPoint {
+            position: nalgebra::Point3::new(10.0, 0.0, -1.0),
+            orientation: nalgebra::Vector3::z_axis(),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+        app.toolpaths.push(vec![tp]);
+    }
+
+    // Cold start on Op 0
+    app.view_mode = ViewMode::Simulation;
+    app.select_simulation_operation(0);
+    assert_eq!(app.selected_op, Some(0));
+    assert_eq!(app.pending_voxel_replay.unwrap().target_op, 0);
+
+    // Simulate Op 0 finishing at 100% -> advancing to Op 1 does direct cumulative handoff (no reset!)
+    app.pending_voxel_replay = None;
+    app.sim_op_idx = Some(0);
+    app.sim_progress = 1.0;
+    app.sim_prev_progress = 1.0;
+    app.select_simulation_operation(1);
+    assert_eq!(app.selected_op, Some(1));
+    assert_eq!(app.sim_op_idx, Some(1), "Op 1 must hand off directly without resetting voxel stock");
+    assert!(app.pending_voxel_replay.is_none());
+
+    // Simulate partial Op 0 (40%) -> advancing to Op 1 resumes cumulatively from start_progress=0.4!
+    app.sim_op_idx = Some(0);
+    app.selected_op = Some(0);
+    app.sim_progress = 0.4;
+    app.sim_prev_progress = 0.4;
+    app.select_simulation_operation(1);
+    let pending = app.pending_voxel_replay.expect("should queue delta fast-forward");
+    assert_eq!(pending.cur_op, 0);
+    assert_eq!(pending.target_op, 1);
+    assert!((pending.start_progress.unwrap() - 0.4).abs() < 1e-6);
+
+    // Jumping backwards (Op 1 -> Op 0) must rebuild from blank (start_progress = None)
+    app.sim_op_idx = Some(1);
+    app.selected_op = Some(1);
+    app.pending_voxel_replay = None;
+    app.select_simulation_operation(0);
+    let back = app.pending_voxel_replay.expect("backward jump rebuilds");
+    assert_eq!(back.cur_op, 0);
+    assert_eq!(back.target_op, 0);
+    assert!(back.start_progress.is_none());
+
+    // Preview All transitions Op 0 -> Op 1 cleanly
+    app.reset_playback();
+    app.start_preview_all_operations();
+    assert!(app.sim_play_all);
+    assert!(app.sim_playing);
+    assert_eq!(app.selected_op, Some(0));
+    assert_eq!(app.next_enabled_sim_op(), Some(1));
+}

@@ -513,8 +513,28 @@ impl OpenMillApp {
                                             }
                                             self.sim_playing = !self.sim_playing;
                                         }
-                                        if ui.button(tr(lang, "Od początku", "Reset")).clicked() {
+                                        if ui.button(tr(lang, "Odtwórz wszystkie", "Preview All")).on_hover_text(tr(
+                                            lang,
+                                            "Odtwarza kolejne operacje kumulatywnie na jednym materiale (jak w Aspire).",
+                                            "Plays all enabled operations cumulatively on the same stock (Aspire-style).",
+                                        )).clicked() {
+                                            self.start_preview_all_operations();
+                                        }
+                                        if ui.button(tr(lang, "Pokaż wynik op.", "Preview Op")).clicked() {
+                                            if !sim_active {
+                                                self.enter_simulation_view();
+                                            }
+                                            self.sim_playing = false;
+                                            self.sim_progress = 1.0;
+                                        }
+                                        if ui.button(tr(lang, "Resetuj materiał", "Reset Blank")).clicked() {
                                             self.reset_playback();
+                                        }
+                                        if self.pending_voxel_replay.is_some() {
+                                            ui.colored_label(
+                                                ACCENT_YELLOW,
+                                                tr(lang, "Nakładanie poprzednich operacji…", "Applying prior ops…"),
+                                            );
                                         }
                                         if ui
                                             .small_button("◀")
@@ -774,9 +794,65 @@ impl OpenMillApp {
                         }
                     });
                 if previous != self.selected_op {
-                    self.reset_playback();
-                    self.update_sim_gcode();
-                    self.update_sim_viewport();
+                    if let Some(new_op) = self.selected_op {
+                        self.select_simulation_operation(new_op);
+                    } else {
+                        self.reset_playback();
+                        self.update_sim_gcode();
+                        self.update_sim_viewport();
+                    }
+                }
+
+                // Aspire-style cumulative operation stages card
+                let mut stage_click: Option<usize> = None;
+                let active_op = self.selected_op;
+                let active_prog = self.displayed_sim_progress();
+                let replay_target = self.pending_voxel_replay.map(|p| p.target_op);
+                card_frame().show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(tr(
+                            lang,
+                            "Etapy symulacji (kumulatywne)",
+                            "Simulation Stages (Cumulative)",
+                        ))
+                        .strong()
+                        .size(13.0)
+                        .color(TEXT_PRIMARY),
+                    );
+                    for (index, op) in self.job.operations.iter().enumerate() {
+                        if !op.enabled
+                            || !self
+                                .toolpaths
+                                .get(index)
+                                .is_some_and(|paths| paths.iter().any(|p| !p.is_empty()))
+                        {
+                            continue;
+                        }
+                        let is_active = active_op == Some(index);
+                        let is_done = active_op.is_some_and(|sel| index < sel)
+                            || (is_active && active_prog >= 1.0 - 1e-4 && replay_target.is_none());
+                        let prefix = if is_done {
+                            "✓"
+                        } else if is_active {
+                            "▶"
+                        } else {
+                            "○"
+                        };
+                        let label = if is_active {
+                            format!("{prefix} {}. {} ({:.0}%)", index + 1, op.name, active_prog * 100.0)
+                        } else {
+                            format!("{prefix} {}. {}", index + 1, op.name)
+                        };
+                        if ui.selectable_label(is_active, label).clicked() && !is_active {
+                            stage_click = Some(index);
+                        }
+                    }
+                });
+                if let Some(target_idx) = stage_click {
+                    if self.view_mode != ViewMode::Simulation {
+                        self.enter_simulation_view();
+                    }
+                    self.select_simulation_operation(target_idx);
                 }
 
                 card_frame().show(ui, |ui| {

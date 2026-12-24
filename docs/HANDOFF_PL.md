@@ -1,5 +1,22 @@
 # KestrelCAM (baza: OpenMill) • przekazanie projektu 24.12.2026
 
+**Wydajna obróbka zgrubna reliefu (`ZLevelOffset` / `SmartRaster` / `LegacyRaster`), relief na zakrzywionym materiale (`ArchX`/`ArchY`/`Dome`), symulacja kumulatywna (Aspire-style) i audyt zewnętrznego STL (24.12.2026)** · [Pełny raport audytu](AUDYT_RELIEF_KRZYWOLINIOWY_PL.md)
+
+- `cargo test --workspace --locked -- --quiet`: **757 zaliczonych, 0 błędów, 25 pominiętych** (`openmill-core` 521+1+4+4+1 doc, `openmill-post` 53+55 w tym E9.3, `openmill-sim` 3, `openmill-ui` 115 w tym `cumulative_simulation_preserves_prior_op_and_plays_all_sequentially`).
+- Testy STEP / Open CASCADE (`step_import -- --ignored --test-threads=1 --quiet`): **10/10 zaliczonych**.
+- Testy sprzętowe GPU (Vulkan, `gpu_ -- --ignored --test-threads=1 --quiet`): **10/10 zaliczonych** (w tym `gpu_cumulative_roughing_then_finishing_and_curved_relief_audit`).
+- Audyt zewnętrznego STL (`OPENMILL_AUDIT_STL`, `audit_external_stl_relief_planar_and_curved --release --ignored --nocapture`): **1/1 zaliczony** (`815 650` tris, `408,00 × 183,75 × 10,40 mm`, import `638 ms`, heightfield 1,0 mm `137 ms`).
+- `cargo check --workspace --all-targets --locked`: **0 ostrzeżeń**.
+- `cargo clippy --workspace --all-targets --locked -- -A clippy::all -W clippy::correctness -W clippy::suspicious`: **0 ostrzeżeń**.
+- `cargo build --release --locked -p openmill-ui`: **OK** (2 min 54 s).
+- `scripts/package-windows.ps1 -SkipBuild -AuditOnly`: **Verified 74 files in 15 446 721 bytes**.
+- Zrealizowane zmiany:
+  1. **Wydajna obróbka zgrubna i poprawka obrysu (`openmill-core/src/strategies/relief_cam.rs`, `strategies/mod.rs`, `lib.rs`)**: `ReliefRoughingPattern::{ZLevelOffset, SmartRaster, LegacyRaster}` (domyślnie `ZLevelOffset`: 2-przebiegowy EDT Felzenszwalba–Huttenlochera + Marching Squares + Douglas–Peucker + kolejność NN + `stay-down` + wejście rampą `ramp_length_mm`), prekompilowany `SafeTipGrid`, oraz `stay-down` w `ReliefFinishing`. Na modelu 815k tris `ZLevelOffset` względem `LegacyRaster`: **−93,6% punktów**, **−86,0% wycofań**, **−88,2% przejazdów szybkich**, **−67,0% drogi skrawania**, **0 podcięć**. Wykryto i naprawiono regresję E9.3 (przycinanie wierzchołków zewnętrznego pierścienia Marching Squares do `hf.bounds_xy()`).
+  2. **Szybki `Heightfield::from_model_top` (`openmill-core/src/relief.rs`)**: barycentryczna rasteryzacja trójkątów (max-Z) zamiast per-pikselowego BVH raycastu (`137 ms` dla 815k tris / 75 850 komórek).
+  3. **Relief na zakrzywionym półfabrykacie (`openmill-core/src/relief_ops.rs`)**: `CurvedSubstrateKind::{ArchX, ArchY, Dome}`, `drape_heightfield_onto_curved_surface` oraz `curved_substrate_uv_patch`. Na `ArchX R=350 mm` (`crown_rise = 65,96 mm`): zgrubna `ZLevelOffset` `7 239` pkt / `0` podcięć, wykańczanie 3-osiowe `1` wycofanie / `0` podcięć, mapa 5-osiowa UV `out_of_chart = 0` / `max_tilt = 34,48°`, NC `GRBL = 7 240` linii / `LinuxCNC = 7 242` linii.
+  4. **Symulacja kumulatywna Aspire-style (`openmill-ui/src/app/mod.rs`, `panels.rs`, `strategy_params.rs`)**: `select_simulation_operation`, `start_preview_all_operations` (**„Odtwórz wszystkie”**), karta **„Etapy symulacji (kumulatywne)”**, `VOXEL_REPLAY_BUDGET_PER_FRAME = 1024`, wybór `Roughing pattern` i `Ramp length` w UI. Testy Vulkan GPU (4 etapy bez resetu) potwierdziły **`reverted = 0`** i współistnienie `op0`/`op1` zarówno planarnie, jak i na łuku `ArchX R=350 mm`.
+- **Ograniczenia:** odbiór wizualny nowych kontrolek w natywnym oknie Windows oraz fizyczne testy na maszynach CNC pozostają otwarte (wymagana próba `air-cut`).
+
 **Skróty klawiszowe 2D, 3D i globalne + schowek 3D + poprawka `sculpt_mode` przy Cofnij/Ponów reliefu (24.12.2026)**
 
 - `openmill-ui`: **114 zaliczonych, 0 błędów, 11 pominiętych** (+1 nowy test: `keyboard_shortcuts_2d_and_3d_work_and_respect_locks_and_sculpt_history`); łącznie z niezmienionymi `openmill-core`/`post`/`sim` z `f1cbadc`: **753 zaliczonych, 0 błędów, 23 pominiętych** (STEP/OCP **10/10**, GPU Vulkan **9/9**).

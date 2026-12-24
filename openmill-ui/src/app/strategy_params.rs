@@ -574,8 +574,38 @@ pub(super) fn show_strategy_params(
             };
             ui.weak("Z-level roughing across Job 3D Relief components (or loaded mesh top).");
             let mut changed = false;
+            egui::ComboBox::from_id_salt("relief_roughing_pattern")
+                .selected_text(match p.pattern {
+                    ReliefRoughingPattern::ZLevelOffset => "Z-Level Offset (efficient)",
+                    ReliefRoughingPattern::SmartRaster => "Smart Raster (trimmed)",
+                    ReliefRoughingPattern::LegacyRaster => "Legacy Raster (zigzag)",
+                })
+                .show_ui(ui, |ui| {
+                    changed |= ui
+                        .selectable_value(
+                            &mut p.pattern,
+                            ReliefRoughingPattern::ZLevelOffset,
+                            "Z-Level Offset (efficient)",
+                        )
+                        .changed();
+                    changed |= ui
+                        .selectable_value(
+                            &mut p.pattern,
+                            ReliefRoughingPattern::SmartRaster,
+                            "Smart Raster (trimmed)",
+                        )
+                        .changed();
+                    changed |= ui
+                        .selectable_value(
+                            &mut p.pattern,
+                            ReliefRoughingPattern::LegacyRaster,
+                            "Legacy Raster (zigzag)",
+                        )
+                        .changed();
+                });
             changed |= drag(ui, "Step-over", &mut p.step_over, 0.1, "mm");
             changed |= drag(ui, "Step-down", &mut p.step_down, 0.1, "mm");
+            changed |= drag(ui, "Ramp length", &mut p.ramp_length_mm, 0.5, "mm");
             changed |= drag(ui, "Stock to leave", &mut p.stock_to_leave, 0.05, "mm");
             changed |= drag(ui, "Raster angle", &mut p.raster_angle_deg, 1.0, "deg");
             changed |= drag(ui, "Sample step", &mut p.sample_step_mm, 0.05, "mm");

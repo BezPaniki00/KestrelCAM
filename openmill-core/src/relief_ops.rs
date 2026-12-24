@@ -863,6 +863,101 @@ pub fn slice_heightfield_to_z_layers(
     Ok(slices)
 }
 
+/// Parametric convex curved substrate onto which a planar relief can be draped.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CurvedSubstrateKind {
+    /// Cylindrical arch curving along the X axis (crown runs parallel to Y).
+    ArchX { radius_mm: f64 },
+    /// Cylindrical arch curving along the Y axis (crown runs parallel to X).
+    ArchY { radius_mm: f64 },
+    /// Spherical dome curving radially in XY.
+    Dome { radius_mm: f64 },
+}
+
+impl CurvedSubstrateKind {
+    /// Evaluate substrate height [mm] relative to the outer boundary (`0.0` at edges, positive at center).
+    pub fn eval_z(&self, x: f64, y: f64, center_x: f64, center_y: f64, half_w: f64, half_h: f64) -> Result<f64> {
+        let (r, d, max_d) = match *self {
+            Self::ArchX { radius_mm } => (radius_mm, (x - center_x).abs(), half_w),
+            Self::ArchY { radius_mm } => (radius_mm, (y - center_y).abs(), half_h),
+            Self::Dome { radius_mm } => (
+                radius_mm,
+                (x - center_x).hypot(y - center_y),
+                half_w.hypot(half_h),
+            ),
+        };
+        ensure!(
+            r.is_finite() && r > max_d + 1e-4,
+            "Curved substrate radius ({r:.2} mm) must exceed half-span ({max_d:.2} mm)"
+        );
+        let z_edge = (r * r - max_d * max_d).max(0.0).sqrt();
+        let z_here = (r * r - d * d).max(0.0).sqrt();
+        Ok(z_here - z_edge)
+    }
+
+    /// Peak crown height rise [mm] above the substrate edge.
+    pub fn crown_rise_mm(&self, half_w: f64, half_h: f64) -> Result<f64> {
+        self.eval_z(0.0, 0.0, 0.0, 0.0, half_w, half_h)
+    }
+}
+
+/// Drape a planar [`Heightfield`] relief onto a convex curved material surface.
+/// The relief's lowest Z is shifted to `0.0` and added on top of the curved substrate surface.
+pub fn drape_heightfield_onto_curved_surface(
+    hf: &Heightfield,
+    substrate: CurvedSubstrateKind,
+) -> Result<Heightfield> {
+    hf.validate()?;
+    let (hmin, hmax) = hf.bounds_xy();
+    let cx = (hmin[0] + hmax[0]) * 0.5;
+    let cy = (hmin[1] + hmax[1]) * 0.5;
+    let hw = (hmax[0] - hmin[0]) * 0.5;
+    let hh = (hmax[1] - hmin[1]) * 0.5;
+    // Validate radius once up front.
+    let _ = substrate.crown_rise_mm(hw, hh)?;
+    let (z_min, _) = hf.z_range();
+    let mut out = Vec::with_capacity(hf.z.len());
+    for row in 0..hf.rows {
+        let y = hf.origin[1] + row as f64 * hf.pixel_size_mm;
+        for col in 0..hf.cols {
+            let x = hf.origin[0] + col as f64 * hf.pixel_size_mm;
+            let base_z = substrate.eval_z(x, y, cx, cy, hw, hh)?;
+            let local_relief = hf.z[row * hf.cols + col] - z_min;
+            out.push(base_z + local_relief);
+        }
+    }
+    Ok(Heightfield {
+        cols: hf.cols,
+        rows: hf.rows,
+        origin: hf.origin,
+        pixel_size_mm: hf.pixel_size_mm,
+        z: out,
+    })
+}
+
+/// Build a smooth parametric [`crate::UvSurfacePatch`] representing `substrate` over `hf.bounds_xy()`.
+pub fn curved_substrate_uv_patch(
+    hf: &Heightfield,
+    substrate: CurvedSubstrateKind,
+    nu: usize,
+    nv: usize,
+) -> Result<crate::UvSurfacePatch> {
+    hf.validate()?;
+    let (hmin, hmax) = hf.bounds_xy();
+    let cx = (hmin[0] + hmax[0]) * 0.5;
+    let cy = (hmin[1] + hmax[1]) * 0.5;
+    let hw = (hmax[0] - hmin[0]) * 0.5;
+    let hh = (hmax[1] - hmin[1]) * 0.5;
+    let _ = substrate.crown_rise_mm(hw, hh)?;
+    crate::UvSurfacePatch::from_parametric_grid(nu, nv, [0.0, 1.0], [0.0, 1.0], |u, v| {
+        let x = hmin[0] + u * (hmax[0] - hmin[0]);
+        let y = hmin[1] + v * (hmax[1] - hmin[1]);
+        let z = substrate.eval_z(x, y, cx, cy, hw, hh).unwrap_or(0.0);
+        nalgebra::Point3::new(x, y, z)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1070,5 +1165,62 @@ mod tests {
         assert!(hf.z.iter().all(|&v| v == 0.0));
         assert!(history.redo(&mut hf).unwrap());
         assert!((hf.z[256 * 512 + 256] - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn drape_heightfield_and_uv_patch_match_convex_arch_substrate() {
+        let hf = Heightfield {
+            cols: 41,
+            rows: 21,
+            origin: [-20.0, -10.0],
+            pixel_size_mm: 1.0,
+            z: (0..21)
+                .flat_map(|_| (0..41).map(|c| if (15..=25).contains(&c) { 5.0 } else { 2.0 }))
+                .collect(),
+        };
+        let substrate = CurvedSubstrateKind::ArchX { radius_mm: 50.0 };
+        let draped = drape_heightfield_onto_curved_surface(&hf, substrate).unwrap();
+        let edge_z = draped.sample_bilinear(-20.0, 0.0).unwrap();
+        let center_z = draped.sample_bilinear(0.0, 0.0).unwrap();
+        let expected_rise = 50.0 - (50.0_f64 * 50.0 - 20.0 * 20.0).sqrt();
+        assert!(edge_z.abs() < 1e-6, "edge_z={edge_z}");
+        assert!(
+            (center_z - (expected_rise + 3.0)).abs() < 1e-3,
+            "center_z={center_z}, expected={}",
+            expected_rise + 3.0
+        );
+
+        // Reject radius smaller than half-span
+        assert!(
+            drape_heightfield_onto_curved_surface(&hf, CurvedSubstrateKind::ArchX { radius_mm: 10.0 })
+                .is_err()
+        );
+
+        // Build UV patch and map a planar toolpath onto the arch with tilted normals
+        let patch = curved_substrate_uv_patch(&hf, substrate, 16, 8).unwrap();
+        let mut tp = crate::Toolpath::new(1, crate::OperationType::Finishing, "Arch UV");
+        for x in [-18.0, 0.0, 18.0] {
+            tp.points.push(crate::ToolpathPoint {
+                position: nalgebra::Point3::new(x, 0.0, 1.0),
+                orientation: nalgebra::Vector3::z_axis(),
+                feed_rate: 800.0,
+                move_type: crate::MoveType::Linear,
+            });
+        }
+        let (mapped, rep) = crate::map_toolpath_uv(
+            &tp,
+            &patch,
+            &crate::UvMapParams {
+                xy_origin: [-20.0, -10.0],
+                xy_size: [40.0, 20.0],
+                align_to_normal: true,
+                max_segment_mm: Some(2.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(rep.out_of_chart_points, 0);
+        assert!(mapped.points[0].orientation.into_inner().x < -0.2);
+        assert!(mapped.points.last().unwrap().orientation.into_inner().x > 0.2);
     }
 }
