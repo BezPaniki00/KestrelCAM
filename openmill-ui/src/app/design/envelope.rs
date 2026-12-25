@@ -7,11 +7,14 @@ impl OpenMillApp {
         ui.collapsing(
             tr(lang, "Deformacja obwiednią", "Envelope distortion"),
             |ui| {
-                ui.weak(tr(
-                    lang,
-                    "Przesunięcia naroży wspólnej ramki w mm. Oryginały pozostaną na miejscu.",
-                    "Corner offsets of the shared frame in mm. Originals stay in place.",
-                ));
+                ui.horizontal(|ui| {
+                    theme::tier_badge(ui, theme::UiMode::Standard, lang);
+                    ui.weak(tr(
+                        lang,
+                        "Przesunięcia naroży wspólnej ramki w mm. Oryginały pozostaną na miejscu.",
+                        "Corner offsets of the shared frame in mm. Originals stay in place.",
+                    ));
+                });
                 for (i, pl, en) in [
                     (3, "Góra lewa", "Top left"),
                     (2, "Góra prawa", "Top right"),
@@ -60,7 +63,11 @@ impl OpenMillApp {
         anyhow::ensure!(
             self.active_layer_editable()
                 && doc.entities.len() + self.design.selected.len() <= 10_000,
-            "Check the destination layer and object limit"
+            tr(
+                self.lang,
+                "Sprawdź warstwę docelową i limit obiektów.",
+                "Check the destination layer and object limit"
+            )
         );
         let entities = self
             .design
@@ -71,10 +78,12 @@ impl OpenMillApp {
                     .entities
                     .iter()
                     .find(|e| &e.id == id)
-                    .ok_or_else(|| anyhow::anyhow!("Missing contour"))?;
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(tr(self.lang, "Brak wybranego konturu.", "Missing contour"))
+                    })?;
                 anyhow::ensure!(
                     doc.layers.iter().any(|l| l.id == e.layer_id && l.visible),
-                    "Hidden contour"
+                    tr(self.lang, "Kontur znajduje się na ukrytej warstwie.", "Hidden contour")
                 );
                 Ok(e)
             })

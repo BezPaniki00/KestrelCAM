@@ -2,7 +2,9 @@ use nalgebra::{Isometry3, Translation3, UnitQuaternion};
 use parry3d::query;
 use parry3d::shape::SharedShape;
 
-use openmill_core::{JointSolver, MachineConfig, TableTable, Tool, ToolShape, Toolpath};
+use openmill_core::{
+    ForwardKinematics, JointSolver, MachineConfig, TableTable, Tool, ToolShape, Toolpath,
+};
 
 // ── Collision result ─────────────────────────────────────────────────────────
 
@@ -165,10 +167,11 @@ impl CollisionChecker {
             .filter_map(|(i, joints)| {
                 let joints = (*joints)?;
 
-                // Tool pose in machine frame: tip at (x,y,z), body along +Z.
+                // Tool pose in workpiece frame from solved joints: tip and tilted +Z tool axis.
+                let fk = tt.fk(joints[0], joints[1], joints[2], joints[3], joints[4]);
                 let pose = Isometry3::from_parts(
-                    Translation3::new(joints[0] as f32, joints[1] as f32, joints[2] as f32),
-                    UnitQuaternion::identity(),
+                    Translation3::from(fk.translation.vector.cast::<f32>()),
+                    UnitQuaternion::new_normalize(fk.rotation.into_inner().cast::<f32>()),
                 );
 
                 let collisions = self.check_pose(&pose);
@@ -280,5 +283,120 @@ mod tests {
             "holder collision with workpiece should be flagged"
         );
         assert_eq!(results[0].component, "workpiece");
+    }
+
+    #[test]
+    fn tilted_holder_collision_with_workpiece_is_detected() {
+        use nalgebra::{Point3, Unit, Vector3};
+        use openmill_core::{
+            kinematics::default_trunnion_config, MoveType, OperationType, ToolpathPoint,
+        };
+
+        // Tool: flute_length=20, overall_length=50 → shank from s=20..50 along tool axis.
+        let tool = Tool::flat_end(1, "test", 6.0, 20.0);
+        // Workpiece boss at x=[15, 35], y=[-20, 20], z=[10, 40].
+        let wp = SharedShape::compound(vec![(
+            Isometry3::translation(25.0, 0.0, 25.0),
+            SharedShape::cuboid(10.0, 20.0, 15.0),
+        )]);
+        let checker = CollisionChecker::new(&tool, vec![], Some(wp));
+        let machine = default_trunnion_config();
+
+        let mut tp = Toolpath::new(1, OperationType::Finishing, "5ax-holder-check");
+        // Point 0: vertical (+Z) at (0, 0, 5) → clear of x=[15, 35].
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(0.0, 0.0, 5.0),
+            orientation: Vector3::z_axis(),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+        // Point 1: tilted 45 deg away (-X) → shank goes to x < -14, clear.
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(0.0, 0.0, 5.0),
+            orientation: Unit::new_normalize(Vector3::new(-1.0, 0.0, 1.0)),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+        // Point 2: tilted 45 deg toward +X → shank at s=35 lands at (24.75, 0, 29.75) inside boss!
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(0.0, 0.0, 5.0),
+            orientation: Unit::new_normalize(Vector3::new(1.0, 0.0, 1.0)),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+
+        let hits = checker.check_toolpath(&tp, &machine);
+        assert_eq!(hits.len(), 1, "expected only tilted +X move to collide: {hits:?}");
+        assert_eq!(hits[0].0, 2);
+        assert_eq!(hits[0].1[0].component, "workpiece");
+    }
+
+    #[test]
+    fn tilted_tool_collision_with_machine_part_is_detected() {
+        use nalgebra::{Point3, Unit, Vector3};
+        use openmill_core::{
+            kinematics::default_trunnion_config, MoveType, OperationType, ToolpathPoint,
+        };
+
+        let tool = Tool::flat_end(1, "test", 6.0, 20.0);
+        let machine_parts = vec![(
+            "fixture_arm".into(),
+            SharedShape::cuboid(10.0, 20.0, 15.0),
+            Isometry3::translation(25.0, 0.0, 25.0),
+        )];
+        let checker = CollisionChecker::new(&tool, machine_parts, None);
+        let machine = default_trunnion_config();
+
+        let mut tp = Toolpath::new(1, OperationType::Finishing, "5ax-machine-check");
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(0.0, 0.0, 5.0),
+            orientation: Vector3::z_axis(),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(0.0, 0.0, 5.0),
+            orientation: Unit::new_normalize(Vector3::new(-1.0, 0.0, 1.0)),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+        tp.points.push(ToolpathPoint {
+            position: Point3::new(0.0, 0.0, 5.0),
+            orientation: Unit::new_normalize(Vector3::new(1.0, 0.0, 1.0)),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+
+        let hits = checker.check_toolpath(&tp, &machine);
+        assert_eq!(hits.len(), 1, "expected only tilted +X move to hit fixture_arm: {hits:?}");
+        assert_eq!(hits[0].0, 2);
+        assert_eq!(hits[0].1[0].component, "fixture_arm");
+    }
+
+    #[test]
+    fn tilted_cutting_edge_contact_with_workpiece_is_not_flagged() {
+        use nalgebra::{Point3, Unit, Vector3};
+        use openmill_core::{
+            kinematics::default_trunnion_config, MoveType, OperationType, ToolpathPoint,
+        };
+
+        let tool = Tool::flat_end(1, "test", 6.0, 20.0);
+        let wp = SharedShape::cuboid(20.0, 20.0, 5.0);
+        let checker = CollisionChecker::new(&tool, vec![], Some(wp));
+        let machine = default_trunnion_config();
+
+        let mut tp = Toolpath::new(1, OperationType::Finishing, "5ax-flute-ok");
+        tp.points.push(ToolpathPoint {
+            position: Point3::origin(),
+            orientation: Unit::new_normalize(Vector3::new(0.5, 0.0, 0.866_025_4)),
+            feed_rate: 500.0,
+            move_type: MoveType::Linear,
+        });
+
+        let hits = checker.check_toolpath(&tp, &machine);
+        assert!(
+            hits.is_empty(),
+            "tilted cutting-edge contact should not flag workpiece collision: {hits:?}"
+        );
     }
 }

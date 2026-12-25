@@ -2,7 +2,8 @@
 //! recognition of drilling and pocket features in the CAM browser.
 use super::{
     generation_error_text,
-    theme::{tr, UiMode, ACCENT_AMBER},
+    theme::{should_show_setting, tier_badge, tr, UiMode, ACCENT_AMBER},
+    tooltips::tip_for,
     AppTab, OpenMillApp,
 };
 use eframe::egui;
@@ -42,17 +43,22 @@ impl OpenMillApp {
         }
         let lang = self.lang;
         let mut project = enabled(op);
-        if ui
-            .checkbox(
-                &mut project,
-                tr(
-                    lang,
-                    "Rzutuj na powierzchnię 3D z kompensacją",
-                    "Project and compensate on a 3D surface",
-                ),
-            )
-            .changed()
-        {
+        let proj_changed = ui
+            .horizontal(|ui| {
+                tier_badge(ui, UiMode::Standard, lang);
+                ui.checkbox(
+                    &mut project,
+                    tr(
+                        lang,
+                        "Rzutuj na powierzchnię 3D z kompensacją",
+                        "Project and compensate on a 3D surface",
+                    ),
+                )
+                .on_hover_text(tip_for("strategy_outline_projection", lang))
+                .changed()
+            })
+            .inner;
+        if proj_changed {
             if let Ok(mut p) =
                 openmill_core::decode_params::<openmill_core::OutlineVCarveParams>(&op.params)
             {
@@ -94,7 +100,7 @@ impl OpenMillApp {
                     "Wybrana powierzchnia jest zaznaczona na niebiesko.",
                     "The selected surface is highlighted in blue.",
                 ));
-                if self.ui_mode != UiMode::Beginner {
+                if should_show_setting(self.ui_mode, UiMode::Advanced, false) {
                     ui.weak(format!(
                         "{}  {}",
                         tr(lang, "Trójkąty", "Triangles"),
@@ -140,14 +146,24 @@ impl OpenMillApp {
                 picker.error = None;
             }
         });
-        if let Some(face) = target(op).filter(|_| !pending && self.ui_mode != UiMode::Beginner) {
+        if let Some(face) = target(op).filter(|face| {
+            !pending
+                && should_show_setting(
+                    self.ui_mode,
+                    UiMode::Advanced,
+                    (face.join_deg - 10.0).abs() > 1e-6,
+                )
+        }) {
             let mut degrees = face.join_deg;
-            if ui.add(egui::Slider::new(&mut degrees,0.0..=45.0).suffix("°")
-                .text(tr(lang,"Łączenie ścian","Join angle"))).on_hover_text(tr(lang,
-                   "Maksymalny kąt między sąsiednimi trójkątami. Zmniejsz, by oddzielić sąsiednie skosy.",
-                   "Maximum angle between neighbouring triangles. Decrease to separate adjacent slopes.")).changed() {
-                op.params["surface_projection"]["face"]["join_deg"] = degrees.into();
-            }
+            ui.horizontal(|ui| {
+                tier_badge(ui, UiMode::Advanced, lang);
+                if ui.add(egui::Slider::new(&mut degrees,0.0..=45.0).suffix("°")
+                    .text(tr(lang,"Łączenie ścian","Join angle"))).on_hover_text(tr(lang,
+                       "Maksymalny kąt między sąsiednimi trójkątami. Zmniejsz, by oddzielić sąsiednie skosy.",
+                       "Maximum angle between neighbouring triangles. Decrease to separate adjacent slopes.")).changed() {
+                    op.params["surface_projection"]["face"]["join_deg"] = degrees.into();
+                }
+            });
         }
         ui.separator();
     }

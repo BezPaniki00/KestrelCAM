@@ -487,6 +487,10 @@ fn cutter_radius(tool: &Tool, side: ProfileSide) -> Result<f64> {
             | ToolShape::TaperedBallNose { .. },
             ProfileSide::OnLine,
         ) => Ok(d * 0.5),
+        (ToolShape::FormTool { .. }, ProfileSide::OnLine) => {
+            tool.shape.validate_profile()?;
+            Ok(d * 0.5)
+        }
         (_, ProfileSide::OnLine) => {
             anyhow::bail!("Tool {:?} is not supported for 2D Profile", tool.shape)
         }

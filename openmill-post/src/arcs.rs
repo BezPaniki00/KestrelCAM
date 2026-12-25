@@ -10,6 +10,46 @@ type Line = (String, Option<usize>);
 const ERROR_MM: f64 = 0.01;
 const MIN_MOVES: usize = 5;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ArcCompressOptions {
+    pub emit_g91_1: bool,
+    pub sequence_numbered: bool,
+    pub linear_precision: Option<usize>,
+}
+
+impl Default for ArcCompressOptions {
+    fn default() -> Self {
+        Self {
+            emit_g91_1: true,
+            sequence_numbered: false,
+            linear_precision: None,
+        }
+    }
+}
+
+pub(crate) fn split_seq_prefix(line: &str) -> (Option<u32>, &str) {
+    if let Some(rest) = line.strip_prefix('N') {
+        if let Some((digits, tail)) = rest.split_once(' ') {
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(seq) = digits.parse::<u32>() {
+                    return (Some(seq), tail);
+                }
+            }
+        }
+    }
+    (None, line)
+}
+
+fn coord_decimals(line: &str) -> usize {
+    line.split('(')
+        .next()
+        .unwrap_or("")
+        .split_ascii_whitespace()
+        .find_map(|w| w.strip_prefix('X'))
+        .and_then(|x| x.split_once('.'))
+        .map_or(4, |(_, frac)| frac.len().clamp(4, 6))
+}
+
 pub(crate) struct Arc {
     center: XY,
     end: XY,
@@ -111,12 +151,19 @@ fn point(line: &Line, scale: f64) -> Option<(XY, f64, f64)> {
     Some((XY::new(x, y) / scale, z / scale, b.feed?))
 }
 
-fn fit(lines: &[Line], path: &Toolpath, scale: f64, tolerance: f64) -> Option<String> {
+fn fit(
+    lines: &[Line],
+    path: &Toolpath,
+    scale: f64,
+    tolerance: f64,
+    options: ArcCompressOptions,
+) -> Option<String> {
     let first = lines.first()?.1?;
-    let last = lines.last()?.1?;
+    let last_line = lines.last()?;
+    let last = last_line.1?;
     let points = path.points.get(first..=last)?;
     let (start, z, _) = point(&lines[0], scale)?;
-    let (end, ez, feed) = point(lines.last()?, scale)?;
+    let (end, ez, feed) = point(last_line, scale)?;
     if z != ez || feed <= 0. || !feed.is_finite() {
         return None;
     }
@@ -183,23 +230,53 @@ fn fit(lines: &[Line], path: &Toolpath, scale: f64, tolerance: f64) -> Option<St
         return None;
     }
     let code = if cw { "G02" } else { "G03" };
+    let precision = options
+        .linear_precision
+        .unwrap_or_else(|| coord_decimals(&last_line.0));
     let text = format!(
-        "{code} X{:.4} Y{:.4} I{:.6} J{:.6} F{feed}\n",
+        "{code} X{:.precision$} Y{:.precision$} I{:.6} J{:.6} F{feed}\n",
         end.x * scale,
         end.y * scale,
         ij.x,
         ij.y
     );
-    (text.len() <= 79).then_some(text)
+    let seq_reserve = if options.sequence_numbered { 8 } else { 0 };
+    (text.len() + seq_reserve <= 79).then_some(text)
 }
 
 pub(crate) fn compress(lines: &mut Vec<Line>, path: &Toolpath, scale: f64, tolerance: f64) {
+    let sequence_numbered = lines
+        .iter()
+        .any(|(line, _)| split_seq_prefix(line).0.is_some());
+    let options = ArcCompressOptions {
+        emit_g91_1: !sequence_numbered,
+        sequence_numbered,
+        linear_precision: None,
+    };
+    compress_with_options(lines, path, scale, tolerance, options);
+}
+
+pub(crate) fn compress_with_options(
+    lines: &mut Vec<Line>,
+    path: &Toolpath,
+    scale: f64,
+    tolerance: f64,
+    options: ArcCompressOptions,
+) {
     let tolerance = tolerance.min(ERROR_MM);
     if path.points.len() <= MIN_MOVES
         || path
             .points
             .iter()
             .any(|p| p.orientation.as_ref() != &nalgebra::Vector3::z())
+        || lines.iter().any(|(line, _)| {
+            let body = split_seq_prefix(line).1;
+            body.split('(')
+                .next()
+                .unwrap_or("")
+                .split_ascii_whitespace()
+                .any(|w| matches!(w, "G93" | "G43.4"))
+        })
     {
         return;
     }
@@ -213,7 +290,7 @@ pub(crate) fn compress(lines: &mut Vec<Line>, path: &Toolpath, scale: f64, toler
         };
         let p = &path.points[start];
         if !matches!(p.move_type, MoveType::Linear | MoveType::LeadIn)
-            || !lines[i].0.starts_with("G1 ")
+            || !split_seq_prefix(&lines[i].0).1.starts_with("G1 ")
         {
             i += 1;
             continue;
@@ -245,7 +322,10 @@ pub(crate) fn compress(lines: &mut Vec<Line>, path: &Toolpath, scale: f64, toler
         let mut n = 0;
         for line in lines[i + 1..].iter().take(hint) {
             let j = first + n;
-            if j >= limit || line.1 != Some(j) || !line.0.starts_with("G1 ") {
+            if j >= limit
+                || line.1 != Some(j)
+                || !split_seq_prefix(&line.0).1.starts_with("G1 ")
+            {
                 break;
             }
             let q = &path.points[j];
@@ -258,7 +338,7 @@ pub(crate) fn compress(lines: &mut Vec<Line>, path: &Toolpath, scale: f64, toler
             n += 1;
         }
         while n >= MIN_MOVES {
-            if let Some(text) = fit(&lines[i..=i + n], path, scale, tolerance) {
+            if let Some(text) = fit(&lines[i..=i + n], path, scale, tolerance, options) {
                 replacements.push((i + 1, i + n, text));
                 break;
             }
@@ -269,16 +349,35 @@ pub(crate) fn compress(lines: &mut Vec<Line>, path: &Toolpath, scale: f64, toler
     if replacements.is_empty() {
         return;
     }
+    let header = if options.emit_g91_1 {
+        "G17 G90 G91.1 G94\n"
+    } else {
+        "G17 G90 G94\n"
+    };
     let mut old = std::mem::take(lines).into_iter();
     let mut cursor = 0;
     for (from, to, text) in replacements {
         lines.extend(old.by_ref().take(from - cursor));
         if cursor == 0 {
-            lines.push(("G17 G90 G91.1 G94\n".into(), None));
+            lines.push((header.into(), None));
         }
         let (_, index) = old.nth(to - from).unwrap();
         lines.push((text, index));
         cursor = to + 1;
     }
     lines.extend(old);
+    if options.sequence_numbered {
+        let mut seq = 10_u32;
+        for (line, _) in lines.iter_mut() {
+            let (existing_seq, body) = split_seq_prefix(line);
+            if existing_seq.is_some()
+                || body.starts_with("G17 ")
+                || body.starts_with("G02 ")
+                || body.starts_with("G03 ")
+            {
+                *line = format!("N{seq} {body}");
+                seq += 10;
+            }
+        }
+    }
 }

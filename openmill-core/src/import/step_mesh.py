@@ -183,10 +183,12 @@ def _xcaf_load(source):
     return compound, lookup_solid_meta, shape_color, (doc, caf, st, ct)
 
 
-def convert(source, destination, linear, angular, max_triangles):
+def convert(source, destination, linear, angular, max_triangles, heal=False):
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepGProp import BRepGProp
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.GProp import GProp_GProps
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.STEPControl import STEPControl_Reader
     from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID
@@ -217,6 +219,13 @@ def convert(source, destination, linear, angular, max_triangles):
 
     if shape.IsNull():
         raise ValueError("STEP contains an empty shape")
+    if heal:
+        from OCP.ShapeFix import ShapeFix_Shape
+        fixer = ShapeFix_Shape(shape)
+        fixer.Perform()
+        healed = fixer.Shape()
+        if not healed.IsNull():
+            shape = healed
     mesher = BRepMesh_IncrementalMesh(shape, linear, False, angular, True)
     if not mesher.IsDone():
         raise ValueError("Open CASCADE could not tessellate this shape")
@@ -246,6 +255,7 @@ def convert(source, destination, linear, angular, max_triangles):
              "GeomAbs_BezierSurface": 7}
     count = 0
     face_colors = []
+    face_meta = []
     with open(destination, "wb") as output, open(destination + ".faces", "wb") as catalog:
         output.write(b"OpenMill STEP / Open CASCADE; units=mm".ljust(80, b"\0"))
         output.write(struct.pack("<I", 0))
@@ -262,7 +272,54 @@ def convert(source, destination, linear, angular, max_triangles):
                 raise ValueError("STEP face is empty or exceeds the triangle limit")
             parents = owners.FindFromKey(face)
             solid = solids.FindIndex(parents.First()) if parents.Size() == 1 else 0
-            kind = kinds.get(BRepAdaptor_Surface(face).GetType().name, 0)
+            surf = BRepAdaptor_Surface(face)
+            tname = surf.GetType().name
+            kind = kinds.get(tname, 0)
+            props = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, props)
+            area_val = float(props.Mass())
+            area_mm2 = area_val if math.isfinite(area_val) and area_val >= 0.0 else None
+            axis_or_normal = None
+            origin_mm = None
+            radius_mm = None
+            if tname == "GeomAbs_Plane":
+                pln = surf.Plane()
+                loc = pln.Location()
+                d = pln.Axis().Direction()
+                sign = -1.0 if face.Orientation() == TopAbs_REVERSED else 1.0
+                axis_or_normal = [d.X() * sign, d.Y() * sign, d.Z() * sign]
+                origin_mm = [loc.X(), loc.Y(), loc.Z()]
+            elif tname == "GeomAbs_Cylinder":
+                cyl = surf.Cylinder()
+                loc = cyl.Location()
+                d = cyl.Axis().Direction()
+                axis_or_normal = [d.X(), d.Y(), d.Z()]
+                origin_mm = [loc.X(), loc.Y(), loc.Z()]
+                r = float(cyl.Radius())
+                if math.isfinite(r) and r > 0.0:
+                    radius_mm = r
+            elif tname == "GeomAbs_Cone":
+                cone = surf.Cone()
+                loc = cone.Location()
+                d = cone.Axis().Direction()
+                axis_or_normal = [d.X(), d.Y(), d.Z()]
+                origin_mm = [loc.X(), loc.Y(), loc.Z()]
+                r = float(cone.RefRadius())
+                if math.isfinite(r) and r >= 0.0:
+                    radius_mm = r
+            elif tname == "GeomAbs_Sphere":
+                sph = surf.Sphere()
+                loc = sph.Location()
+                origin_mm = [loc.X(), loc.Y(), loc.Z()]
+                r = float(sph.Radius())
+                if math.isfinite(r) and r > 0.0:
+                    radius_mm = r
+            face_meta.append({
+                "area_mm2": area_mm2,
+                "axis_or_normal": axis_or_normal,
+                "origin_mm": origin_mm,
+                "radius_mm": radius_mm,
+            })
             f_col = lookup_face_color(face) or (solid_colors.get(solid) if solid != 0 else None)
             face_colors.append(f_col)
             if 1 <= solid <= len(solid_tree):
@@ -287,13 +344,14 @@ def convert(source, destination, linear, angular, max_triangles):
         output.write(struct.pack("<I", count))
 
     with open(destination + ".tree.json", "w", encoding="utf-8") as tree_out:
-        json.dump({"solids": solid_tree, "face_colors": face_colors}, tree_out)
+        json.dump({"solids": solid_tree, "face_colors": face_colors, "face_meta": face_meta}, tree_out)
 
 
 if __name__ == "__main__":
     try:
         limit_memory(2 * 1024**3)
-        convert(sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), int(sys.argv[5]))
+        heal = len(sys.argv) > 6 and sys.argv[6].strip().lower() in ("1", "true", "yes")
+        convert(sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), int(sys.argv[5]), heal=heal)
     except ImportError as error:
         print(f"STEP import: {error}. Install dependencies with: python -m pip install -r scripts/requirements-step.txt", file=sys.stderr)
         sys.exit(1)

@@ -217,7 +217,7 @@ impl OpenMillApp {
             .collect::<Vec<_>>();
         ensure!(
             !items.is_empty() && items.len() == self.design.selected.len(),
-            "Select existing objects"
+            tr(self.lang, "Wybierz istniejące obiekty.", "Select existing objects")
         );
         self.design.clipboard = ObjectClipboard {
             project: self.job.document_id.clone(),
@@ -243,11 +243,19 @@ impl OpenMillApp {
             self.active_layer_editable()
                 && self.job.document_id == clip.project
                 && !clip.items.is_empty(),
-            "Choose an editable destination in the same project"
+            tr(
+                self.lang,
+                "Wybierz edytowalną warstwę docelową w tym samym projekcie.",
+                "Choose an editable destination in the same project"
+            )
         );
         ensure!(
             self.job.vectors.entities.len() + clip.items.len() <= 10_000,
-            "Drawing exceeds 10000 objects"
+            tr(
+                self.lang,
+                "Rysunek przekroczyłby limit 10 000 obiektów.",
+                "Drawing exceeds 10000 objects"
+            )
         );
         for e in &clip.items {
             if let Some(id) = &e.source_image_id {
@@ -280,12 +288,18 @@ impl OpenMillApp {
                 .entities
                 .iter()
                 .find(|e| e.id == *id)
-                .ok_or_else(|| anyhow::anyhow!("Missing object"))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!(tr(self.lang, "Brak obiektu.", "Missing object"))
+                })?;
             ensure!(
                 doc.layers
                     .iter()
                     .any(|l| l.id == entity.layer_id && l.visible && !l.locked),
-                "Layer is locked or hidden"
+                tr(
+                    self.lang,
+                    "Warstwa jest zablokowana lub ukryta.",
+                    "Layer is locked or hidden"
+                )
             );
             for op in &self.job.operations {
                 let used = ["vector_ids", "boundary_vector_ids"].iter().any(|key| {

@@ -41,6 +41,10 @@ fn is_indexed_pass(toolpath: &Toolpath) -> bool {
 }
 
 impl PostProcessor for CentroidPost {
+    fn supports_xy_arcs(&self) -> bool {
+        true
+    }
+
     fn linear_precision(&self, units: Units) -> usize {
         match units {
             Units::Metric => 4,

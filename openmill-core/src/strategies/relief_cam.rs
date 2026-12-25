@@ -121,6 +121,82 @@ pub fn tool_tip_z_on_heightfield(
     Some(best_z)
 }
 
+/// Summary of unreachable residual stock left above a relief heightfield by a specific cutter.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ReliefResidualReport {
+    pub sample_count: usize,
+    pub mean_error_mm: f64,
+    pub p95_error_mm: f64,
+    pub max_error_mm: f64,
+}
+
+/// Measure how much uncut material remains in narrow concave details because a cutter's
+/// bottom envelope cannot descend strictly down to `hf(x, y) + stock_to_leave`.
+pub fn analyze_relief_tool_residual(
+    hf: &Heightfield,
+    tool: &Tool,
+    stock_to_leave: f64,
+    step_mm: f64,
+    roi: Option<([f64; 2], [f64; 2])>,
+) -> Result<ReliefResidualReport> {
+    hf.validate()?;
+    ensure!(
+        stock_to_leave.is_finite() && stock_to_leave >= 0.0,
+        "stock_to_leave must be non-negative"
+    );
+    ensure!(
+        step_mm.is_finite() && step_mm >= 0.05,
+        "step_mm must be at least 0.05 mm"
+    );
+    let profile = BottomProfile::from_tool(tool)?;
+    let (hmin, hmax) = hf.bounds_xy();
+    let (bmin, bmax) = match roi {
+        Some((lo, hi)) => (
+            [lo[0].max(hmin[0]), lo[1].max(hmin[1])],
+            [hi[0].min(hmax[0]), hi[1].min(hmax[1])],
+        ),
+        None => (hmin, hmax),
+    };
+    ensure!(
+        bmax[0] > bmin[0] && bmax[1] > bmin[1],
+        "Residual analysis domain is empty"
+    );
+    let nx = (((bmax[0] - bmin[0]) / step_mm).floor() as usize + 1).max(2);
+    let ny = (((bmax[1] - bmin[1]) / step_mm).floor() as usize + 1).max(2);
+    let dx = (bmax[0] - bmin[0]) / (nx - 1) as f64;
+    let dy = (bmax[1] - bmin[1]) / (ny - 1) as f64;
+
+    let mut errs = Vec::with_capacity(nx * ny);
+    let mut sum = 0.0_f64;
+    let mut max_err = 0.0_f64;
+    for r in 0..ny {
+        let y = bmin[1] + r as f64 * dy;
+        for c in 0..nx {
+            let x = bmin[0] + c as f64 * dx;
+            if let (Some(tip_z), Some(surf_z)) = (
+                tool_tip_z_on_heightfield(hf, profile, x, y, stock_to_leave),
+                hf.sample_bilinear(x, y),
+            ) {
+                let err = (tip_z - (surf_z + stock_to_leave)).max(0.0);
+                errs.push(err);
+                sum += err;
+                if err > max_err {
+                    max_err = err;
+                }
+            }
+        }
+    }
+    ensure!(!errs.is_empty(), "No valid samples inside residual domain");
+    errs.sort_by(f64::total_cmp);
+    let p95_idx = (((errs.len() - 1) as f64) * 0.95).round() as usize;
+    Ok(ReliefResidualReport {
+        sample_count: errs.len(),
+        mean_error_mm: sum / errs.len() as f64,
+        p95_error_mm: errs[p95_idx.min(errs.len() - 1)],
+        max_error_mm: max_err,
+    })
+}
+
 /// Precomputed disk-dilated safe tool-tip Z grid aligned with `hf`.
 /// Guarantees fast O(1) conservative lower-bound queries and enforces strict
 /// non-gouging via [`tool_tip_z_on_heightfield`] on every emitted vertex.
@@ -1707,5 +1783,38 @@ mod tests {
             }
             assert!(max_center_height > 5.5, "finishing did not trace dome crown");
         }
+    }
+
+    #[test]
+    fn residual_analyzer_shows_micro_ballnose_clears_narrow_v_groove_better() {
+        let cols = 81usize;
+        let rows = 41usize;
+        let px = 0.25_f64;
+        let mut z = vec![3.0_f64; cols * rows];
+        for r in 0..rows {
+            for c in 0..cols {
+                let x = c as f64 * px;
+                // Sharp narrow V-valley centered at x = 10 mm, total width = 3 mm, depth = 3 mm
+                let d = (x - 10.0).abs();
+                if d < 1.5 {
+                    z[r * cols + c] = 2.0 * d;
+                }
+            }
+        }
+        let hf = Heightfield {
+            cols,
+            rows,
+            origin: [0.0, 0.0],
+            pixel_size_mm: px,
+            z,
+        };
+        let b20 = Tool::ball_end(1, "2mm Ball", 2.0, 15.0);
+        let b05 = Tool::ball_end(2, "0.5mm Ball", 0.5, 15.0);
+        let r20 = analyze_relief_tool_residual(&hf, &b20, 0.0, 0.25, Some(([7.0, 2.0], [13.0, 8.0]))).unwrap();
+        let r05 = analyze_relief_tool_residual(&hf, &b05, 0.0, 0.25, Some(([7.0, 2.0], [13.0, 8.0]))).unwrap();
+        assert!(
+            r05.mean_error_mm < r20.mean_error_mm && r05.max_error_mm < r20.max_error_mm,
+            "0.5mm ball ({r05:?}) must leave less residual than 2mm ball ({r20:?})"
+        );
     }
 }

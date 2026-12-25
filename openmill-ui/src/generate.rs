@@ -76,7 +76,18 @@ impl GenerationTask {
         Self::spawn_with_cached(job, model, selected, &[])
     }
 
+    #[allow(dead_code)]
     pub fn spawn_with_cached(job: &Job, model: Option<&WorkpieceModel>, selected: Option<usize>, cached: &[Vec<Toolpath>]) -> Self {
+        Self::spawn_with_cached_and_stock(job, model, selected, cached, None)
+    }
+
+    pub fn spawn_with_cached_and_stock(
+        job: &Job,
+        model: Option<&WorkpieceModel>,
+        selected: Option<usize>,
+        cached: &[Vec<Toolpath>],
+        stock_mesh: Option<Arc<parry3d::shape::TriMesh>>,
+    ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
 
@@ -99,7 +110,28 @@ impl GenerationTask {
             job.relief.clone()
         };
         let imported_model = model.is_some();
-        let model_clone = model.cloned().or_else(|| blank_stock_model(&job.stock));
+        let resolved_stock_res = if matches!(job.stock, openmill_core::StockDef::MeshFile { .. }) {
+            Some(job.resolve_stock_shape(stock_mesh.as_ref()))
+        } else {
+            None
+        };
+        let (model_clone, stock_err) = match (model, resolved_stock_res) {
+            (Some(m), Some(Ok(shape))) => {
+                let mut mc = m.clone();
+                mc.stock = shape;
+                (Some(mc), None)
+            }
+            (Some(m), Some(Err(e))) => (Some(m.clone()), Some(format!("{e:#}"))),
+            (Some(m), None) => (Some(m.clone()), None),
+            (None, Some(Ok(openmill_core::StockShape::Mesh { mesh }))) => {
+                (blank_stock_model_with_mesh(&job.stock, Some(&mesh)), None)
+            }
+            (None, Some(Ok(_))) => {
+                (blank_stock_model_with_mesh(&job.stock, stock_mesh.as_ref()), None)
+            }
+            (None, Some(Err(e))) => (None, Some(format!("{e:#}"))),
+            (None, None) => (blank_stock_model_with_mesh(&job.stock, stock_mesh.as_ref()), None),
+        };
         let cancel_for_worker = cancel.clone();
 
         let total = ops.len();
@@ -119,6 +151,7 @@ impl GenerationTask {
                 machine,
                 model_clone,
                 imported_model,
+                stock_err,
                 assets,
                 vectors,
                 relief,
@@ -206,6 +239,29 @@ pub fn blank_stock_reference(stock: &openmill_core::StockDef) -> Option<parry3d:
 }
 
 pub fn blank_stock_model(stock: &openmill_core::StockDef) -> Option<WorkpieceModel> {
+    blank_stock_model_with_mesh(stock, None)
+}
+
+pub fn blank_stock_model_with_mesh(
+    stock: &openmill_core::StockDef,
+    stock_mesh: Option<&Arc<parry3d::shape::TriMesh>>,
+) -> Option<WorkpieceModel> {
+    if matches!(stock, openmill_core::StockDef::MeshFile { .. }) {
+        let mesh = stock_mesh?;
+        let bottom = mesh.local_aabb().mins.z;
+        let ref_mesh = parry3d::shape::TriMesh::new(
+            vec![
+                nalgebra::Point3::new(-1.0, -1.0, bottom),
+                nalgebra::Point3::new(1.0, -1.0, bottom),
+                nalgebra::Point3::new(1.0, 1.0, bottom),
+            ],
+            vec![[0, 1, 2]],
+        );
+        return Some(WorkpieceModel::new(
+            ref_mesh,
+            openmill_core::StockShape::Mesh { mesh: mesh.clone() },
+        ));
+    }
     let bottom = blank_stock_reference(stock)?.mins.z;
     // Planar strategies need stock bounds. Keep this reference triangle
     // out of rendering, model collision checks and project persistence.
@@ -373,6 +429,7 @@ fn run_worker(
     machine: MachineConfig,
     model: Option<WorkpieceModel>,
     imported_model: bool,
+    stock_err: Option<String>,
     assets: openmill_core::AssetStore,
     vectors: openmill_core::geometry2d::VectorDocument,
     relief: openmill_core::ReliefDocument,
@@ -402,6 +459,9 @@ fn run_worker(
         });
 
         let result = openmill_core::toolpath::cancellation::with_cancel_flag(cancel.clone(), || -> anyhow::Result<_> {
+            if let Some(err) = stock_err.as_deref() {
+                anyhow::bail!("{err}");
+            }
             let model = model.as_ref().ok_or_else(|| {
                 anyhow::anyhow!("Import a 3D model or set a rectangular blank for planar machining.")
             })?;
@@ -1185,6 +1245,7 @@ mod tests {
             job.machine,
             Some(model),
             true,
+            None,
             job.assets,
             job.vectors,
             job.relief,

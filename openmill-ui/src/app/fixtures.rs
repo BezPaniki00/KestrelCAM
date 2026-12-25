@@ -2,11 +2,15 @@ use eframe::egui::{self, Color32};
 use openmill_core::{Fixture, FixtureShape};
 
 use super::{
-    theme::{card_frame, tr, UiMode, ACCENT_DANGER, INK_DARK},
+    theme::{
+        card_frame, setting_label_with_tier, should_show_setting, tier_badge, tr, UiMode,
+        ACCENT_DANGER, ACCENT_YELLOW, INK_DARK,
+    },
+    tooltips::tip_for,
     AppTab, OpenMillApp, StockUnits,
 };
 
-pub(super) const FIXTURE_HIGHLIGHT: Color32 = Color32::from_rgb(125, 219, 251);
+pub(super) const FIXTURE_HIGHLIGHT: Color32 = ACCENT_YELLOW;
 
 impl OpenMillApp {
     pub(super) fn ui_fixtures_card(&mut self, ui: &mut egui::Ui) {
@@ -20,12 +24,22 @@ impl OpenMillApp {
         }
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.strong(tr(lang, "Mocowania", "Fixtures"));
+                tier_badge(ui, UiMode::Standard, lang);
+                ui.strong(tr(lang, "Mocowania", "Fixtures"))
+                    .on_hover_text(tip_for("fixture_add", lang));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button(tr(lang, "+ Walec", "+ Cylinder")).clicked() {
+                    if ui
+                        .small_button(tr(lang, "+ Walec", "+ Cylinder"))
+                        .on_hover_text(tip_for("fixture_add", lang))
+                        .clicked()
+                    {
                         self.add_fixture(true);
                     }
-                    if ui.small_button(tr(lang, "+ Blok", "+ Block")).clicked() {
+                    if ui
+                        .small_button(tr(lang, "+ Blok", "+ Block"))
+                        .on_hover_text(tip_for("fixture_add", lang))
+                        .clicked()
+                    {
                         self.add_fixture(false);
                     }
                 });
@@ -108,12 +122,28 @@ impl OpenMillApp {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(tr(lang, "Obrót wokół Z", "Rotation around Z"));
+                    setting_label_with_tier(
+                        ui,
+                        UiMode::Standard,
+                        lang,
+                        tr(lang, "Obrót wokół Z", "Rotation around Z"),
+                        tip_for("fixture_pose_z", lang),
+                    );
                     angle_field(ui, "", &mut fixture.rotation_deg[2]);
                 });
-                if self.ui_mode >= UiMode::Advanced || fixture.rotation_deg[..2] != [0., 0.] {
+                if should_show_setting(
+                    self.ui_mode,
+                    UiMode::Advanced,
+                    fixture.rotation_deg[..2] != [0., 0.],
+                ) {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(tr(lang, "Pochylenie", "Tilt"));
+                        setting_label_with_tier(
+                            ui,
+                            UiMode::Advanced,
+                            lang,
+                            tr(lang, "Pochylenie", "Tilt"),
+                            tip_for("fixture_tilt_xy", lang),
+                        );
                         for (label, value) in
                             ["X", "Y"].into_iter().zip(&mut fixture.rotation_deg[..2])
                         {

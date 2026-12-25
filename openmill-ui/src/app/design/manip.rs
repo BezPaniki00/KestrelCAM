@@ -581,7 +581,7 @@ impl OpenMillApp {
                             ui,
                             "↖",
                             self.design.manip.tool == ManipTool::Select,
-                            tr(lang, "Wybór / Zaznaczanie (Esc)", "Select (Esc)"),
+                            super::super::tooltips::tip_for("design_select", lang),
                         )
                         .clicked()
                         {
@@ -593,6 +593,7 @@ impl OpenMillApp {
                             self.design.manip.tool == ManipTool::Move,
                             tr(lang, "Przesuń zaznaczenie 2D (M)", "Move 2D selection (M)"),
                         )
+                        .on_hover_text(super::super::tooltips::tip_for("design_gizmo", lang))
                         .clicked()
                         {
                             self.set_2d_manip_tool(ManipTool::Move);
@@ -603,6 +604,7 @@ impl OpenMillApp {
                             self.design.manip.tool == ManipTool::Scale,
                             tr(lang, "Skaluj zaznaczenie 2D (S)", "Scale 2D selection (S)"),
                         )
+                        .on_hover_text(super::super::tooltips::tip_for("design_gizmo", lang))
                         .clicked()
                         {
                             self.set_2d_manip_tool(ManipTool::Scale);
@@ -613,6 +615,7 @@ impl OpenMillApp {
                             self.design.manip.tool == ManipTool::Rotate,
                             tr(lang, "Obróć zaznaczenie 2D (R)", "Rotate 2D selection (R)"),
                         )
+                        .on_hover_text(super::super::tooltips::tip_for("design_gizmo", lang))
                         .clicked()
                         {
                             self.set_2d_manip_tool(ManipTool::Rotate);

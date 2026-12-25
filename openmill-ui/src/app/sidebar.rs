@@ -11,10 +11,12 @@ use openmill_post::POST_PROCESSOR_NAMES;
 use crate::viewport::StockRenderMode;
 
 use super::theme::{
-    card_frame, gold_button, primary_button, tr, ACCENT_AMBER, ACCENT_DANGER, ACCENT_ORANGE,
-    ACCENT_ORANGE_HOVER, ACCENT_YELLOW, BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_SUBTLE, INK_DARK,
-    TEXT_MUTED, TEXT_PRIMARY, UiMode,
+    card_frame, gold_button, primary_button, setting_label_with_tier, should_show_setting,
+    strategy_tier, tier_badge, tier_bg, tier_color, tr, ACCENT_AMBER, ACCENT_DANGER,
+    ACCENT_ORANGE, ACCENT_ORANGE_HOVER, ACCENT_YELLOW, BG_CARD, BG_ELEVATED, BG_PANEL,
+    BORDER_SUBTLE, INK_DARK, TEXT_MUTED, TEXT_PRIMARY, UiMode,
 };
+use super::tooltips::{strategy_tip, tip_for};
 use super::{
     default_params_for, show_strategy_params, AppTab, FeatureAssignTarget,
     OpenMillApp, StockUnits, STRATEGIES,
@@ -32,12 +34,14 @@ fn strategy_label(op: &Operation, lang: super::theme::Lang) -> &str {
     }
 }
 
-const STRATEGY_CATEGORIES: &[(&str, &[&str])] = &[
+const STRATEGY_CATEGORIES: &[(&str, &str, &[&str])] = &[
     (
+        "2D i kontury",
         "2D & Contours",
         &["2D Profile", "2D Pocket", "Chamfer 2D", "Fluting"],
     ),
     (
+        "Grawerowanie i V-Carve",
         "V-Carve & Engraving",
         &[
             "Outline V-Carve",
@@ -52,6 +56,7 @@ const STRATEGY_CATEGORIES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "3D i reliefy",
         "3D & Relief",
         &[
             "Relief Roughing",
@@ -62,6 +67,7 @@ const STRATEGY_CATEGORIES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "4 / 5 osi i otwory",
         "4 / 5-Axis & Holes",
         &[
             "3+2 Indexed",
@@ -78,7 +84,7 @@ const STRATEGY_CATEGORIES: &[(&str, &[&str])] = &[
             "Thread Milling",
         ],
     ),
-    ("Laser", &["Laser Cut / Engrave"]),
+    ("Laser", "Laser", &["Laser Cut / Engrave"]),
 ];
 
 fn panel_frame() -> egui::Frame {
@@ -211,7 +217,14 @@ impl OpenMillApp {
                                             self.sculpt_mode = true;
                                         }
                                         Err(e) => {
-                                            self.log.push(format!("Sculpt init failed: {e}"))
+                                            self.log.push(format!(
+                                                "{}: {e}",
+                                                tr(
+                                                    lang,
+                                                    "Nie można zainicjować rzeźbienia",
+                                                    "Sculpt init failed",
+                                                )
+                                            ));
                                         }
                                     }
                                 }
@@ -228,7 +241,14 @@ impl OpenMillApp {
                                 .clicked()
                             {
                                 if let Err(error) = self.bake_relief_model() {
-                                    self.log.push(format!("Cannot bake relief: {error:#}"));
+                                    self.log.push(format!(
+                                        "{}: {error:#}",
+                                        tr(
+                                            lang,
+                                            "Nie można wypiec reliefu",
+                                            "Cannot bake relief",
+                                        )
+                                    ));
                                 }
                             }
                         } else {
@@ -299,7 +319,14 @@ impl OpenMillApp {
                                             self.apply_relief_model(hf, true)
                                         });
                                     if let Err(error) = result {
-                                        self.log.push(format!("Cannot smooth relief: {error:#}"));
+                                        self.log.push(format!(
+                                            "{}: {error:#}",
+                                            tr(
+                                                lang,
+                                                "Nie można wygładzić reliefu",
+                                                "Cannot smooth relief",
+                                            )
+                                        ));
                                     }
                                 }
                             }
@@ -316,7 +343,14 @@ impl OpenMillApp {
                                     .clicked()
                                 {
                                     if let Err(err) = self.action_relief_undo() {
-                                        self.log.push(format!("Relief undo failed: {err:#}"));
+                                        self.log.push(format!(
+                                            "{}: {err:#}",
+                                            tr(
+                                                lang,
+                                                "Nie można cofnąć reliefu",
+                                                "Relief undo failed",
+                                            )
+                                        ));
                                     }
                                 }
                                 if ui
@@ -331,7 +365,14 @@ impl OpenMillApp {
                                     .clicked()
                                 {
                                     if let Err(err) = self.action_relief_redo() {
-                                        self.log.push(format!("Relief redo failed: {err:#}"));
+                                        self.log.push(format!(
+                                            "{}: {err:#}",
+                                            tr(
+                                                lang,
+                                                "Nie można ponowić reliefu",
+                                                "Relief redo failed",
+                                            )
+                                        ));
                                     }
                                 }
                             });
@@ -423,7 +464,13 @@ impl OpenMillApp {
                 .map(|m| m.name.as_str())
                 .unwrap_or("Custom");
             ui.horizontal(|ui| {
-                ui.label(tr(lang, "Materiał:", "Material:"));
+                setting_label_with_tier(
+                    ui,
+                    UiMode::Standard,
+                    lang,
+                    tr(lang, "Materiał:", "Material:"),
+                    tip_for("stock_material", lang),
+                );
                 egui::ComboBox::from_id_salt("stock_material_sel")
                     .selected_text(current_mat_name)
                     .show_ui(ui, |ui| {
@@ -433,7 +480,9 @@ impl OpenMillApp {
                                 self.job.material_id = Some(m.id.clone());
                             }
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(tip_for("stock_material", lang));
             });
 
             // Quick visual Material Color Swatches (updates live 3D procedural stock texture)
@@ -485,18 +534,18 @@ impl OpenMillApp {
                 StockDef::BoundingBox { .. } => 1,
                 StockDef::Cylinder { .. } => 2,
                 StockDef::ImportedModel => 3,
-                _ => 0,
+                StockDef::MeshFile { .. } => 4,
             };
 
             let shapes = [
-                (0, tr(lang, "Kostka W×D×H", "Fixed Box")),
-                (1, tr(lang, "Margines 3D", "Model + Margin")),
-                (2, tr(lang, "Walec Ø×H", "Cylinder")),
-                (3, tr(lang, "Bryła 3D", "Solid Model")),
+                (0, tr(lang, "Kostka W×D×H", "Fixed Box"), tip_for("stock_fixed_box", lang)),
+                (1, tr(lang, "Margines 3D", "Model + Margin"), tip_for("stock_bounding_box", lang)),
+                (2, tr(lang, "Walec Ø×H", "Cylinder"), tip_for("stock_cylinder", lang)),
+                (3, tr(lang, "Bryła 3D", "Solid Model"), tip_for("stock_imported_model", lang)),
             ];
 
             ui.horizontal_wrapped(|ui| {
-                for (id, label) in shapes {
+                for (id, label, tip) in shapes {
                     let active = current_type == id;
                     let btn = egui::Button::new(
                         egui::RichText::new(label)
@@ -508,7 +557,7 @@ impl OpenMillApp {
                         1.0_f32,
                         if active { ACCENT_ORANGE_HOVER } else { BORDER_SUBTLE },
                     ));
-                    if ui.add(btn).clicked() && !active {
+                    if ui.add(btn).on_hover_text(tip).clicked() && !active {
                         match id {
                             0 => {
                                 let (w, d, h) = part_dims_mm
@@ -544,7 +593,7 @@ impl OpenMillApp {
                                 match self
                                     .model
                                     .as_ref()
-                                    .ok_or_else(|| anyhow::anyhow!("Import a closed model first"))
+                                    .ok_or_else(|| anyhow::anyhow!(tr(lang, "Najpierw zaimportuj zamknięty model 3D.", "Import a closed model first")))
                                     .and_then(|model| {
                                         openmill_core::stock_grid::ValidatedSolid::from_mesh(
                                             &model.mesh,
@@ -556,7 +605,10 @@ impl OpenMillApp {
                                         stock_changed = true;
                                     }
                                     Err(error) => {
-                                        self.log.push(format!("Cannot use model stock: {error:#}"));
+                                        self.log.push(format!(
+                                            "{}: {error:#}",
+                                            tr(lang, "Nie można użyć modelu jako półfabrykatu", "Cannot use model stock")
+                                        ));
                                     }
                                 }
                             }
@@ -564,6 +616,71 @@ impl OpenMillApp {
                     }
                 }
             });
+            if should_show_setting(self.ui_mode, UiMode::Advanced, current_type == 4) {
+                let active = current_type == 4;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    tier_badge(ui, UiMode::Advanced, lang);
+                    let btn = egui::Button::new(
+                        egui::RichText::new(tr(lang, "Siatka z pliku", "Mesh File"))
+                            .size(12.0)
+                            .color(if active { INK_DARK } else { TEXT_PRIMARY }),
+                    )
+                    .fill(if active { ACCENT_ORANGE } else { BG_ELEVATED })
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if active { ACCENT_ORANGE_HOVER } else { BORDER_SUBTLE },
+                    ));
+                    if ui
+                        .add(btn)
+                        .on_hover_text(tip_for("stock_mesh_file", lang))
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter(tr(lang, "Siatka półfabrykatu (STL/3MF)", "Stock Mesh (STL/3MF)"), &["stl", "3mf"])
+                            .set_title(tr(lang, "Wybierz siatkę półfabrykatu", "Select Stock Mesh"))
+                            .pick_file()
+                        {
+                            match crate::import_task::load_stock_mesh_blob(&path) {
+                                Ok((blob, mesh)) => {
+                                    let b = mesh.local_aabb();
+                                    let s = b.maxs - b.mins;
+                                    self.job.stock = StockDef::MeshFile {
+                                        path: path.to_string_lossy().into_owned(),
+                                    };
+                                    self.job.stock_source_id = None;
+                                    self.model_sources.remember_stock(&mut self.job, &blob, mesh.clone());
+                                    self.stock_blob = Some(blob);
+                                    self.stock_mesh = Some(mesh.clone());
+                                    self.stock_mesh_error = None;
+                                    stock_changed = true;
+                                    self.log.push(format!(
+                                        "{}: {} ({:.1} × {:.1} × {:.1} mm, {} Δ)",
+                                        tr(lang, "Wczytano siatkę półfabrykatu", "Loaded stock mesh"),
+                                        path.display(),
+                                        s.x,
+                                        s.y,
+                                        s.z,
+                                        mesh.indices().len()
+                                    ));
+                                }
+                                Err(err) => {
+                                    let msg = tr(
+                                        lang,
+                                        "Błąd siatki półfabrykatu (wymagana szczelna, zamknięta bryła STL/3MF)",
+                                        "Stock mesh error (requires a closed, watertight STL/3MF solid)",
+                                    );
+                                    self.stock_mesh_error = Some(format!("{msg}: {err:#}"));
+                                    self.log.push(format!("{msg}: {err:#}"));
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            if let Some(err) = &self.stock_mesh_error {
+                ui.colored_label(ACCENT_DANGER, err);
+            }
 
             ui.add_space(4.0);
             match &mut self.job.stock {
@@ -719,7 +836,33 @@ impl OpenMillApp {
                         }
                     });
                 }
-                _ => {}
+                StockDef::MeshFile { path } => {
+                    ui.horizontal(|ui| {
+                        tier_badge(ui, UiMode::Advanced, lang);
+                        ui.label(format!("{}: {path}", tr(lang, "Plik", "File")));
+                    });
+                    if let Some(mesh) = &self.stock_mesh {
+                        let b = mesh.local_aabb();
+                        let s = b.maxs - b.mins;
+                        ui.weak(format!(
+                            "{:.1} × {:.1} × {:.1} mm · {} Δ",
+                            s.x,
+                            s.y,
+                            s.z,
+                            mesh.indices().len()
+                        ));
+                    } else {
+                        ui.colored_label(
+                            ACCENT_AMBER,
+                            tr(
+                                lang,
+                                "Brak załadowanej siatki w pamięci — wybierz plik STL/3MF.",
+                                "No stock mesh loaded in memory — select an STL/3MF file.",
+                            ),
+                        );
+                    }
+                }
+                StockDef::ImportedModel => {}
             }
 
             // Quick Stock Blank Presets + Auto-Fit
@@ -758,11 +901,18 @@ impl OpenMillApp {
             // Work origin selection
             ui.separator();
             ui.horizontal(|ui| {
-                ui.strong(format!("{} {}", tr(lang, "Punkt zerowy", "Work zero"), self.job.machine.post_config.work_offset));
+                setting_label_with_tier(
+                    ui,
+                    UiMode::Standard,
+                    lang,
+                    &format!("{} {}", tr(lang, "Punkt zerowy", "Work zero"), self.job.machine.post_config.work_offset),
+                    tip_for("work_origin", lang),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let is_model_o = self.job.work_origin == WorkOriginPreset::ModelOrigin;
                     if ui
                         .selectable_label(is_model_o, tr(lang, "Origin 3D", "Model (0,0)"))
+                        .on_hover_text(tip_for("work_origin", lang))
                         .clicked()
                     {
                         self.job.work_origin = WorkOriginPreset::ModelOrigin;
@@ -890,8 +1040,15 @@ impl OpenMillApp {
         });
 
         if stock_changed {
+            if !matches!(self.job.stock, StockDef::MeshFile { .. }) {
+                self.stock_mesh_error = None;
+                self.stock_blob = None;
+                self.stock_mesh = None;
+                self.job.stock_source_id = None;
+            }
+            let shape = self.resolved_stock_shape();
             if let Some(model) = &mut self.model {
-                model.stock = self.job.stock.to_shape();
+                model.stock = shape;
             }
             self.refresh_viewport_stock();
         }
@@ -909,7 +1066,13 @@ impl OpenMillApp {
                 });
             });
             ui.horizontal(|ui| {
-                ui.label(tr(lang, "Kontroler:", "Controller:"));
+                setting_label_with_tier(
+                    ui,
+                    UiMode::Standard,
+                    lang,
+                    tr(lang, "Kontroler:", "Controller:"),
+                    tip_for("machine_controller", lang),
+                );
                 egui::ComboBox::from_id_salt("setup_controller_combo")
                     .selected_text(&self.job.machine.post_processor)
                     .show_ui(ui, |ui| {
@@ -922,12 +1085,15 @@ impl OpenMillApp {
                                 self.job.machine.post_config.rigid_tapping_enabled = false;
                             }
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(tip_for("machine_controller", lang));
             });
             if !self.machine_library.machines.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label(tr(lang, "Preset:", "Preset:"));
                     let presets: Vec<MachineConfig> = self.machine_library.machines.clone();
+                    let mut picked_machine: Option<MachineConfig> = None;
                     egui::ComboBox::from_id_salt("setup_machine_preset")
                         .selected_text(&self.job.machine.name)
                         .show_ui(ui, |ui| {
@@ -936,24 +1102,43 @@ impl OpenMillApp {
                                     .selectable_label(self.job.machine.name == m.name, &m.name)
                                     .clicked()
                                 {
-                                    if self.job.machine.name != m.name {
-                                        self.job.machine_travel_reference = None;
-                                    }
-                                    self.job.machine = m;
+                                    picked_machine = Some(m);
                                 }
                             }
                         });
+                    if let Some(m) = picked_machine {
+                        if self.job.machine.name != m.name {
+                            self.job.machine_travel_reference = None;
+                        }
+                        self.job.machine = m;
+                        self.on_active_machine_changed();
+                    }
                 });
             }
-            if self.ui_mode >= UiMode::Advanced {
+            if should_show_setting(
+                self.ui_mode,
+                UiMode::Advanced,
+                self.job.machine_travel_reference.is_some(),
+            ) {
                 self.ui_machine_travel_reference(ui);
-                ui.collapsing(tr(lang, "Geometria maszyny", "Machine geometry"), |ui| {
-                    if super::machine_geometry::edit_geometry(ui, &mut self.job.machine.geometry, self.stock_units, lang) {
-                        self.show_machine_bodies = true;
-                    }
-                    if !self.job.machine.geometry.is_empty() {
-                        ui.checkbox(&mut self.show_machine_bodies, tr(lang, "Pokaż bryły maszyny", "Show machine bodies"));
-                    }
+            }
+            if should_show_setting(
+                self.ui_mode,
+                UiMode::Expert,
+                !self.job.machine.geometry.is_empty(),
+            ) {
+                ui.horizontal(|ui| {
+                    tier_badge(ui, UiMode::Expert, lang);
+                    ui.collapsing(tr(lang, "Geometria maszyny", "Machine geometry"), |ui| {
+                        if super::machine_geometry::edit_geometry(ui, &mut self.job.machine.geometry, self.stock_units, lang) {
+                            self.show_machine_bodies = true;
+                        }
+                        if !self.job.machine.geometry.is_empty() {
+                            ui.checkbox(&mut self.show_machine_bodies, tr(lang, "Pokaż bryły maszyny", "Show machine bodies"));
+                        }
+                    })
+                    .header_response
+                    .on_hover_text(tip_for("machine_geometry_bodies", lang));
                 });
             }
         });
@@ -961,41 +1146,46 @@ impl OpenMillApp {
 
     fn ui_machine_travel_reference(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
-        ui.collapsing(tr(lang, "Limity przejazdu G53", "G53 travel limits"), |ui| {
-            let reference = &mut self.job.machine_travel_reference;
-            let mut enabled = reference.is_some();
-            if ui.checkbox(&mut enabled, tr(lang, "Sprawdzaj limity liniowe w NC", "Check linear travel in NC")).changed() {
-                *reference = enabled.then(MachineTravelReference::default);
-            }
-            let Some(reference) = reference else { return };
-            ui.small(tr(lang,
-                "Wpisz odczyty G53 w mm dla zera modelu, przy A i C na 0°. Dla każdego narzędzia podaj Z, gdy jego czubek jest na Z=0 modelu.",
-                "Enter the G53 readings in mm at model zero with A and C at 0°. For each tool, enter the Z reading with its tip at model Z=0.",
-            ));
-            egui::Grid::new("machine_travel_reference_inputs").show(ui, |ui| {
-                for (axis, coordinate) in ["X", "Y"].into_iter().zip(&mut reference.project_zero_machine_xy) {
-                    ui.label(axis);
-                    ui.add(egui::DragValue::new(coordinate).speed(0.1).suffix(" mm"));
-                    ui.end_row();
+        ui.horizontal(|ui| {
+            tier_badge(ui, UiMode::Advanced, lang);
+            ui.collapsing(tr(lang, "Limity przejazdu G53", "G53 travel limits"), |ui| {
+                let reference = &mut self.job.machine_travel_reference;
+                let mut enabled = reference.is_some();
+                if ui.checkbox(&mut enabled, tr(lang, "Sprawdzaj limity liniowe w NC", "Check linear travel in NC")).changed() {
+                    *reference = enabled.then(MachineTravelReference::default);
                 }
-                for tool in &self.job.tools {
-                    ui.push_id(tool.id, |ui| {
-                        ui.label(format!("Z · T{}", tool.id)).on_hover_text(&tool.name);
-                        if let Some(z) = reference.tool_machine_z.get_mut(&tool.id) {
-                            let remove = ui.horizontal(|ui| {
-                                ui.add(egui::DragValue::new(z).speed(0.1).suffix(" mm"));
-                                ui.small_button("×").on_hover_text(tr(lang, "Usuń odczyt", "Remove reading")).clicked()
-                            }).inner;
-                            if remove {
-                                reference.tool_machine_z.remove(&tool.id);
+                let Some(reference) = reference else { return };
+                ui.small(tr(lang,
+                    "Wpisz odczyty G53 w mm dla zera modelu, przy A i C na 0°. Dla każdego narzędzia podaj Z, gdy jego czubek jest na Z=0 modelu.",
+                    "Enter the G53 readings in mm at model zero with A and C at 0°. For each tool, enter the Z reading with its tip at model Z=0.",
+                ));
+                egui::Grid::new("machine_travel_reference_inputs").show(ui, |ui| {
+                    for (axis, coordinate) in ["X", "Y"].into_iter().zip(&mut reference.project_zero_machine_xy) {
+                        ui.label(axis);
+                        ui.add(egui::DragValue::new(coordinate).speed(0.1).suffix(" mm"));
+                        ui.end_row();
+                    }
+                    for tool in &self.job.tools {
+                        ui.push_id(tool.id, |ui| {
+                            ui.label(format!("Z · T{}", tool.id)).on_hover_text(&tool.name);
+                            if let Some(z) = reference.tool_machine_z.get_mut(&tool.id) {
+                                let remove = ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(z).speed(0.1).suffix(" mm"));
+                                    ui.small_button("×").on_hover_text(tr(lang, "Usuń odczyt", "Remove reading")).clicked()
+                                }).inner;
+                                if remove {
+                                    reference.tool_machine_z.remove(&tool.id);
+                                }
+                            } else if ui.small_button(tr(lang, "Dodaj odczyt", "Add reading")).clicked() {
+                                reference.tool_machine_z.insert(tool.id, 0.);
                             }
-                        } else if ui.small_button(tr(lang, "Dodaj odczyt", "Add reading")).clicked() {
-                            reference.tool_machine_z.insert(tool.id, 0.);
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
+                        });
+                        ui.end_row();
+                    }
+                });
+            })
+            .header_response
+            .on_hover_text(tip_for("machine_g53_travel", lang));
         });
     }
 
@@ -1100,7 +1290,13 @@ impl OpenMillApp {
                 }
 
                 ui.add_space(4.0);
-                ui.label(tr(lang, "Orientacja (Euler °):", "Orientation (Euler °):"));
+                setting_label_with_tier(
+                    ui,
+                    UiMode::Standard,
+                    lang,
+                    tr(lang, "Orientacja (Euler °):", "Orientation (Euler °):"),
+                    tip_for("model_transform", lang),
+                );
                 let mut rot_deg = model.rotation_deg;
                 let mut xform_changed = false;
                 ui.horizontal(|ui| {
@@ -1320,19 +1516,21 @@ impl OpenMillApp {
                             ),
                         );
                     }
-                    if ui
-                        .add_enabled(!self.job.repair_imported_mesh, egui::Button::new(tr(lang, "Napraw siatkę 3D", "Repair 3D Mesh")))
-                        .on_hover_text(tr(
-                            lang,
-                            "Scala wierzchołki, usuwa zdegenerowane/duplikaty trójkątów i wyrównuje orientację ścian.",
-                            "Welds vertices, removes degenerate/duplicate triangles, and harmonizes shell winding.",
-                        ))
-                        .clicked()
-                    {
-                        if let Err(err) = self.action_repair_model_mesh() {
-                            self.log.push(format!("Mesh repair failed: {err:#}"));
+                    ui.horizontal(|ui| {
+                        tier_badge(ui, UiMode::Standard, lang);
+                        if ui
+                            .add_enabled(!self.job.repair_imported_mesh, egui::Button::new(tr(lang, "Napraw siatkę 3D", "Repair 3D Mesh")))
+                            .on_hover_text(tip_for("model_mesh_repair", lang))
+                            .clicked()
+                        {
+                            if let Err(err) = self.action_repair_model_mesh() {
+                                self.log.push(format!(
+                                    "{}: {err:#}",
+                                    tr(lang, "Naprawa siatki nie powiodła się", "Mesh repair failed")
+                                ));
+                            }
                         }
-                    }
+                    });
                 }
             } else {
                 ui.add_space(4.0);
@@ -1429,6 +1627,7 @@ impl OpenMillApp {
                 let has_tp = i < self.toolpaths.len() && !self.toolpaths[i].is_empty();
 
                 let op = &mut self.job.operations[i];
+                let op_tier = strategy_tier(&op.strategy);
                 let tool_badge = format!("T{}", op.tool_id);
                 let row_fill = if selected {
                     Color32::from_rgb(55, 42, 34)
@@ -1439,13 +1638,20 @@ impl OpenMillApp {
                     .fill(row_fill)
                     .stroke(Stroke::new(
                         1.0_f32,
-                        if selected { ACCENT_ORANGE } else { BORDER_SUBTLE },
+                        if selected {
+                            ACCENT_ORANGE
+                        } else if op_tier > self.ui_mode {
+                            tier_color(op_tier)
+                        } else {
+                            BORDER_SUBTLE
+                        },
                     ))
                     .rounding(Rounding::same(6.0))
                     .inner_margin(egui::Margin::symmetric(6.0, 4.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut op.enabled, "");
+                            tier_badge(ui, op_tier, lang);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.menu_button(tr(lang, "Opcje", "Options"), |ui| {
                                     if ui.button(tr(lang, "Utwórz kopię", "Duplicate")).clicked() {
@@ -1477,8 +1683,21 @@ impl OpenMillApp {
                                 });
                             });
                         });
-                        ui.horizontal(|ui| {
-                            ui.weak(strategy_label(op, lang));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak(strategy_label(op, lang))
+                                .on_hover_text(strategy_tip(&op.strategy).tip(lang));
+                            if op_tier > self.ui_mode {
+                                ui.label(
+                                    egui::RichText::new(format!("[{}]", op_tier.label(lang)))
+                                        .size(11.0)
+                                        .color(tier_color(op_tier)),
+                                )
+                                .on_hover_text(tr(
+                                    lang,
+                                    "Operacja pochodzi z wyższej kategorii widoczności i została zachowana z wczytanego projektu.",
+                                    "This operation belongs to a higher visibility tier and is preserved from the loaded project.",
+                                ));
+                            }
                             if op.enabled && has_tp {
                                 match timing {
                                     OperationTiming::Ready(metrics) => {
@@ -1593,107 +1812,156 @@ impl OpenMillApp {
                         self.sim_show_path = false;
                         self.sim_progress = 1.0;
                     }
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 24.0],
-                            egui::Button::new(tr(
-                                lang,
-                                "Optymalizuj przejazdy (Z + NN)",
-                                "Optimize rapids (Z + NN)",
-                            )),
-                        )
-                        .on_hover_text(tr(
-                            lang,
-                            "Grupuje warstwy Z od góry w dół i skraca przejazdy szybkie metodą najbliższego sąsiada.",
-                            "Groups Z layers top-down and minimizes rapid links via nearest-neighbor ordering.",
-                        ))
-                        .clicked()
-                    {
-                        self.action_optimize_selected_toolpaths();
-                    }
+                    ui.horizontal(|ui| {
+                        tier_badge(ui, UiMode::Standard, lang);
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 24.0],
+                                egui::Button::new(tr(
+                                    lang,
+                                    "Optymalizuj przejazdy (Z + NN)",
+                                    "Optimize rapids (Z + NN)",
+                                )),
+                            )
+                            .on_hover_text(tip_for("cam_optimize_rapids", lang))
+                            .clicked()
+                        {
+                            self.action_optimize_selected_toolpaths();
+                        }
+                    });
                     if self.ui_mode >= UiMode::Advanced {
-                        ui.collapsing(tr(lang, "Kafelkowanie (Tiling)", "Tiling (Large Stock)"), |ui| {
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut self.tile_axis, openmill_core::TileAxis::AlongX, "X");
-                                ui.selectable_value(&mut self.tile_axis, openmill_core::TileAxis::AlongY, "Y");
-                                ui.add(
-                                    egui::DragValue::new(&mut self.tile_size_mm)
-                                        .speed(5.0)
-                                        .range(10.0..=5000.0)
-                                        .suffix(" mm"),
-                                );
-                                ui.add(
-                                    egui::DragValue::new(&mut self.tile_overlap_mm)
-                                        .speed(0.5)
-                                        .range(0.0..=50.0)
-                                        .prefix("+"),
-                                );
-                            });
-                            if ui.button(tr(lang, "Podziel na kafle", "Tile selected toolpath")).clicked() {
-                                if let Err(err) = self.action_tile_selected_toolpath() {
-                                    self.log.push(format!("Tiling failed: {err:#}"));
-                                }
-                            }
-                        });
-                        ui.collapsing(tr(lang, "Mapowanie 3D / Walec (E14)", "3D Surface & Rotary Wrap (E14)"), |ui| {
-                            if ui
-                                .add_enabled(self.model.is_some(), egui::Button::new(tr(lang, "Rzut po normalnej 5-osiowej", "Project along surface normal")))
-                                .clicked()
-                            {
-                                if let Err(err) = self.action_project_normal_selected() {
-                                    self.log.push(format!("Normal projection failed: {err:#}"));
-                                }
-                            }
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut self.wrap_axis, openmill_core::WrapAxis::AroundX, tr(lang, "Wokół X", "Around X"));
-                                ui.selectable_value(&mut self.wrap_axis, openmill_core::WrapAxis::AroundY, tr(lang, "Wokół Y", "Around Y"));
-                                ui.add(
-                                    egui::DragValue::new(&mut self.wrap_radius_mm)
-                                        .speed(0.5)
-                                        .range(1.0..=500.0)
-                                        .prefix("R:")
-                                        .suffix(" mm"),
-                                );
-                            });
-                            if ui.button(tr(lang, "Owiń na walec", "Wrap onto cylinder")).clicked() {
-                                if let openmill_core::StockDef::Cylinder { diameter, .. } = self.job.stock {
-                                    if (self.wrap_radius_mm - 30.0).abs() < 1e-6 {
-                                        self.wrap_radius_mm = diameter * 0.5;
+                        ui.horizontal(|ui| {
+                            tier_badge(ui, UiMode::Advanced, lang);
+                            ui.collapsing(tr(lang, "Kafelkowanie (Tiling)", "Tiling (Large Stock)"), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(&mut self.tile_axis, openmill_core::TileAxis::AlongX, "X");
+                                    ui.selectable_value(&mut self.tile_axis, openmill_core::TileAxis::AlongY, "Y");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.tile_size_mm)
+                                            .speed(5.0)
+                                            .range(10.0..=5000.0)
+                                            .suffix(" mm"),
+                                    );
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.tile_overlap_mm)
+                                            .speed(0.5)
+                                            .range(0.0..=50.0)
+                                            .prefix("+"),
+                                    );
+                                });
+                                if ui.button(tr(lang, "Podziel na kafle", "Tile selected toolpath")).clicked() {
+                                    if let Err(err) = self.action_tile_selected_toolpath() {
+                                        self.log.push(format!(
+                                            "{}: {err:#}",
+                                            tr(lang, "Kafelkowanie nie powiodło się", "Tiling failed")
+                                        ));
                                     }
                                 }
-                                if let Err(err) = self.action_wrap_cylinder_selected(self.wrap_radius_mm, self.wrap_axis) {
-                                    self.log.push(format!("Cylinder wrap failed: {err:#}"));
+                            })
+                            .header_response
+                            .on_hover_text(tip_for("cam_tiling", lang));
+                        });
+                        ui.horizontal(|ui| {
+                            tier_badge(ui, UiMode::Advanced, lang);
+                            ui.collapsing(tr(lang, "Mapowanie 3D / Walec (E14)", "3D Surface & Rotary Wrap (E14)"), |ui| {
+                                if self.ui_mode >= UiMode::Expert {
+                                    ui.horizontal(|ui| {
+                                        tier_badge(ui, UiMode::Expert, lang);
+                                        if ui
+                                            .add_enabled(self.model.is_some(), egui::Button::new(tr(lang, "Rzut po normalnej 5-osiowej", "Project along surface normal")))
+                                            .on_hover_text(tip_for("cam_e14_normal", lang))
+                                            .clicked()
+                                        {
+                                            if let Err(err) = self.action_project_normal_selected() {
+                                                self.log.push(format!(
+                                                    "{}: {err:#}",
+                                                    tr(
+                                                        lang,
+                                                        "Rzutowanie po normalnej nie powiodło się",
+                                                        "Normal projection failed",
+                                                    )
+                                                ));
+                                            }
+                                        }
+                                    });
                                 }
-                            }
-                            ui.separator();
-                            ui.checkbox(
-                                &mut self.uv_align_normal,
-                                tr(lang, "Wyrównaj oś do normalnej UV", "Align axis to UV normal"),
-                            );
-                            ui.horizontal(|ui| {
-                                ui.label(tr(lang, "Maks. rozciągnięcie:", "Max stretch:"));
-                                ui.add(
-                                    egui::DragValue::new(&mut self.uv_max_stretch)
-                                        .speed(0.1)
-                                        .range(1.1..=20.0)
-                                        .suffix("x"),
-                                );
+                                ui.horizontal(|ui| {
+                                    tier_badge(ui, UiMode::Advanced, lang);
+                                    ui.selectable_value(&mut self.wrap_axis, openmill_core::WrapAxis::AroundX, tr(lang, "Wokół X", "Around X"));
+                                    ui.selectable_value(&mut self.wrap_axis, openmill_core::WrapAxis::AroundY, tr(lang, "Wokół Y", "Around Y"));
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.wrap_radius_mm)
+                                            .speed(0.5)
+                                            .range(1.0..=500.0)
+                                            .prefix("R:")
+                                            .suffix(" mm"),
+                                    );
+                                });
+                                if ui
+                                    .button(tr(lang, "Owiń na walec", "Wrap onto cylinder"))
+                                    .on_hover_text(tip_for("cam_e14_wrap", lang))
+                                    .clicked()
+                                {
+                                    if let openmill_core::StockDef::Cylinder { diameter, .. } = self.job.stock {
+                                        if (self.wrap_radius_mm - 30.0).abs() < 1e-6 {
+                                            self.wrap_radius_mm = diameter * 0.5;
+                                        }
+                                    }
+                                    if let Err(err) = self.action_wrap_cylinder_selected(self.wrap_radius_mm, self.wrap_axis) {
+                                        self.log.push(format!(
+                                            "{}: {err:#}",
+                                            tr(
+                                                lang,
+                                                "Owinięcie na walec nie powiodło się",
+                                                "Cylinder wrap failed",
+                                            )
+                                        ));
+                                    }
+                                }
+                                if self.ui_mode >= UiMode::Expert {
+                                    ui.separator();
+                                    ui.horizontal(|ui| {
+                                        tier_badge(ui, UiMode::Expert, lang);
+                                        ui.checkbox(
+                                            &mut self.uv_align_normal,
+                                            tr(lang, "Wyrównaj oś do normalnej UV", "Align axis to UV normal"),
+                                        )
+                                        .on_hover_text(tip_for("cam_e14_uv_map", lang));
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(tr(lang, "Maks. rozciągnięcie:", "Max stretch:"));
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.uv_max_stretch)
+                                                .speed(0.1)
+                                                .range(1.1..=20.0)
+                                                .suffix("x"),
+                                        );
+                                    });
+                                    if ui
+                                        .add_enabled(
+                                            self.model.is_some(),
+                                            egui::Button::new(tr(
+                                                lang,
+                                                "Mapuj UV na model 3D",
+                                                "UV-map onto 3D model",
+                                            )),
+                                        )
+                                        .on_hover_text(tip_for("cam_e14_uv_map", lang))
+                                        .clicked()
+                                    {
+                                        if let Err(err) = self.action_map_uv_selected() {
+                                            self.log.push(format!(
+                                                "{}: {err:#}",
+                                                tr(
+                                                    lang,
+                                                    "Mapowanie UV nie powiodło się",
+                                                    "UV mapping failed",
+                                                )
+                                            ));
+                                        }
+                                    }
+                                }
                             });
-                            if ui
-                                .add_enabled(
-                                    self.model.is_some(),
-                                    egui::Button::new(tr(
-                                        lang,
-                                        "Mapuj UV na model 3D",
-                                        "UV-map onto 3D model",
-                                    )),
-                                )
-                                .clicked()
-                            {
-                                if let Err(err) = self.action_map_uv_selected() {
-                                    self.log.push(format!("UV mapping failed: {err:#}"));
-                                }
-                            }
                         });
                     }
                 }
@@ -1742,20 +2010,61 @@ impl OpenMillApp {
         );
         ui.add_space(6.0);
 
+        let mut preset_applied_log: Option<String> = None;
         card_frame().show(ui, |ui| {
             let op = &mut self.job.operations[idx];
+            let op_tier = strategy_tier(&op.strategy);
+            if op_tier > self.ui_mode {
+                egui::Frame::none()
+                    .fill(tier_bg(op_tier))
+                    .stroke(Stroke::new(1.0_f32, tier_color(op_tier)))
+                    .rounding(Rounding::same(5.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            tier_badge(ui, op_tier, lang);
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    lang,
+                                    "Operacja z wyższego trybu — zachowana do edycji bez utraty danych.",
+                                    "Higher-tier operation preserved for editing without data loss.",
+                                ))
+                                .size(11.5)
+                                .color(tier_color(op_tier)),
+                            );
+                        });
+                    });
+                ui.add_space(4.0);
+            }
             ui.horizontal(|ui| {
-                ui.label(tr(lang, "Nazwa:", "Name:"));
+                setting_label_with_tier(
+                    ui,
+                    UiMode::Standard,
+                    lang,
+                    tr(lang, "Nazwa:", "Name:"),
+                    tip_for("op_name", lang),
+                );
                 ui.text_edit_singleline(&mut op.name);
             });
             ui.horizontal(|ui| {
-                ui.label(tr(lang, "Strategia:", "Strategy:"));
+                setting_label_with_tier(
+                    ui,
+                    op_tier,
+                    lang,
+                    tr(lang, "Strategia:", "Strategy:"),
+                    tip_for("op_strategy", lang),
+                );
                 egui::ComboBox::from_id_salt("op_strategy")
                     .selected_text(strategy_label(op, lang))
                     .show_ui(ui, |ui| {
-                        for &s in STRATEGIES {
+                        for &s in STRATEGIES.iter().filter(|&&s| strategy_tier(s) <= self.ui_mode) {
+                            let s_tier = strategy_tier(s);
                             let label = if s == "Projected V-Carve" { "Raster V-Carve · 2D / 3D" } else { s };
-                            if ui.selectable_label(op.strategy == s, label).clicked() && op.strategy != s {
+                            let resp = ui.horizontal(|ui| {
+                                tier_badge(ui, s_tier, lang);
+                                ui.selectable_label(op.strategy == s, label)
+                            }).inner.on_hover_text(strategy_tip(s).tip(lang));
+                            if resp.clicked() && op.strategy != s {
                                 op.strategy = s.to_string();
                                 op.params = default_params_for(s);
                                 if s == "Projected V-Carve" {
@@ -1763,12 +2072,20 @@ impl OpenMillApp {
                                 }
                             }
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(strategy_tip(&op.strategy).tip(lang));
             });
 
             // Tool selector
             ui.horizontal(|ui| {
-                ui.label(tr(lang, "Narzędzie:", "Tool:"));
+                setting_label_with_tier(
+                    ui,
+                    UiMode::Standard,
+                    lang,
+                    tr(lang, "Narzędzie:", "Tool:"),
+                    tip_for("op_tool", lang),
+                );
                 egui::ComboBox::from_id_salt("op_tool")
                     .selected_text(
                         self.job
@@ -1785,19 +2102,32 @@ impl OpenMillApp {
                                 op.tool_id = t.id;
                             }
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(tip_for("op_tool", lang));
             });
 
             // Presets & Feeds
             let tool_for_op = self.job.tools.iter().find(|t| t.id == op.tool_id).cloned();
             if let Some(tool) = &tool_for_op {
-                if tool.presets.iter().any(|p| p.applies_to(&self.job.machine.name)) {
+                let matching_presets: Vec<&FeedSpeedPreset> = tool
+                    .presets
+                    .iter()
+                    .filter(|p| p.applies_to(&self.job.machine.name))
+                    .collect();
+                if !matching_presets.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label(tr(lang, "Preset skrawania:", "Preset:"));
+                        setting_label_with_tier(
+                            ui,
+                            UiMode::Standard,
+                            lang,
+                            tr(lang, "Preset skrawania:", "Preset:"),
+                            tip_for("op_preset", lang),
+                        );
                         egui::ComboBox::from_id_salt("op_preset")
                             .selected_text(tr(lang, "(zastosuj…)", "(apply preset…)"))
                             .show_ui(ui, |ui| {
-                                for p in tool.presets.iter().filter(|p| p.applies_to(&self.job.machine.name)) {
+                                for p in &matching_presets {
                                     if ui
                                         .selectable_label(
                                             false,
@@ -1812,39 +2142,97 @@ impl OpenMillApp {
                                         op.feed_rate = p.feed_rate;
                                         op.plunge_rate = p.plunge_rate;
                                         op.coolant = p.coolant;
+                                        if let Some(cut) = &p.cutting {
+                                            if let Some(obj) = op.params.as_object_mut() {
+                                                if obj.contains_key("step_down_mm") {
+                                                    obj.insert("step_down_mm".into(), serde_json::json!(cut.step_down_mm));
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             });
                     });
+                    if ui
+                        .button(tr(
+                            lang,
+                            "Zastosuj preset do operacji",
+                            "Apply active preset to selected ops",
+                        ))
+                        .on_hover_text(tip_for("op_preset", lang))
+                        .clicked()
+                    {
+                        let mat_id = self.job.material_id.as_deref().unwrap_or("");
+                        let active_preset = tool
+                            .default_preset
+                            .and_then(|di| tool.presets.get(di))
+                            .filter(|p| p.applies_to(&self.job.machine.name))
+                            .or_else(|| {
+                                matching_presets
+                                    .iter()
+                                    .copied()
+                                    .find(|p| {
+                                        !mat_id.is_empty()
+                                            && (p.material.eq_ignore_ascii_case(mat_id)
+                                                || p.name.eq_ignore_ascii_case(mat_id))
+                                    })
+                            })
+                            .or_else(|| matching_presets.first().copied());
+                        if let Some(p) = active_preset {
+                            op.spindle_speed = p.spindle_rpm;
+                            op.feed_rate = p.feed_rate;
+                            op.plunge_rate = p.plunge_rate;
+                            op.coolant = p.coolant;
+                            if let Some(cut) = &p.cutting {
+                                if let Some(obj) = op.params.as_object_mut() {
+                                    if obj.contains_key("step_down_mm") {
+                                        obj.insert("step_down_mm".into(), serde_json::json!(cut.step_down_mm));
+                                    }
+                                }
+                            }
+                            preset_applied_log = Some(format!(
+                                "{} \"{}\" → {} (S{:.0} F{:.0})",
+                                tr(lang, "Zastosowano preset", "Applied preset"),
+                                p.name,
+                                op.name,
+                                p.spindle_rpm,
+                                p.feed_rate
+                            ));
+                        }
+                    }
                 }
             }
 
             let dedicated = matches!(op.strategy.as_str(),
                 "Outline V-Carve" | "Projected V-Carve" | "Photo V-Carve" | "Sketch Carve");
             ui.horizontal(|ui| {
-                ui.label("RPM:");
-                ui.add(egui::DragValue::new(&mut op.spindle_speed).speed(25.0));
+                setting_label_with_tier(ui, UiMode::Standard, lang, "RPM:", tip_for("op_rpm", lang));
+                ui.add(egui::DragValue::new(&mut op.spindle_speed).speed(25.0))
+                    .on_hover_text(tip_for("op_rpm", lang));
                 if dedicated { return; }
-                ui.label(tr(lang, "Posuw", "Feed"));
+                setting_label_with_tier(ui, UiMode::Standard, lang, tr(lang, "Posuw", "Feed"), tip_for("op_feed", lang));
                 ui.add(
                     egui::DragValue::new(&mut op.feed_rate)
                         .speed(10.0)
                         .suffix(" mm/min"),
-                );
+                )
+                .on_hover_text(tip_for("op_feed", lang));
             });
             if !dedicated {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(tr(lang, "Wgłębny", "Plunge"));
+                    setting_label_with_tier(ui, UiMode::Standard, lang, tr(lang, "Wgłębny", "Plunge"), tip_for("op_plunge", lang));
                     ui.add(egui::DragValue::new(&mut op.plunge_rate)
-                        .speed(10.0).suffix(" mm/min"));
-                    ui.label(tr(lang, "Naddatek", "Stock"));
+                        .speed(10.0).suffix(" mm/min"))
+                        .on_hover_text(tip_for("op_plunge", lang));
+                    setting_label_with_tier(ui, UiMode::Standard, lang, tr(lang, "Naddatek", "Stock"), tip_for("op_stock_to_leave", lang));
                     ui.add(egui::DragValue::new(&mut op.stock_to_leave)
-                        .speed(0.05).range(0.0..=10.0).suffix(" mm"));
+                        .speed(0.05).range(0.0..=10.0).suffix(" mm"))
+                        .on_hover_text(tip_for("op_stock_to_leave", lang));
                 });
             }
 
             ui.horizontal(|ui| {
-                ui.label(tr(lang, "Chłodzenie:", "Coolant:"));
+                setting_label_with_tier(ui, UiMode::Standard, lang, tr(lang, "Chłodzenie:", "Coolant:"), tip_for("op_coolant", lang));
                 egui::ComboBox::from_id_salt("op_coolant")
                     .selected_text(op.coolant.label())
                     .show_ui(ui, |ui| {
@@ -1857,8 +2245,27 @@ impl OpenMillApp {
                         ] {
                             ui.selectable_value(&mut op.coolant, c, c.label());
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(tip_for("op_coolant", lang));
             });
+
+            if should_show_setting(self.ui_mode, UiMode::Expert, !op.gcode_command.trim().is_empty()) {
+                setting_label_with_tier(
+                    ui,
+                    UiMode::Expert,
+                    lang,
+                    tr(lang, "Własny G-code operacji:", "Raw operation G-code:"),
+                    tip_for("op_gcode_command", lang),
+                );
+                ui.add(
+                    egui::TextEdit::multiline(&mut op.gcode_command)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(tr(lang, "np. G38.2 Z-10 F100", "e.g. G38.2 Z-10 F100")),
+                )
+                .on_hover_text(tip_for("op_gcode_command", lang));
+            }
 
             if dedicated {
                 if op.leads.is_active() {
@@ -1870,103 +2277,133 @@ impl OpenMillApp {
                 }
                 return;
             }
-            ui.collapsing(tr(lang, "Wejście / Wyjście (Leads)", "Lead In / Out"), |ui| {
-                egui::ComboBox::from_id_salt("lead_kind")
-                    .selected_text(match op.leads.kind {
-                        LeadKind::None => "Vertical Plunge",
-                        LeadKind::Ramp => "Ramp",
-                        LeadKind::Arc => "Arc",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut op.leads.kind, LeadKind::None, "Vertical Plunge");
-                        ui.selectable_value(&mut op.leads.kind, LeadKind::Ramp, "Ramp");
-                        ui.selectable_value(&mut op.leads.kind, LeadKind::Arc, "Arc");
-                    });
-                if op.leads.kind != LeadKind::None {
-                    ui.checkbox(&mut op.leads.limit_to_stock_xy, tr(lang,
-                        "Ogranicz oś najazdu i odjazdu do prostokąta XY półfabrykatu",
-                        "Keep lead centreline inside stock XY bounding box"))
-                        .on_hover_text(tr(lang,
-                            "Sprawdza położenie osi w prostokącie. Nie uwzględnia otworów ani kształtu detalu bez wybranej granicy wektorowej.",
-                            "Checks the axis in the bounding rectangle. Excludes holes and part contours unless a boundary vector is set."));
-                    ui.add_enabled(
-                        op.leads.limit_to_stock_xy,
-                        egui::Checkbox::new(
-                            &mut op.leads.check_cutter_radius,
-                            tr(
-                                lang,
-                                "Uwzględnij promień frezu przy kontroli najazdu",
-                                "Include cutter radius in lead bounds",
-                            ),
-                        ),
-                    );
-                    let len_prefix = if op.leads.kind == LeadKind::Arc { "R: " } else { "Len: " };
-                    ui.add(
-                        egui::DragValue::new(&mut op.leads.length_mm)
-                            .speed(0.1)
-                            .range(0.1..=50.0)
-                            .prefix(len_prefix)
-                            .suffix(" mm"),
-                    );
-                    if op.leads.kind == LeadKind::Ramp {
-                        ui.add(
-                            egui::DragValue::new(&mut op.leads.angle_deg)
-                                .speed(0.2)
-                                .range(1.0..=85.0)
-                                .prefix("∠: ")
-                                .suffix("°"),
-                        );
-                        ui.small(format!("ΔZ: {:.2} mm", op.leads.ramp_height_mm()));
-                    } else if op.leads.kind == LeadKind::Arc {
-                        ui.add(
-                            egui::DragValue::new(&mut op.leads.arc_steps)
-                                .speed(1.0)
-                                .range(2..=256)
-                                .prefix(tr(lang, "Kroki: ", "Steps: ")),
-                        );
-                        let mut auto_tol = op.leads.max_chord_error_mm.is_some();
-                        if ui
-                            .checkbox(
-                                &mut auto_tol,
-                                tr(lang, "Limit błędu cięciwy", "Cap chord error"),
-                            )
-                            .changed()
-                        {
-                            op.leads.max_chord_error_mm = auto_tol.then_some(0.01);
+            ui.horizontal(|ui| {
+                tier_badge(ui, UiMode::Standard, lang);
+                ui.collapsing(tr(lang, "Wejście / Wyjście (Leads)", "Lead In / Out"), |ui| {
+                    egui::ComboBox::from_id_salt("lead_kind")
+                        .selected_text(match op.leads.kind {
+                            LeadKind::None => tr(lang, "Zagłębienie pionowe", "Vertical Plunge"),
+                            LeadKind::Ramp => tr(lang, "Rampa", "Ramp"),
+                            LeadKind::Arc => tr(lang, "Łuk", "Arc"),
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut op.leads.kind, LeadKind::None, tr(lang, "Zagłębienie pionowe", "Vertical Plunge"));
+                            ui.selectable_value(&mut op.leads.kind, LeadKind::Ramp, tr(lang, "Rampa", "Ramp"));
+                            ui.selectable_value(&mut op.leads.kind, LeadKind::Arc, tr(lang, "Łuk", "Arc"));
+                        })
+                        .response
+                        .on_hover_text(tip_for("op_leads_basic", lang));
+                    if op.leads.kind != LeadKind::None {
+                        let has_adv_leads = op.leads.limit_to_stock_xy
+                            || op.leads.check_cutter_radius
+                            || op.leads.max_chord_error_mm.is_some();
+                        if should_show_setting(self.ui_mode, UiMode::Advanced, has_adv_leads) {
+                            ui.horizontal(|ui| {
+                                tier_badge(ui, UiMode::Advanced, lang);
+                                ui.checkbox(&mut op.leads.limit_to_stock_xy, tr(lang,
+                                    "Ogranicz oś najazdu i odjazdu do prostokąta XY półfabrykatu",
+                                    "Keep lead centreline inside stock XY bounding box"))
+                                    .on_hover_text(tip_for("op_leads_advanced", lang));
+                            });
+                            ui.horizontal(|ui| {
+                                tier_badge(ui, UiMode::Advanced, lang);
+                                ui.add_enabled(
+                                    op.leads.limit_to_stock_xy,
+                                    egui::Checkbox::new(
+                                        &mut op.leads.check_cutter_radius,
+                                        tr(
+                                            lang,
+                                            "Uwzględnij promień frezu przy kontroli najazdu",
+                                            "Include cutter radius in lead bounds",
+                                        ),
+                                    ),
+                                )
+                                .on_hover_text(tip_for("op_leads_advanced", lang));
+                            });
                         }
-                        if let Some(tol) = op.leads.max_chord_error_mm.as_mut() {
+                        let len_prefix = if op.leads.kind == LeadKind::Arc { "R: " } else { "Len: " };
+                        ui.add(
+                            egui::DragValue::new(&mut op.leads.length_mm)
+                                .speed(0.1)
+                                .range(0.1..=50.0)
+                                .prefix(len_prefix)
+                                .suffix(" mm"),
+                        )
+                        .on_hover_text(tip_for("op_leads_basic", lang));
+                        if op.leads.kind == LeadKind::Ramp {
                             ui.add(
-                                egui::DragValue::new(tol)
-                                    .speed(0.001)
-                                    .range(0.001..=1.0)
-                                    .fixed_decimals(3)
-                                    .prefix(tr(lang, "Tol: ", "Tol: "))
-                                    .suffix(" mm"),
-                            );
+                                egui::DragValue::new(&mut op.leads.angle_deg)
+                                    .speed(0.2)
+                                    .range(1.0..=85.0)
+                                    .prefix("∠: ")
+                                    .suffix("°"),
+                            )
+                            .on_hover_text(tip_for("op_leads_basic", lang));
+                            ui.small(format!("ΔZ: {:.2} mm", op.leads.ramp_height_mm()));
+                        } else if op.leads.kind == LeadKind::Arc {
+                            ui.add(
+                                egui::DragValue::new(&mut op.leads.arc_steps)
+                                    .speed(1.0)
+                                    .range(2..=256)
+                                    .prefix(tr(lang, "Kroki: ", "Steps: ")),
+                            )
+                            .on_hover_text(tip_for("op_leads_basic", lang));
+                            if should_show_setting(self.ui_mode, UiMode::Advanced, op.leads.max_chord_error_mm.is_some()) {
+                                let mut auto_tol = op.leads.max_chord_error_mm.is_some();
+                                ui.horizontal(|ui| {
+                                    tier_badge(ui, UiMode::Advanced, lang);
+                                    if ui
+                                        .checkbox(
+                                            &mut auto_tol,
+                                            tr(lang, "Limit błędu cięciwy", "Cap chord error"),
+                                        )
+                                        .on_hover_text(tip_for("op_leads_advanced", lang))
+                                        .changed()
+                                    {
+                                        op.leads.max_chord_error_mm = auto_tol.then_some(0.01);
+                                    }
+                                });
+                                if let Some(tol) = op.leads.max_chord_error_mm.as_mut() {
+                                    ui.add(
+                                        egui::DragValue::new(tol)
+                                            .speed(0.001)
+                                            .range(0.001..=1.0)
+                                            .fixed_decimals(3)
+                                            .prefix("Tol: ")
+                                            .suffix(" mm"),
+                                    )
+                                    .on_hover_text(tip_for("op_leads_advanced", lang));
+                                }
+                            }
+                            let effective_steps = op
+                                .leads
+                                .max_chord_error_mm
+                                .and_then(|tol| {
+                                    LeadConfig::min_arc_steps_for_tolerance(op.leads.length_mm, tol)
+                                        .ok()
+                                })
+                                .map_or(op.leads.arc_steps, |req| req.max(op.leads.arc_steps));
+                            let preview = LeadConfig {
+                                arc_steps: effective_steps,
+                                ..op.leads
+                            };
+                            ui.small(format!(
+                                "{}: {:.4} mm ({} {})",
+                                tr(lang, "Błąd cięciwy", "Chord error"),
+                                preview.arc_chord_error_mm(),
+                                effective_steps,
+                                tr(lang, "pkt", "pts"),
+                            ));
                         }
-                        let effective_steps = op
-                            .leads
-                            .max_chord_error_mm
-                            .and_then(|tol| {
-                                LeadConfig::min_arc_steps_for_tolerance(op.leads.length_mm, tol)
-                                    .ok()
-                            })
-                            .map_or(op.leads.arc_steps, |req| req.max(op.leads.arc_steps));
-                        let preview = LeadConfig {
-                            arc_steps: effective_steps,
-                            ..op.leads
-                        };
-                        ui.small(format!(
-                            "{}: {:.4} mm ({} {})",
-                            tr(lang, "Błąd cięciwy", "Chord error"),
-                            preview.arc_chord_error_mm(),
-                            effective_steps,
-                            tr(lang, "pkt", "pts"),
-                        ));
                     }
-                }
+                })
+                .header_response
+                .on_hover_text(tip_for("op_leads_basic", lang));
             });
         });
+        if let Some(msg) = preset_applied_log {
+            self.log.push(msg);
+        }
 
         ui.add_space(6.0);
         card_frame().show(ui, |ui| {
@@ -2084,50 +2521,76 @@ impl OpenMillApp {
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .max_size([920.0, 780.0])
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.set_min_width(540.0);
+            ui.set_max_width(880.0);
             let mode = self.ui_mode;
-            let visible = |strategy: &str| match strategy {
-                "2D Profile" | "2D Pocket" | "Outline V-Carve" | "Projected V-Carve" => true,
-                "Fluting" | "Chamfer 2D" | "Quick Engrave" | "V-Carve Inlay" | "Profile Inlay"
-                | "Photo V-Carve" | "Sketch Carve" | "Prism Carving"
-                | "Relief Roughing" | "Relief Finishing" | "Pocket Clearing" | "5-Axis Drilling" => {
-                    mode >= UiMode::Advanced
-                }
-                _ => mode == UiMode::Expert,
-            };
-            for &(cat_name, list) in STRATEGY_CATEGORIES {
-                if !list.iter().any(|strategy| visible(strategy)) {
-                    continue;
-                }
-                ui.label(
-                    egui::RichText::new(cat_name)
-                        .strong()
-                        .size(13.5)
-                        .color(ACCENT_YELLOW),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    for &strat in list.iter().filter(|strategy| visible(strategy)) {
-                        let label = if strat == "Projected V-Carve" { "Raster V-Carve · 2D / 3D" } else { strat };
-                        let btn = egui::Button::new(label)
-                            .fill(BG_ELEVATED)
-                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                            .rounding(Rounding::same(6.0));
-                        if ui.add(btn).clicked() {
-                            picked = Some(strat);
+            let visible = |strategy: &str| mode >= strategy_tier(strategy);
+            egui::ScrollArea::vertical()
+                .max_height(700.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for &(cat_pl, cat_en, list) in STRATEGY_CATEGORIES {
+                        let visible_strats: Vec<&'static str> = list
+                            .iter()
+                            .copied()
+                            .filter(|strategy| visible(strategy))
+                            .collect();
+                        if visible_strats.is_empty() {
+                            continue;
                         }
+                        ui.label(
+                            egui::RichText::new(tr(lang, cat_pl, cat_en))
+                                .strong()
+                                .size(13.5)
+                                .color(ACCENT_YELLOW),
+                        );
+                        egui::Grid::new(("strategy_picker_grid", cat_en))
+                            .num_columns(3)
+                            .spacing([10.0, 6.0])
+                            .show(ui, |ui| {
+                                for (idx, &strat) in visible_strats.iter().enumerate() {
+                                    let tier = strategy_tier(strat);
+                                    let label = if strat == "Projected V-Carve" {
+                                        "Raster V-Carve · 2D / 3D"
+                                    } else {
+                                        strat
+                                    };
+                                    let st = strategy_tip(strat);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        tier_badge(ui, tier, lang);
+                                        let btn = egui::Button::new(label)
+                                            .fill(BG_ELEVATED)
+                                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                            .rounding(Rounding::same(6.0));
+                                        if ui.add(btn).on_hover_text(st.tip(lang)).clicked() {
+                                            picked = Some(strat);
+                                        }
+                                    });
+                                    if idx % 3 == 2 {
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                        ui.add_space(6.0);
+                    }
+                    if mode == UiMode::Standard {
+                        ui.weak(tr(
+                            lang,
+                            "Przełącz w prawym górnym rogu na Zaawansowany (4 osie) lub Ekspert (5 osi), aby zobaczyć więcej strategii.",
+                            "Switch to Advanced (4-axis) or Expert (5-axis) in the top-right menu to reveal more strategies.",
+                        ));
+                    } else if mode == UiMode::Advanced {
+                        ui.weak(tr(
+                            lang,
+                            "Przełącz na Ekspert w prawym górnym rogu, aby zobaczyć strategie 5-osiowe.",
+                            "Switch to Expert in the top-right menu to reveal 5-axis strategies.",
+                        ));
                     }
                 });
-                ui.add_space(6.0);
-            }
-            if mode != UiMode::Expert {
-                ui.weak(tr(
-                    lang,
-                    "Więcej strategii pokaże tryb Ekspert w prawym górnym rogu.",
-                    "Switch to Expert in the top-right menu to see every strategy.",
-                ));
-            }
         });
 
         self.show_add_op_modal = open;
@@ -2189,7 +2652,10 @@ impl OpenMillApp {
         self.job.operations.push(op);
         self.toolpaths.push(Vec::new());
         self.selected_op = Some(self.job.operations.len() - 1);
-        self.log.push(format!("Added operation: {strategy}"));
+        self.log.push(format!(
+            "{}: {strategy}",
+            tr(self.lang, "Dodano operację", "Added operation")
+        ));
     }
 
     // ── Features & Helpers (preserved + themed) ──────────────────────────────
@@ -2197,6 +2663,10 @@ impl OpenMillApp {
     fn section_features(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         ui.collapsing(format!("{} ({})", tr(lang, "Cechy 3D", "Features"), self.features.len()), |ui| {
+            let has_step_holes = self.features.iter().any(|f| f.label.starts_with("STEP "));
+            let show_step_actions = should_show_setting(self.ui_mode, UiMode::Advanced, has_step_holes);
+            let mut step_hole_batches: Vec<Vec<Feature>> = Vec::new();
+            let mut step_face_pick_id: Option<u32> = None;
             if let Some(model) = self.model.as_ref().filter(|m| !m.step_faces.is_empty()) {
                 ui.weak(format!("STEP · {} · {}", model.step_faces.len(), tr(lang,
                     "ścian. Włącz „Wskaż ścianę” i użyj Shift + klik, aby sprawdzić ścianę i bryłę w dzienniku.",
@@ -2204,6 +2674,22 @@ impl OpenMillApp {
                 if !model.step_solids.is_empty() {
                     let mut focus_target: Option<(String, u32, parry3d::bounding_volume::Aabb)> = None;
                     ui.collapsing(tr(lang, "Drzewo STEP", "STEP Model Tree"), |ui| {
+                        if show_step_actions {
+                            ui.horizontal(|ui| {
+                                tier_badge(ui, UiMode::Advanced, lang);
+                                if ui
+                                    .small_button(tr(
+                                        lang,
+                                        "Wykryj otwory CAD (STEP)",
+                                        "Detect CAD Holes (STEP)",
+                                    ))
+                                    .on_hover_text(tip_for("cam_step_features", lang))
+                                    .clicked()
+                                {
+                                    step_hole_batches.push(model.detect_step_holes());
+                                }
+                            });
+                        }
                         for solid in model.step_solids.iter() {
                             let mut counts = std::collections::BTreeMap::<&str, usize>::new();
                             for f in model.step_faces.iter().filter(|f| f.solid == Some(solid.id)) {
@@ -2255,6 +2741,53 @@ impl OpenMillApp {
                                     }
                                 }
                             });
+                            if show_step_actions {
+                                let cyl_faces: Vec<_> = model
+                                    .step_faces
+                                    .iter()
+                                    .filter(|f| {
+                                        f.solid == Some(solid.id)
+                                            && (f.surface == "Cylinder"
+                                                || f.surface == "Cone"
+                                                || f.radius_mm.is_some())
+                                    })
+                                    .collect();
+                                if !cyl_faces.is_empty() {
+                                    ui.indent(("step_faces", solid.id), |ui| {
+                                        for f in cyl_faces.into_iter().take(24) {
+                                            let mut meta_parts = Vec::new();
+                                            if let Some(r) = f.radius_mm {
+                                                meta_parts.push(format!("Ø{:.2} mm", r * 2.0));
+                                            }
+                                            if let Some(a) = f.area_mm2 {
+                                                meta_parts.push(format!("{a:.1} mm²"));
+                                            }
+                                            let meta_str = if meta_parts.is_empty() {
+                                                String::new()
+                                            } else {
+                                                format!(" ({})", meta_parts.join(" · "))
+                                            };
+                                            ui.horizontal(|ui| {
+                                                ui.small(format!(
+                                                    "{} #{}: {}{meta_str}",
+                                                    tr(lang, "Ściana", "Face"),
+                                                    f.id,
+                                                    f.surface
+                                                ));
+                                                if f.surface == "Cylinder" && f.radius_mm.is_some() {
+                                                    if ui
+                                                        .small_button(tr(lang, "+ Otwór", "+ Hole"))
+                                                        .on_hover_text(tip_for("cam_step_features", lang))
+                                                        .clicked()
+                                                    {
+                                                        step_face_pick_id = Some(f.id);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                                }
+                            }
                         }
                     });
                     if let Some((name, id, b)) = focus_target {
@@ -2264,10 +2797,33 @@ impl OpenMillApp {
                             [b.maxs.x, b.maxs.y, b.maxs.z],
                         );
                         self.log.push(format!(
-                            "STEP focus #{id} {name}: {:.1}×{:.1}×{:.1} mm",
+                            "{} #{id} {name}: {:.1}×{:.1}×{:.1} mm",
+                            tr(lang, "Zbliżenie STEP", "STEP focus"),
                             e.x, e.y, e.z
                         ));
                     }
+                }
+            }
+            for batch in step_hole_batches {
+                let count = batch.len();
+                self.merge_detected_features(batch);
+                self.log.push(format!(
+                    "{}: {count}",
+                    tr(lang, "Wykryto otworów CAD (STEP)", "Detected STEP CAD holes")
+                ));
+            }
+            if let Some(face_id) = step_face_pick_id {
+                let next_id = self.features.iter().map(|f| f.id).max().unwrap_or(0) + 1;
+                if let Some(feat) = self
+                    .model
+                    .as_ref()
+                    .and_then(|m| m.step_face_to_hole_feature(face_id, next_id))
+                {
+                    self.merge_detected_features(vec![feat]);
+                    self.log.push(format!(
+                        "{} #{face_id}",
+                        tr(lang, "Dodano otwór CAD ze ściany STEP", "Added CAD hole from STEP face")
+                    ));
                 }
             }
             ui.horizontal(|ui| {
@@ -2312,7 +2868,14 @@ impl OpenMillApp {
                     });
                     if compatible && ui.button(tr(lang, "Zastąp listę wykrytymi cechami", "Use all detected features")).clicked() {
                         let count = target.replace_all(op, &self.features);
-                        self.log.push(format!("Assigned {count} feature(s) to {}.", op.name));
+                        self.log.push(match lang {
+                            super::theme::Lang::Pl => {
+                                format!("Przypisano {count} cech(y) do {}.", op.name)
+                            }
+                            super::theme::Lang::En => {
+                                format!("Assigned {count} feature(s) to {}.", op.name)
+                            }
+                        });
                     }
                 }
             }
@@ -2371,9 +2934,16 @@ impl OpenMillApp {
     }
 
     fn assign_feature_to_op(&mut self, feature_idx: usize, target: FeatureAssignTarget) {
+        let lang = self.lang;
         let Some(op_idx) = self.selected_op else {
-            self.log
-                .push(format!("Select a {} op first.", target.expected_strategy()));
+            self.log.push(match lang {
+                super::theme::Lang::Pl => {
+                    format!("Najpierw wybierz operację typu {}.", target.expected_strategy())
+                }
+                super::theme::Lang::En => {
+                    format!("Select a {} op first.", target.expected_strategy())
+                }
+            });
             return;
         };
         let Some(feature) = self.features.get(feature_idx).cloned() else {
@@ -2381,17 +2951,33 @@ impl OpenMillApp {
         };
         let op = &mut self.job.operations[op_idx];
         if op.strategy != target.expected_strategy() {
-            self.log.push(format!(
-                "Selected op \"{}\" is a {} — switch to a {} op.",
-                op.name, op.strategy, target.expected_strategy()
-            ));
+            self.log.push(match lang {
+                super::theme::Lang::Pl => format!(
+                    "Wybrana operacja \"{}\" to {} — przełącz na operację {}.",
+                    op.name,
+                    op.strategy,
+                    target.expected_strategy()
+                ),
+                super::theme::Lang::En => format!(
+                    "Selected op \"{}\" is a {} — switch to a {} op.",
+                    op.name,
+                    op.strategy,
+                    target.expected_strategy()
+                ),
+            });
             return;
         }
         if let Some(n) = target.append_one(op, &feature) {
-            self.log.push(format!(
-                "Added feature #{} to op \"{}\" ({n} total).",
-                feature.id, op.name
-            ));
+            self.log.push(match lang {
+                super::theme::Lang::Pl => format!(
+                    "Dodano cechę #{} do operacji \"{}\" (łącznie {n}).",
+                    feature.id, op.name
+                ),
+                super::theme::Lang::En => format!(
+                    "Added feature #{} to op \"{}\" ({n} total).",
+                    feature.id, op.name
+                ),
+            });
         }
     }
 
@@ -2426,7 +3012,7 @@ impl OpenMillApp {
             let (min_z, _) = hf.z_range();
             let base_z = f64::from(model.aabb.mins.z).min(min_z - 0.001);
             if let Ok(mesh) = hf.to_tri_mesh(base_z) {
-                let updated = WorkpieceModel::new(mesh, self.job.stock.to_shape());
+                let updated = WorkpieceModel::new(mesh, self.resolved_stock_shape());
                 if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
                     vp.upload_mesh(&rs.device, &updated.mesh);
                 }
@@ -2442,7 +3028,14 @@ impl OpenMillApp {
         if let Some(hf) = self.active_heightfield.take() {
             if let Err(error) = self.apply_relief_model(hf, true) {
                 self.on_job_replaced();
-                self.log.push(format!("Cannot save sculpt changes: {error:#}"));
+                self.log.push(format!(
+                    "{}: {error:#}",
+                    tr(
+                        self.lang,
+                        "Nie można zapisać zmian rzeźbienia",
+                        "Cannot save sculpt changes",
+                    )
+                ));
             }
         }
     }
@@ -2481,7 +3074,13 @@ impl OpenMillApp {
     fn ui_setups_card(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         card_frame().show(ui, |ui| {
-            ui.strong(tr(lang, "Ustawienia / strony obróbki (WCS)", "Setups / Machining Sides (WCS)"));
+            setting_label_with_tier(
+                ui,
+                UiMode::Standard,
+                lang,
+                tr(lang, "Ustawienia / strony obróbki (WCS)", "Setups / Machining Sides (WCS)"),
+                tip_for("wcs_setups", lang),
+            );
             self.job.ensure_default_setup();
             let mut activate_idx: Option<usize> = None;
             let mut remove_idx: Option<usize> = None;
@@ -2494,6 +3093,9 @@ impl OpenMillApp {
                     openmill_core::WorkSide::Indexed => tr(lang, "Indeks", "Indexed"),
                 };
                 ui.horizontal(|ui| {
+                    if setup.side == openmill_core::WorkSide::Indexed {
+                        tier_badge(ui, UiMode::Expert, lang);
+                    }
                     if ui
                         .selectable_label(
                             selected,
@@ -2510,7 +3112,14 @@ impl OpenMillApp {
             }
             if let Some(idx) = activate_idx {
                 if let Err(err) = self.job.activate_setup(idx) {
-                    self.log.push(format!("Setup switch failed: {err:#}"));
+                    self.log.push(format!(
+                        "{}: {err:#}",
+                        tr(
+                            lang,
+                            "Nie udało się przełączyć ustawienia",
+                            "Setup switch failed",
+                        )
+                    ));
                 } else {
                     self.verified_contact = None;
                     self.log.push(format!(
@@ -2529,8 +3138,17 @@ impl OpenMillApp {
                 .into_iter()
                 .find(|w| !self.job.setups.iter().any(|s| s.wcs_offset == *w))
                 .unwrap_or("G59");
+            let has_indexed = self
+                .job
+                .setups
+                .iter()
+                .any(|s| s.side == openmill_core::WorkSide::Indexed);
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button(format!("+ {} ({next_wcs})", tr(lang, "Góra", "Top"))).clicked() {
+                if ui
+                    .small_button(format!("+ {} ({next_wcs})", tr(lang, "Góra", "Top")))
+                    .on_hover_text(tip_for("wcs_top_bottom", lang))
+                    .clicked()
+                {
                     if let Ok(idx) = self.job.add_setup(
                         format!("{} ({next_wcs})", tr(lang, "Strona górna", "Top side")),
                         openmill_core::WorkSide::Top,
@@ -2541,7 +3159,11 @@ impl OpenMillApp {
                         let _ = self.job.activate_setup(idx);
                     }
                 }
-                if ui.small_button(format!("+ {} ({next_wcs})", tr(lang, "Spód", "Bottom"))).clicked() {
+                if ui
+                    .small_button(format!("+ {} ({next_wcs})", tr(lang, "Spód", "Bottom")))
+                    .on_hover_text(tip_for("wcs_top_bottom", lang))
+                    .clicked()
+                {
                     if let Ok(idx) = self.job.add_setup(
                         format!("{} ({next_wcs})", tr(lang, "Strona dolna", "Bottom side")),
                         openmill_core::WorkSide::Bottom,
@@ -2552,18 +3174,28 @@ impl OpenMillApp {
                         let _ = self.job.activate_setup(idx);
                     }
                 }
-                if ui.small_button(format!("+ {} ({next_wcs})", tr(lang, "Indeks", "Indexed"))).clicked() {
-                    if let Ok(idx) = self.job.add_setup(
-                        format!("{} ({next_wcs})", tr(lang, "Indeksowane", "Indexed")),
-                        openmill_core::WorkSide::Indexed,
-                        next_wcs,
-                        openmill_core::WorkOriginPreset::TopCenter,
-                        None,
-                    ) {
-                        let _ = self.job.activate_setup(idx);
-                    }
-                }
             });
+            if should_show_setting(self.ui_mode, UiMode::Expert, has_indexed) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    tier_badge(ui, UiMode::Expert, lang);
+                    if ui
+                        .small_button(format!("+ {} ({next_wcs})", tr(lang, "Indeks", "Indexed")))
+                        .on_hover_text(tip_for("wcs_indexed", lang))
+                        .clicked()
+                    {
+                        if let Ok(idx) = self.job.add_setup(
+                            format!("{} ({next_wcs})", tr(lang, "Indeksowane", "Indexed")),
+                            openmill_core::WorkSide::Indexed,
+                            next_wcs,
+                            openmill_core::WorkOriginPreset::TopCenter,
+                            None,
+                        ) {
+                            let _ = self.job.activate_setup(idx);
+                        }
+                    }
+                });
+            }
         });
     }
 
@@ -2586,7 +3218,7 @@ impl OpenMillApp {
             ext: "stl".into(),
             bytes,
         };
-        let model = WorkpieceModel::new(mesh, self.job.stock.to_shape());
+        let model = WorkpieceModel::new(mesh, self.resolved_stock_shape());
         self.install_model(blob, model, std::path::Path::new("relief.stl"), !sculpted)?;
         self.job.model_is_sculpted = sculpted;
         self.active_heightfield = Some(hf);
@@ -2596,7 +3228,7 @@ impl OpenMillApp {
 
     pub(super) fn handle_face_pick(&mut self, click_pos: egui::Pos2, rect: egui::Rect, inspect: bool) {
         let Some(model) = self.model.as_ref() else {
-            self.log.push("Pick face: no model loaded.".into());
+            self.log.push(tr(self.lang, "Wskazanie ściany: brak załadowanego modelu.", "Pick face: no model loaded.").into());
             return;
         };
         let px = click_pos.x - rect.left();
@@ -2611,7 +3243,14 @@ impl OpenMillApp {
                 return;
             };
             let solid = face.solid.map_or_else(|| "—".into(), |id| id.to_string());
-            self.log.push(format!("STEP · {} {solid} · {} {} · {} · {} {}",
+            let mut extra = String::new();
+            if let Some(r) = face.radius_mm {
+                extra.push_str(&format!(" · Ø{:.2} mm", r * 2.0));
+            }
+            if let Some(a) = face.area_mm2 {
+                extra.push_str(&format!(" · {a:.2} mm²"));
+            }
+            self.log.push(format!("STEP · {} {solid} · {} {} · {} · {} {}{extra}",
                 tr(self.lang, "Bryła", "Solid"), tr(self.lang, "Ściana", "Face"), face.id,
                 face.surface, face.triangles.len(), tr(self.lang, "trójkątów", "triangles")));
             if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
@@ -2622,7 +3261,7 @@ impl OpenMillApp {
             return;
         }
         let Some(pick) = pick_face(&model.mesh, origin, dir, 5.0) else {
-            self.log.push("Pick face: ray missed the mesh.".into());
+            self.log.push(tr(self.lang, "Wskazanie ściany: promień nie trafił w siatkę.", "Pick face: ray missed the mesh.").into());
             return;
         };
         let next_id = self.features.iter().map(|f| f.id).max().unwrap_or(0) + 1;
@@ -2651,35 +3290,54 @@ impl OpenMillApp {
         ui.collapsing(tr(lang, "Ustawienia CAM / STEP", "Settings & STEP"), |ui| {
             let s = &mut self.job.settings;
             ui.horizontal(|ui| {
-                ui.label("Safe Z:");
-                ui.add(egui::DragValue::new(&mut s.safe_z).speed(0.5).suffix(" mm"));
-                ui.label("Clear:");
+                setting_label_with_tier(ui, UiMode::Standard, lang, "Safe Z:", tip_for("settings_safe_z", lang));
+                ui.add(egui::DragValue::new(&mut s.safe_z).speed(0.5).suffix(" mm"))
+                    .on_hover_text(tip_for("settings_safe_z", lang));
+                setting_label_with_tier(ui, UiMode::Standard, lang, "Clear:", tip_for("settings_clearance_z", lang));
                 ui.add(
                     egui::DragValue::new(&mut s.clearance_z)
                         .speed(0.1)
                         .suffix(" mm"),
-                );
+                )
+                .on_hover_text(tip_for("settings_clearance_z", lang));
             });
             ui.horizontal(|ui| {
-                ui.label("Tol:");
+                setting_label_with_tier(ui, UiMode::Standard, lang, "Tol:", tip_for("settings_tolerance", lang));
                 ui.add(
                     egui::DragValue::new(&mut s.tolerance)
                         .speed(0.001)
                         .suffix(" mm"),
-                );
-                ui.label("STEP:");
+                )
+                .on_hover_text(tip_for("settings_tolerance", lang));
+                setting_label_with_tier(ui, UiMode::Standard, lang, "STEP:", tip_for("settings_step_deflection", lang));
                 ui.add(
                     egui::DragValue::new(&mut s.step_import.linear_deflection)
                         .speed(0.002)
                         .range(0.0005..=2.0)
                         .suffix(" mm"),
-                );
+                )
+                .on_hover_text(tip_for("settings_step_deflection", lang));
             });
             ui.horizontal(|ui| {
-                ui.label(tr(lang, "Kąt STEP", "STEP angle"));
+                setting_label_with_tier(ui, UiMode::Standard, lang, tr(lang, "Kąt STEP", "STEP angle"), tip_for("settings_step_deflection", lang));
                 ui.add(egui::DragValue::new(&mut s.step_import.angular_deflection)
-                    .speed(0.005).range(0.001..=std::f64::consts::PI).suffix(" rad"));
+                    .speed(0.005).range(0.001..=std::f64::consts::PI).suffix(" rad"))
+                    .on_hover_text(tip_for("settings_step_deflection", lang));
             });
+            if should_show_setting(self.ui_mode, UiMode::Advanced, s.step_import.heal_geometry) {
+                ui.horizontal(|ui| {
+                    tier_badge(ui, UiMode::Advanced, lang);
+                    ui.checkbox(
+                        &mut s.step_import.heal_geometry,
+                        tr(
+                            lang,
+                            "Napraw geometrię STEP (ShapeFix)",
+                            "Heal STEP B-Rep geometry (ShapeFix)",
+                        ),
+                    )
+                    .on_hover_text(tip_for("settings_step_heal_geometry", lang));
+                });
+            }
             if s.step_import.linear_deflection > s.tolerance {
                 ui.label(tr(lang, "Odchyłka siatki STEP przekracza tolerancję CAM. Zmiany dotyczą następnego importu.",
                     "STEP deflection exceeds CAM tolerance. Changes apply to the next import."));

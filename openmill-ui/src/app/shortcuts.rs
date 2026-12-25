@@ -42,6 +42,12 @@ impl OpenMillApp {
             );
         } else if let Some((bmin, bmax)) = self.viewport.as_ref().and_then(|vp| vp.stock_bounds) {
             self.camera.focus_on_aabb(bmin, bmax);
+        } else if let Some(mesh) = self.stock_mesh.as_ref() {
+            let b = mesh.local_aabb();
+            self.camera.focus_on_aabb(
+                [b.mins.x, b.mins.y, b.mins.z],
+                [b.maxs.x, b.maxs.y, b.maxs.z],
+            );
         } else {
             let (dx, dy, dz) = match self.job.stock {
                 openmill_core::StockDef::FixedBox {

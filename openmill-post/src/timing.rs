@@ -213,11 +213,17 @@ impl<'a> ProgramTimer<'a> {
                 }
                 if let Some(times) = times.as_mut() {
                     let elapsed = metrics.total_minutes() - before;
-                    if cursor > previous_cursor + 1 && (block.starts_with("G02 ") || block.starts_with("G03 ")) {
-                        let steps = previous_cursor+1..=cursor;
-                        let length = |i: usize| path.points[i-first-1].distance_to(&path.points[i-first]);
+                    let body = crate::arcs::split_seq_prefix(block).1;
+                    if cursor > previous_cursor + 1
+                        && (body.starts_with("G02 ") || body.starts_with("G03 "))
+                    {
+                        let steps = previous_cursor + 1..=cursor;
+                        let length =
+                            |i: usize| path.points[i - first - 1].distance_to(&path.points[i - first]);
                         let total: f64 = steps.clone().map(length).sum();
-                        for i in steps { times[i] += elapsed * length(i) / total; }
+                        for i in steps {
+                            times[i] += elapsed * length(i) / total;
+                        }
                     } else {
                         times[cursor] += elapsed;
                     }

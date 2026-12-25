@@ -10,7 +10,7 @@ use super::theme::{
 use super::{AppTab, OpenMillApp, ViewMode};
 
 pub(super) const AXIS_X_COLOR: Color32 = Color32::from_rgb(232, 85, 69); // #E85545
-pub(super) const AXIS_Y_COLOR: Color32 = Color32::from_rgb(94, 194, 105); // #5EC269
+pub(super) const AXIS_Y_COLOR: Color32 = Color32::from_rgb(245, 185, 38); // #F5B926
 pub(super) const AXIS_Z_COLOR: Color32 = Color32::from_rgb(74, 158, 255); // #4A9EFF
 
 const HANDLE_HIT_PX: f32 = 11.0;

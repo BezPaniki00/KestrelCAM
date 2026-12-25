@@ -1,6 +1,10 @@
 //! Native 2D vector editor and bitmap tracing. Geometry belongs to Job; only
 //! selection, canvas position and unfinished input are transient UI state.
-use super::{theme::{tr, UiMode}, *};
+use super::{
+    theme::{should_show_setting, tier_badge, tr, UiMode},
+    tooltips::tip_for,
+    *,
+};
 mod bitmap_trace;
 mod envelope;
 mod drawing;
@@ -80,6 +84,7 @@ pub(super) struct DesignState {
     relief_height_mm: f64,
     relief_base_mm: f64,
     relief_angle_deg: f64,
+    relief_slice_thickness_mm: f64,
     inlay_male: bool,
     nest_sheet_w: f64,
     nest_sheet_h: f64,
@@ -146,6 +151,7 @@ impl Default for DesignState {
             relief_height_mm: 6.0,
             relief_base_mm: 2.0,
             relief_angle_deg: 60.0,
+            relief_slice_thickness_mm: 5.0,
             inlay_male: false,
             nest_sheet_w: 600.0,
             nest_sheet_h: 400.0,
@@ -362,10 +368,21 @@ impl OpenMillApp {
             .filter(|e| self.design.selected.contains(&e.id))
             .cloned()
             .collect();
-        anyhow::ensure!(!copies.is_empty(), "Select vector objects to flip");
+        anyhow::ensure!(
+            !copies.is_empty(),
+            tr(
+                self.lang,
+                "Zaznacz obiekty wektorowe do odbicia.",
+                "Select vector objects to flip"
+            )
+        );
         anyhow::ensure!(
             self.job.vectors.entities.len() + copies.len() <= 10_000,
-            "Flip would exceed the 10,000 object limit"
+            tr(
+                self.lang,
+                "Odbicie przekroczyłoby limit 10 000 obiektów.",
+                "Flip would exceed the 10,000 object limit"
+            )
         );
         let bounds = self.stock_xy_bounds();
         openmill_core::two_sided_flip_entities(&mut copies, self.design.flip_axis, bounds)?;
@@ -403,7 +420,7 @@ impl OpenMillApp {
         };
         let paths = openmill_core::generate_registration_dowels(bounds, &cfg)?;
         let count = paths.len();
-        let layer_id = self.ensure_named_layer("Dowels", [220, 60, 180]);
+        let layer_id = self.ensure_named_layer("Dowels", [245, 185, 38]);
         let entity_id = self
             .job
             .vectors
@@ -436,8 +453,8 @@ impl OpenMillApp {
         order: &openmill_core::CabinetOrder,
     ) -> anyhow::Result<(usize, usize)> {
         let panels_layer = self.ensure_named_layer("Cabinet Panels", [220, 140, 40]);
-        let bores_layer = self.ensure_named_layer("Cabinet Bores", [60, 170, 230]);
-        let grooves_layer = self.ensure_named_layer("Cabinet Grooves", [190, 100, 220]);
+        let bores_layer = self.ensure_named_layer("Cabinet Bores", [74, 158, 255]);
+        let grooves_layer = self.ensure_named_layer("Cabinet Grooves", [232, 85, 69]);
         // Validate order geometry via core converter first.
         let mut panel_entities =
             openmill_core::cabinet_order_to_vector_entities(order, &panels_layer)?;
@@ -448,7 +465,11 @@ impl OpenMillApp {
         }
         anyhow::ensure!(
             self.job.vectors.entities.len() + panel_entities.len() + extra_count <= 10_000,
-            "Cabinet import would exceed the 10,000 object limit"
+            tr(
+                self.lang,
+                "Import szafek przekroczyłby limit 10 000 obiektów.",
+                "Cabinet import would exceed the 10,000 object limit"
+            )
         );
 
         let mut stroke_count = 0usize;
@@ -545,7 +566,11 @@ impl OpenMillApp {
         let lang = self.lang;
         self.show_bitmap_trace(ui);
         ui.separator();
-        ui.heading(tr(lang, "Rysunek wektorowy", "Vector drawing"));
+        ui.horizontal(|ui| {
+            tier_badge(ui, UiMode::Standard, lang);
+            ui.heading(tr(lang, "Rysunek wektorowy", "Vector drawing"))
+                .on_hover_text(tip_for("design_select", lang));
+        });
         let editable = self.active_layer_editable();
         if !editable {
             ui.weak(tr(lang, "Wybierz widoczną, odblokowaną warstwę.", "Choose a visible, unlocked layer."));
@@ -567,6 +592,11 @@ impl OpenMillApp {
         });
         ui.add_enabled_ui(editable, |ui| self.drawing_controls(ui));
         ui.collapsing(tr(lang, "Biblioteka clipartów", "Clipart Library"), |ui| {
+            ui.horizontal(|ui| {
+                tier_badge(ui, UiMode::Standard, lang);
+                ui.weak(tr(lang, "Gotowe motywy wektorowe", "Built-in vector motifs"))
+                    .on_hover_text(tip_for("design_clipart", lang));
+            });
             ui.horizontal(|ui| {
                 ui.label(tr(lang, "Szerokość:", "Width:"));
                 ui.add(
@@ -600,7 +630,11 @@ impl OpenMillApp {
         self.lettering_controls(ui);
         self.plate_controls(ui);
         ui.separator();
-        ui.label(tr(lang, "Warstwy", "Layers"));
+        ui.horizontal(|ui| {
+            tier_badge(ui, UiMode::Standard, lang);
+            ui.label(tr(lang, "Warstwy", "Layers"))
+                .on_hover_text(tip_for("design_layers", lang));
+        });
         for layer in &mut self.job.vectors.layers {
             ui.horizontal_wrapped(|ui| {
                 ui.radio_value(&mut self.design.layer, layer.id.clone(), "");
@@ -634,43 +668,89 @@ impl OpenMillApp {
         }
         ui.separator();
         ui.collapsing(tr(lang, "Import SVG / DXF", "SVG / DXF import"), |ui| {
-            if self.ui_mode >= UiMode::Advanced {
+            ui.horizontal(|ui| {
+                tier_badge(ui, UiMode::Standard, lang);
+                ui.weak(tr(lang, "Import konturów 2D", "2D outline import"))
+                    .on_hover_text(tip_for("design_svg_dxf_import", lang));
+            });
+            if should_show_setting(
+                self.ui_mode,
+                UiMode::Advanced,
+                self.design.import_options.unitless_dxf_mm_per_unit.is_some(),
+            ) {
                 let label = match self.design.import_options.unitless_dxf_mm_per_unit {
-                    None => "Require file units",
-                    Some(v) if (v - 25.4).abs() < 1e-10 => "Unitless DXF: inches",
-                    _ => "Unitless DXF: mm",
+                    None => tr(lang, "Wymagaj jednostek w pliku", "Require file units"),
+                    Some(v) if (v - 25.4).abs() < 1e-10 => {
+                        tr(lang, "DXF bez jednostek: cale", "Unitless DXF: inches")
+                    }
+                    _ => tr(lang, "DXF bez jednostek: mm", "Unitless DXF: mm"),
                 };
-                egui::ComboBox::from_id_salt("dxf-units")
-                    .selected_text(label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.design.import_options.unitless_dxf_mm_per_unit,
-                            None,
-                            "Require file units",
-                        );
-                        ui.selectable_value(
-                            &mut self.design.import_options.unitless_dxf_mm_per_unit,
-                            Some(1.),
-                            "Unitless DXF: mm",
-                        );
-                        ui.selectable_value(
-                            &mut self.design.import_options.unitless_dxf_mm_per_unit,
-                            Some(25.4),
-                            "Unitless DXF: inches",
-                        );
-                    });
+                ui.horizontal(|ui| {
+                    tier_badge(ui, UiMode::Advanced, lang);
+                    egui::ComboBox::from_id_salt("dxf-units")
+                        .selected_text(label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.design.import_options.unitless_dxf_mm_per_unit,
+                                None,
+                                tr(lang, "Wymagaj jednostek w pliku", "Require file units"),
+                            );
+                            ui.selectable_value(
+                                &mut self.design.import_options.unitless_dxf_mm_per_unit,
+                                Some(1.),
+                                tr(lang, "DXF bez jednostek: mm", "Unitless DXF: mm"),
+                            );
+                            ui.selectable_value(
+                                &mut self.design.import_options.unitless_dxf_mm_per_unit,
+                                Some(25.4),
+                                tr(lang, "DXF bez jednostek: cale", "Unitless DXF: inches"),
+                            );
+                        })
+                        .response
+                        .on_hover_text(tip_for("design_dxf_unitless", lang));
+                });
             }
-            if self.ui_mode == UiMode::Expert {
-                ui.checkbox(
-                    &mut self.design.import_options.allow_partial,
-                    "Partial import: omit unsupported objects",
-                );
-                ui.checkbox(
-                    &mut self.design.import_options.allow_flatten_elevation,
-                    "Flatten nonzero DXF elevation to XY",
-                );
+            if should_show_setting(
+                self.ui_mode,
+                UiMode::Expert,
+                self.design.import_options.allow_partial,
+            ) {
+                ui.horizontal(|ui| {
+                    tier_badge(ui, UiMode::Expert, lang);
+                    ui.checkbox(
+                        &mut self.design.import_options.allow_partial,
+                        tr(
+                            lang,
+                            "Częściowy import: pomiń nieobsługiwane obiekty",
+                            "Partial import: omit unsupported objects",
+                        ),
+                    )
+                    .on_hover_text(tip_for("design_import_partial", lang));
+                });
             }
-            if ui.button("Import SVG / DXF outlines").clicked() {
+            if should_show_setting(
+                self.ui_mode,
+                UiMode::Expert,
+                self.design.import_options.allow_flatten_elevation,
+            ) {
+                ui.horizontal(|ui| {
+                    tier_badge(ui, UiMode::Expert, lang);
+                    ui.checkbox(
+                        &mut self.design.import_options.allow_flatten_elevation,
+                        tr(
+                            lang,
+                            "Spłaszcz niezerową wysokość DXF do XY",
+                            "Flatten nonzero DXF elevation to XY",
+                        ),
+                    )
+                    .on_hover_text(tip_for("design_flatten_elevation", lang));
+                });
+            }
+            if ui
+                .button(tr(lang, "Importuj kontury SVG / DXF", "Import SVG / DXF outlines"))
+                .on_hover_text(tip_for("design_svg_dxf_import", lang))
+                .clicked()
+            {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Vectors", &["svg", "dxf"])
                     .pick_file()
@@ -679,7 +759,11 @@ impl OpenMillApp {
                     self.design_result(result);
                 }
             }
-            ui.weak("SVG text must be converted to outlines. DXF units are never guessed.");
+            ui.weak(tr(
+                lang,
+                "Tekst SVG musi być zamieniony na krzywe. Jednostki DXF nie są zgadywane.",
+                "SVG text must be converted to outlines. DXF units are never guessed.",
+            ));
         });
         ui.separator();
         ui.label(tr(lang,"Obiekty (Ctrl + klik wybiera wiele)","Objects (Ctrl-click for multiple)"));
@@ -735,21 +819,23 @@ impl OpenMillApp {
                 let previous = entity.fill_rule;
                 egui::ComboBox::from_id_salt("vector-fill-rule")
                     .selected_text(match entity.fill_rule {
-                        openmill_core::geometry2d::VectorFillRule::EvenOdd => "Fill: even/odd",
+                        openmill_core::geometry2d::VectorFillRule::EvenOdd => {
+                            tr(lang, "Wypełnienie: parzyste/nieparzyste", "Fill: even/odd")
+                        }
                         openmill_core::geometry2d::VectorFillRule::NonZero => {
-                            "Fill: nonzero winding"
+                            tr(lang, "Wypełnienie: reguła niezerowa", "Fill: nonzero winding")
                         }
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut entity.fill_rule,
                             openmill_core::geometry2d::VectorFillRule::EvenOdd,
-                            "Even/odd",
+                            tr(lang, "Parzyste/nieparzyste", "Even/odd"),
                         );
                         ui.selectable_value(
                             &mut entity.fill_rule,
                             openmill_core::geometry2d::VectorFillRule::NonZero,
-                            "Nonzero winding",
+                            tr(lang, "Reguła niezerowa", "Nonzero winding"),
                         );
                     });
                 if entity.fill_rule != previous {
@@ -856,7 +942,10 @@ impl OpenMillApp {
                     .range(0.000001..=10.)
                     .suffix(" mm"),
             );
-            if ui.button("Simplify (new object)").clicked() {
+            if ui
+                .button(tr(lang, "Uprość (nowy obiekt)", "Simplify (new object)"))
+                .clicked()
+            {
                 let result = (|| -> anyhow::Result<()> {
                     let region = self.job.vectors.region(&selected)?;
                     let simplified = openmill_core::geometry2d::simplify_region(
@@ -869,10 +958,19 @@ impl OpenMillApp {
                         .into_iter()
                         .map(|ring| Path2::polyline(ring, true))
                         .collect::<anyhow::Result<Vec<_>>>()?;
-                    self.add_design_paths("Simplified outlines", paths)?;
+                    self.add_design_paths(
+                        tr(lang, "Uproszczone kontury", "Simplified outlines"),
+                        paths,
+                    )?;
                     self.log.push(format!(
-                        "Simplified outlines: removed {} vertices; used tolerance {:.6} mm.",
-                        simplified.removed_vertices, simplified.used_tolerance_mm
+                        "{}: {} · {:.6} mm",
+                        tr(
+                            lang,
+                            "Uproszczono kontury (usunięte wierzchołki / tolerancja)",
+                            "Simplified outlines (removed vertices / tolerance)",
+                        ),
+                        simplified.removed_vertices,
+                        simplified.used_tolerance_mm
                     ));
                     Ok(())
                 })();
@@ -905,11 +1003,19 @@ impl OpenMillApp {
                         new_ids.push(fitted.id.clone());
                         new_entities.push(fitted);
                     }
-                    anyhow::ensure!(!new_entities.is_empty(), "Select at least one vector object.");
+                    anyhow::ensure!(
+                        !new_entities.is_empty(),
+                        tr(
+                            lang,
+                            "Zaznacz przynajmniej jeden obiekt wektorowy.",
+                            "Select at least one vector object."
+                        )
+                    );
                     self.job.vectors.entities.extend(new_entities);
                     self.design.selected = new_ids;
                     self.log.push(format!(
-                        "Fit Bezier curves: {before_segs} polyline segments -> {after_segs} curve segments (tol {tol:.3} mm)."
+                        "{}: {before_segs} -> {after_segs} (tol {tol:.3} mm)",
+                        tr(lang, "Dopasowano krzywe Béziera", "Fit Bezier curves")
                     ));
                     Ok(())
                 })();
@@ -920,7 +1026,11 @@ impl OpenMillApp {
             if ui
                 .add_enabled(
                     can_edit,
-                    egui::Button::new("Convert curves to editable nodes"),
+                    egui::Button::new(tr(
+                        lang,
+                        "Zamień krzywe na edytowalne węzły",
+                        "Convert curves to editable nodes",
+                    )),
                 )
                 .clicked()
             {
@@ -974,9 +1084,9 @@ impl OpenMillApp {
         if selected.len() == 2 {
             ui.horizontal_wrapped(|ui| {
                 for (label, op) in [
-                    ("Union", BooleanOp::Union),
-                    ("Difference", BooleanOp::Difference),
-                    ("Intersect", BooleanOp::Intersection),
+                    (tr(lang, "Suma (Union)", "Union"), BooleanOp::Union),
+                    (tr(lang, "Różnica", "Difference"), BooleanOp::Difference),
+                    (tr(lang, "Część wspólna", "Intersect"), BooleanOp::Intersection),
                     ("XOR", BooleanOp::Xor),
                 ] {
                     if ui.button(label).clicked() {
@@ -984,7 +1094,10 @@ impl OpenMillApp {
                             let a = self.job.vectors.region(&selected[..1])?;
                             let b = self.job.vectors.region(&selected[1..])?;
                             let region = a.boolean(&b, op)?;
-                            anyhow::ensure!(!region.rings.is_empty(), "Boolean result is empty");
+                            anyhow::ensure!(
+                                !region.rings.is_empty(),
+                                tr(lang, "Wynik operacji logicznej jest pusty.", "Boolean result is empty")
+                            );
                             let paths = region
                                 .rings
                                 .into_iter()
@@ -999,6 +1112,11 @@ impl OpenMillApp {
             });
         }
         ui.collapsing(tr(lang, "Zaokrąglenia i podcięcia naroży", "Corner relief (Fillet / Dog-Bone / T-Bone)"), |ui| {
+            ui.horizontal(|ui| {
+                tier_badge(ui, UiMode::Standard, lang);
+                ui.weak(tr(lang, "Podcięcia montażowe naroży", "Corner assembly reliefs"))
+                    .on_hover_text(tip_for("design_corner_relief", lang));
+            });
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_id_salt("cad_relief_kind")
                     .selected_text(match self.design.relief_kind {
@@ -1049,7 +1167,13 @@ impl OpenMillApp {
                             .entities
                             .iter()
                             .find(|e| &e.id == id)
-                            .ok_or_else(|| anyhow::anyhow!("Selected entity missing"))?;
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(tr(
+                                    lang,
+                                    "Brak zaznaczonego obiektu.",
+                                    "Selected entity missing"
+                                ))
+                            })?;
                         let mut relieved_paths = Vec::with_capacity(entity.paths.len());
                         for path in &entity.paths {
                             anyhow::ensure!(
@@ -1087,7 +1211,11 @@ impl OpenMillApp {
         self.stroke_controls(ui);
         self.envelope_controls(ui);
         ui.collapsing(tr(lang, "Szyk prostokątny i kołowy", "Array copy (Rectangular / Circular)"), |ui| {
-            ui.label(tr(lang, "Szyk prostokątny", "Rectangular grid"));
+            ui.horizontal(|ui| {
+                tier_badge(ui, UiMode::Standard, lang);
+                ui.label(tr(lang, "Szyk prostokątny", "Rectangular grid"))
+                    .on_hover_text(tip_for("design_array", lang));
+            });
             ui.horizontal_wrapped(|ui| {
                 let mut cols_f = self.design.array_cols as f64;
                 let mut rows_f = self.design.array_rows as f64;
@@ -1195,6 +1323,11 @@ impl OpenMillApp {
             }
         });
         ui.collapsing(tr(lang, "Wyrównanie, rozstaw i odbicie", "Align / Distribute / Mirror"), |ui| {
+            ui.horizontal(|ui| {
+                tier_badge(ui, UiMode::Standard, lang);
+                ui.weak(tr(lang, "Wyrównywanie i odbicia", "Alignment & mirroring"))
+                    .on_hover_text(tip_for("design_align_distribute", lang));
+            });
             let tol = self.job.vectors.tolerance_mm;
             ui.horizontal_wrapped(|ui| {
                 for (label, mode) in [
@@ -1249,6 +1382,7 @@ impl OpenMillApp {
                 ] {
                     if ui
                         .add_enabled(can_edit && !selected.is_empty(), egui::Button::new(label))
+                        .on_hover_text(tip_for("design_mirror", lang))
                         .clicked()
                     {
                         let res = self
@@ -1263,8 +1397,18 @@ impl OpenMillApp {
                 }
             });
         });
-        ui.collapsing("3D Relief Component (Bake & Machine)", |ui| {
-            let labels = ["Flat", "Dome", "Pyramid", "Concave"];
+        ui.collapsing(tr(lang, "Komponent reliefu 3D (wypiekanie i obróbka)", "3D Relief Component (Bake & Machine)"), |ui| {
+            ui.horizontal(|ui| {
+                tier_badge(ui, UiMode::Standard, lang);
+                ui.weak(tr(lang, "Tworzenie i wypiekanie reliefu 3D", "Create & bake 3D relief"))
+                    .on_hover_text(tip_for("design_relief_create_bake", lang));
+            });
+            let labels = [
+                tr(lang, "Płaski", "Flat"),
+                tr(lang, "Kopuła", "Dome"),
+                tr(lang, "Piramida", "Pyramid"),
+                tr(lang, "Wklęsły", "Concave"),
+            ];
             egui::ComboBox::from_id_salt("relief_profile_kind")
                 .selected_text(labels[self.design.relief_kind_idx.min(3)])
                 .show_ui(ui, |ui| {
@@ -1282,7 +1426,7 @@ impl OpenMillApp {
                 ui.add(
                     egui::DragValue::new(&mut self.design.relief_base_mm)
                         .speed(0.2)
-                        .prefix("Base:")
+                        .prefix(tr(lang, "Baza:", "Base:"))
                         .suffix(" mm"),
                 );
                 if self.design.relief_kind_idx != 0 {
@@ -1296,7 +1440,11 @@ impl OpenMillApp {
             });
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(!selected.is_empty(), egui::Button::new("Add relief component"))
+                    .add_enabled(
+                        !selected.is_empty(),
+                        egui::Button::new(tr(lang, "Dodaj komponent reliefu", "Add relief component")),
+                    )
+                    .on_hover_text(tip_for("design_relief_create_bake", lang))
                     .clicked()
                 {
                     let profile = match self.design.relief_kind_idx {
@@ -1327,15 +1475,17 @@ impl OpenMillApp {
                         z_scale: 1.0,
                     });
                     self.log.push(format!(
-                        "Added relief component ({} total).",
+                        "{} ({})",
+                        tr(lang, "Dodano komponent reliefu", "Added relief component"),
                         self.job.relief.components.len()
                     ));
                 }
                 if ui
                     .add_enabled(
                         !self.job.relief.components.is_empty(),
-                        egui::Button::new("Bake to 3D Model"),
+                        egui::Button::new(tr(lang, "Wypiecz do modelu 3D", "Bake to 3D Model")),
                     )
+                    .on_hover_text(tip_for("design_relief_create_bake", lang))
                     .clicked()
                 {
                     let res = self.bake_relief_model();
@@ -1346,8 +1496,13 @@ impl OpenMillApp {
                 if ui
                     .add_enabled(
                         self.model.is_some(),
-                        egui::Button::new("Model 3D → Relief (BakedGrid)"),
+                        egui::Button::new(tr(
+                            lang,
+                            "Model 3D → Relief (Siatka wysokości)",
+                            "Model 3D → Relief (BakedGrid)",
+                        )),
                     )
+                    .on_hover_text(tip_for("design_relief_create_bake", lang))
                     .clicked()
                 {
                     if let Some(model) = &self.model {
@@ -1371,57 +1526,243 @@ impl OpenMillApp {
                                     tilt_fade: Default::default(),
                                     z_scale: 1.0,
                                 });
-                                self.log.push("Sampled 3D model into BakedGrid relief component.".into());
+                                self.log.push(
+                                    tr(
+                                        lang,
+                                        "Zapisano rzut modelu 3D jako komponent reliefu BakedGrid.",
+                                        "Sampled 3D model into BakedGrid relief component.",
+                                    )
+                                    .into(),
+                                );
                             }
                             Err(e) => self.design_result(Err(e)),
                         }
                     }
                 }
             });
-            ui.horizontal_wrapped(|ui| {
-                let has_comps = !self.job.relief.components.is_empty();
-                let mut transform_kind: Option<u8> = None;
-                if ui
-                    .add_enabled(has_comps, egui::Button::new("Draft 30°").small())
-                    .clicked()
-                {
-                    transform_kind = Some(0);
-                }
-                if ui
-                    .add_enabled(has_comps, egui::Button::new("Offset +0.5 mm").small())
-                    .clicked()
-                {
-                    transform_kind = Some(1);
-                }
-                if ui
-                    .add_enabled(has_comps, egui::Button::new("Smooth").small())
-                    .clicked()
-                {
-                    transform_kind = Some(2);
-                }
-                if let Some(kind) = transform_kind {
-                    let res = self
-                        .job
-                        .relief
-                        .bake(&self.job.vectors, &self.job.assets)
-                        .and_then(|mut hf| {
-                            let label = match kind {
-                                0 => {
-                                    openmill_core::apply_draft_angle(&mut hf, 30.0, 4)?;
-                                    "Draft 30°"
-                                }
-                                1 => {
-                                    openmill_core::offset_heightfield(&mut hf, 0.5)?;
-                                    "Offset +0.5 mm"
-                                }
-                                _ => {
-                                    openmill_core::smooth_heightfield(&mut hf, 3, 0.7)?;
-                                    "Smooth"
-                                }
-                            };
-                            self.job.relief.components = vec![ReliefComponent {
+            let has_advanced_relief = self
+                .job
+                .relief
+                .components
+                .iter()
+                .any(|c| matches!(c.source, ReliefSource::BakedGrid { .. }));
+            if should_show_setting(self.ui_mode, UiMode::Advanced, has_advanced_relief) {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    tier_badge(ui, UiMode::Advanced, lang);
+                    ui.weak(tr(lang, "Zaawansowane narzędzia reliefu", "Advanced relief operations"));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let has_comps = !self.job.relief.components.is_empty();
+                    let mut transform_kind: Option<u8> = None;
+                    if ui
+                        .add_enabled(has_comps, egui::Button::new(tr(lang, "Pochylenie 30°", "Draft 30°")).small())
+                        .on_hover_text(tip_for("design_relief_draft_offset_smooth", lang))
+                        .clicked()
+                    {
+                        transform_kind = Some(0);
+                    }
+                    if ui
+                        .add_enabled(has_comps, egui::Button::new(tr(lang, "Odsunięcie +0.5 mm", "Offset +0.5 mm")).small())
+                        .on_hover_text(tip_for("design_relief_draft_offset_smooth", lang))
+                        .clicked()
+                    {
+                        transform_kind = Some(1);
+                    }
+                    if ui
+                        .add_enabled(has_comps, egui::Button::new(tr(lang, "Wygładź", "Smooth")).small())
+                        .on_hover_text(tip_for("design_relief_draft_offset_smooth", lang))
+                        .clicked()
+                    {
+                        transform_kind = Some(2);
+                    }
+                    if let Some(kind) = transform_kind {
+                        let res = self
+                            .job
+                            .relief
+                            .bake(&self.job.vectors, &self.job.assets)
+                            .and_then(|mut hf| {
+                                let label = match kind {
+                                    0 => {
+                                        openmill_core::apply_draft_angle(&mut hf, 30.0, 4)?;
+                                        "Draft 30°"
+                                    }
+                                    1 => {
+                                        openmill_core::offset_heightfield(&mut hf, 0.5)?;
+                                        "Offset +0.5 mm"
+                                    }
+                                    _ => {
+                                        openmill_core::smooth_heightfield(&mut hf, 3, 0.7)?;
+                                        "Smooth"
+                                    }
+                                };
+                                self.job.relief.components = vec![ReliefComponent {
+                                    id: openmill_core::job::new_entity_id(),
+                                    name: format!("Baked ({label})"),
+                                    enabled: true,
+                                    combine: CombineMode::MergeHigh,
+                                    source: ReliefSource::BakedGrid {
+                                        heightfield: hf,
+                                        base_height_mm: 0.0,
+                                    },
+                                    tilt_fade: Default::default(),
+                                    z_scale: 1.0,
+                                }];
+                                self.log.push(format!(
+                                    "{}: {label}",
+                                    tr(lang, "Zastosowano modyfikację reliefu", "Applied relief transform")
+                                ));
+                                Ok(())
+                            });
+                        self.design_result(res);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let sel_count = selected.len();
+                    let has_comps = !self.job.relief.components.is_empty();
+                    let mut make_grid: Option<(&'static str, anyhow::Result<openmill_core::Heightfield>, bool)> = None;
+                    let pts_bounds = |pts: &[[f64; 2]]| -> ([f64; 2], f64, f64) {
+                        let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+                        let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+                        for p in pts {
+                            min_x = min_x.min(p[0]);
+                            max_x = max_x.max(p[0]);
+                            min_y = min_y.min(p[1]);
+                            max_y = max_y.max(p[1]);
+                        }
+                        let pad = 2.0;
+                        (
+                            [min_x - pad, min_y - pad],
+                            (max_x - min_x + 2.0 * pad).max(4.0),
+                            (max_y - min_y + 2.0 * pad).max(4.0),
+                        )
+                    };
+                    if ui
+                        .add_enabled(
+                            sel_count >= 2,
+                            egui::Button::new(tr(lang, "Przeciągnięcie po 2 szynach", "Two Rail Sweep")).small(),
+                        )
+                        .on_hover_text(tip_for("design_relief_two_rail_sweep", lang))
+                        .clicked()
+                    {
+                        let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
+                            let paths = self.job.vectors.profile_paths(&selected)?;
+                            anyhow::ensure!(
+                                paths.len() >= 2,
+                                tr(
+                                    lang,
+                                    "Zaznacz przynajmniej 2 wektory prowadnic.",
+                                    "Select at least 2 rail vectors."
+                                )
+                            );
+                            let mut all_pts = paths[0].0.clone();
+                            all_pts.extend_from_slice(&paths[1].0);
+                            let (origin, width_mm, height_mm) = pts_bounds(&all_pts);
+                            let sections = build_two_rail_sections(&paths[2..]);
+                            openmill_core::two_rail_sweep_multi(
+                                &paths[0].0,
+                                &paths[1].0,
+                                &sections,
+                                true,
+                                origin,
+                                width_mm,
+                                height_mm,
+                                0.5,
+                            )
+                        })();
+                        make_grid = Some(("Two Rail Sweep", res, false));
+                    }
+                    if ui
+                        .add_enabled(
+                            sel_count >= 1,
+                            egui::Button::new(tr(lang, "Wyciągnięcie i splot", "Extrude & Weave")).small(),
+                        )
+                        .on_hover_text(tip_for("design_relief_extrude_weave", lang))
+                        .clicked()
+                    {
+                        let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
+                            let paths = self.job.vectors.profile_paths(&selected)?;
+                            anyhow::ensure!(
+                                !paths.is_empty(),
+                                tr(lang, "Zaznacz wektor prowadzący.", "Select a drive vector.")
+                            );
+                            let (origin, width_mm, height_mm) = pts_bounds(&paths[0].0);
+                            let prof: Vec<(f64, f64)> = (0..=8)
+                                .map(|i| {
+                                    let t = i as f64 / 8.0;
+                                    (t, (t * std::f64::consts::PI).sin() * 3.0)
+                                })
+                                .collect();
+                            openmill_core::extrude_and_weave(
+                                &paths[0].0,
+                                &prof,
+                                3.0,
+                                0.5,
+                                2.0,
+                                [origin[0] - 3.0, origin[1] - 3.0],
+                                width_mm + 6.0,
+                                height_mm + 6.0,
+                                0.5,
+                            )
+                        })();
+                        make_grid = Some(("Extrude & Weave", res, false));
+                    }
+                    if ui
+                        .add_enabled(
+                            sel_count >= 1,
+                            egui::Button::new(tr(lang, "Obrót 360°", "Turn / Spin 360°")).small(),
+                        )
+                        .on_hover_text(tip_for("design_relief_turn_spin", lang))
+                        .clicked()
+                    {
+                        let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
+                            let paths = self.job.vectors.profile_paths(&selected)?;
+                            anyhow::ensure!(
+                                !paths.is_empty(),
+                                tr(lang, "Zaznacz wektor profilu.", "Select a profile vector.")
+                            );
+                            let min_x = paths[0].0.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+                            let min_y = paths[0].0.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+                            let mut prof: Vec<(f64, f64)> = paths[0]
+                                .0
+                                .iter()
+                                .map(|p| ((p[0] - min_x).max(0.0), p[1] - min_y))
+                                .collect();
+                            prof.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            let max_r = prof.last().map(|p| p.0).unwrap_or(5.0).max(1.0);
+                            let side = (max_r + 2.0) * 2.0;
+                            openmill_core::turn_spin_profile(
+                                [0.0, 0.0],
+                                &prof,
+                                [-side * 0.5, -side * 0.5],
+                                side,
+                                side,
+                                0.5,
+                            )
+                        })();
+                        make_grid = Some(("Turn / Spin", res, false));
+                    }
+                    if ui
+                        .add_enabled(
+                            has_comps && sel_count >= 1,
+                            egui::Button::new(tr(lang, "Przytnij do wektora", "Clip to Vector")).small(),
+                        )
+                        .on_hover_text(tip_for("design_relief_clip", lang))
+                        .clicked()
+                    {
+                        let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
+                            let region = self.job.vectors.region(&selected)?;
+                            let mut hf = self.job.relief.bake(&self.job.vectors, &self.job.assets)?;
+                            openmill_core::clip_heightfield_to_region(&mut hf, &region, true, 0.0)?;
+                            Ok(hf)
+                        })();
+                        make_grid = Some(("Clipped Relief", res, true));
+                    }
+                    if let Some((label, res, replace)) = make_grid {
+                        let wrapped = res.map(|hf| {
+                            let comp = ReliefComponent {
                                 id: openmill_core::job::new_entity_id(),
-                                name: format!("Baked ({label})"),
+                                name: label.into(),
                                 enabled: true,
                                 combine: CombineMode::MergeHigh,
                                 source: ReliefSource::BakedGrid {
@@ -1430,239 +1771,198 @@ impl OpenMillApp {
                                 },
                                 tilt_fade: Default::default(),
                                 z_scale: 1.0,
-                            }];
-                            self.log.push(format!("Applied relief transform: {label}."));
-                            Ok(())
+                            };
+                            if replace {
+                                self.job.relief.components = vec![comp];
+                            } else {
+                                self.job.relief.components.push(comp);
+                            }
+                            self.log.push(format!(
+                                "{}: {label}",
+                                tr(lang, "Utworzono komponent reliefu", "Created relief component")
+                            ));
                         });
-                    self.design_result(res);
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                let sel_count = selected.len();
-                let has_comps = !self.job.relief.components.is_empty();
-                let mut make_grid: Option<(&'static str, anyhow::Result<openmill_core::Heightfield>, bool)> = None;
-                let pts_bounds = |pts: &[[f64; 2]]| -> ([f64; 2], f64, f64) {
-                    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
-                    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
-                    for p in pts {
-                        min_x = min_x.min(p[0]);
-                        max_x = max_x.max(p[0]);
-                        min_y = min_y.min(p[1]);
-                        max_y = max_y.max(p[1]);
+                        self.design_result(wrapped);
                     }
-                    let pad = 2.0;
-                    (
-                        [min_x - pad, min_y - pad],
-                        (max_x - min_x + 2.0 * pad).max(4.0),
-                        (max_y - min_y + 2.0 * pad).max(4.0),
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let has_comps = !self.job.relief.components.is_empty();
+                    tier_badge(ui, UiMode::Advanced, lang);
+                    ui.label(tr(lang, "Grubość warstwy Z:", "Z slice thickness:"))
+                        .on_hover_text(tip_for("design_relief_slice_z", lang));
+                    ui.add(
+                        egui::DragValue::new(&mut self.design.relief_slice_thickness_mm)
+                            .speed(0.25)
+                            .range(0.1..=500.0)
+                            .suffix(" mm"),
                     )
-                };
-                if ui
-                    .add_enabled(sel_count >= 2, egui::Button::new("Two Rail Sweep").small())
-                    .on_hover_text(tr(lang, "Zaznacz min. 2 wektory jako szyny.", "Select at least 2 vectors as drive rails."))
-                    .clicked()
-                {
-                    let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
-                        let paths = self.job.vectors.profile_paths(&selected)?;
-                        anyhow::ensure!(paths.len() >= 2, "Select at least 2 rail vectors.");
-                        let mut all_pts = paths[0].0.clone();
-                        all_pts.extend_from_slice(&paths[1].0);
-                        let (origin, width_mm, height_mm) = pts_bounds(&all_pts);
-                        let prof: Vec<(f64, f64)> = (0..=8)
-                            .map(|i| {
-                                let t = i as f64 / 8.0;
-                                (t, (t * std::f64::consts::PI).sin() * 4.0)
+                    .on_hover_text(tip_for("design_relief_slice_z", lang));
+                    if ui
+                        .add_enabled(
+                            has_comps,
+                            egui::Button::new(tr(lang, "Podziel na warstwy Z", "Slice to Z Layers"))
+                                .small(),
+                        )
+                        .on_hover_text(tip_for("design_relief_slice_z", lang))
+                        .clicked()
+                    {
+                        let thick = self.design.relief_slice_thickness_mm;
+                        let res = self
+                            .job
+                            .relief
+                            .bake(&self.job.vectors, &self.job.assets)
+                            .and_then(|hf| {
+                                let (z_min, _) = hf.z_range();
+                                openmill_core::slice_heightfield_to_z_layers(&hf, thick, z_min)
                             })
-                            .collect();
-                        openmill_core::two_rail_sweep_multi(
-                            &paths[0].0,
-                            &paths[1].0,
-                            &[(0.0, prof)],
-                            true,
-                            origin,
-                            width_mm,
-                            height_mm,
-                            0.5,
-                        )
-                    })();
-                    make_grid = Some(("Two Rail Sweep", res, false));
-                }
-                if ui
-                    .add_enabled(sel_count >= 1, egui::Button::new("Extrude & Weave").small())
-                    .on_hover_text(tr(lang, "Wyciąga profil wzdłuż zaznaczonego wektora z modulacją Z.", "Extrudes a dome profile along the selected vector with Z weave."))
-                    .clicked()
-                {
-                    let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
-                        let paths = self.job.vectors.profile_paths(&selected)?;
-                        anyhow::ensure!(!paths.is_empty(), "Select a drive vector.");
-                        let (origin, width_mm, height_mm) = pts_bounds(&paths[0].0);
-                        let prof: Vec<(f64, f64)> = (0..=8)
-                            .map(|i| {
-                                let t = i as f64 / 8.0;
-                                (t, (t * std::f64::consts::PI).sin() * 3.0)
-                            })
-                            .collect();
-                        openmill_core::extrude_and_weave(
-                            &paths[0].0,
-                            &prof,
-                            3.0,
-                            0.5,
-                            2.0,
-                            [origin[0] - 3.0, origin[1] - 3.0],
-                            width_mm + 6.0,
-                            height_mm + 6.0,
-                            0.5,
-                        )
-                    })();
-                    make_grid = Some(("Extrude & Weave", res, false));
-                }
-                if ui
-                    .add_enabled(sel_count >= 1, egui::Button::new("Turn / Spin 360°").small())
-                    .on_hover_text(tr(lang, "Obraca zaznaczony profil (X=promień, Y=wysokość) wokół osi.", "Revolves the selected profile (X=radius, Y=height) 360°."))
-                    .clicked()
-                {
-                    let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
-                        let paths = self.job.vectors.profile_paths(&selected)?;
-                        anyhow::ensure!(!paths.is_empty(), "Select a profile vector.");
-                        let min_x = paths[0].0.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
-                        let min_y = paths[0].0.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
-                        let mut prof: Vec<(f64, f64)> = paths[0]
-                            .0
-                            .iter()
-                            .map(|p| ((p[0] - min_x).max(0.0), p[1] - min_y))
-                            .collect();
-                        prof.sort_by(|a, b| a.0.total_cmp(&b.0));
-                        let max_r = prof.last().map(|p| p.0).unwrap_or(5.0).max(1.0);
-                        let side = (max_r + 2.0) * 2.0;
-                        openmill_core::turn_spin_profile(
-                            [0.0, 0.0],
-                            &prof,
-                            [-side * 0.5, -side * 0.5],
-                            side,
-                            side,
-                            0.5,
-                        )
-                    })();
-                    make_grid = Some(("Turn / Spin", res, false));
-                }
-                if ui
-                    .add_enabled(has_comps && sel_count >= 1, egui::Button::new("Clip to Vector").small())
-                    .on_hover_text(tr(lang, "Przytnij aktywny relief do zaznaczonego zamkniętego wektora.", "Clip active relief heightfield to the selected closed vector."))
-                    .clicked()
-                {
-                    let res = (|| -> anyhow::Result<openmill_core::Heightfield> {
-                        let region = self.job.vectors.region(&selected)?;
-                        let mut hf = self.job.relief.bake(&self.job.vectors, &self.job.assets)?;
-                        openmill_core::clip_heightfield_to_region(&mut hf, &region, true, 0.0)?;
-                        Ok(hf)
-                    })();
-                    make_grid = Some(("Clipped Relief", res, true));
-                }
-                if let Some((label, res, replace)) = make_grid {
-                    let wrapped = res.map(|hf| {
-                        let comp = ReliefComponent {
-                            id: openmill_core::job::new_entity_id(),
-                            name: label.into(),
-                            enabled: true,
-                            combine: CombineMode::MergeHigh,
-                            source: ReliefSource::BakedGrid {
-                                heightfield: hf,
-                                base_height_mm: 0.0,
-                            },
-                            tilt_fade: Default::default(),
-                            z_scale: 1.0,
-                        };
-                        if replace {
-                            self.job.relief.components = vec![comp];
-                        } else {
-                            self.job.relief.components.push(comp);
-                        }
-                        self.log.push(format!("Created relief component: {label}."));
-                    });
-                    self.design_result(wrapped);
-                }
-            });
+                            .map(|slices| {
+                                let total = slices.len();
+                                let mut new_components = Vec::with_capacity(total);
+                                for slice in slices {
+                                    let name = format!(
+                                        "Slice Z{} ({:.2}..{:.2} mm)",
+                                        slice.index + 1,
+                                        slice.z_bottom_mm,
+                                        slice.z_top_mm
+                                    );
+                                    self.log.push(format!(
+                                        "{} #{}/{} [{:.2}..{:.2} mm]",
+                                        tr(lang, "Warstwa reliefu", "Relief slice"),
+                                        slice.index + 1,
+                                        total,
+                                        slice.z_bottom_mm,
+                                        slice.z_top_mm
+                                    ));
+                                    new_components.push(ReliefComponent {
+                                        id: openmill_core::job::new_entity_id(),
+                                        name,
+                                        enabled: slice.index == 0,
+                                        combine: CombineMode::MergeHigh,
+                                        source: ReliefSource::BakedGrid {
+                                            heightfield: slice.heightfield,
+                                            base_height_mm: 0.0,
+                                        },
+                                        tilt_fade: Default::default(),
+                                        z_scale: 1.0,
+                                    });
+                                }
+                                self.job.relief.components = new_components;
+                            });
+                        self.design_result(res);
+                    }
+                });
+            }
+            for comp in &mut self.job.relief.components {
+                ui.checkbox(&mut comp.enabled, &comp.name);
+            }
             ui.label(format!(
-                "Active relief components: {}",
+                "{}: {}",
+                tr(lang, "Aktywne komponenty reliefu", "Active relief components"),
                 self.job.relief.components.len()
             ));
         });
-        ui.collapsing("Nesting (Multi-Sheet)", |ui| {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::DragValue::new(&mut self.design.nest_sheet_w)
-                        .speed(5.0)
-                        .range(20.0..=5000.0)
-                        .prefix("W:")
-                        .suffix(" mm"),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.design.nest_sheet_h)
-                        .speed(5.0)
-                        .range(20.0..=5000.0)
-                        .prefix("H:")
-                        .suffix(" mm"),
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::DragValue::new(&mut self.design.nest_margin)
-                        .speed(0.5)
-                        .range(0.0..=100.0)
-                        .prefix("Margin:"),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.design.nest_clearance)
-                        .speed(0.5)
-                        .range(0.0..=100.0)
-                        .prefix("Gap:"),
-                );
-            });
-            ui.checkbox(&mut self.design.nest_allow_rotate, "Allow 90° rotations");
-            if ui
-                .add_enabled(can_edit && !selected.is_empty(), egui::Button::new("Nest selected parts"))
-                .clicked()
-            {
-                let settings = NestingSettings {
-                    sheet_width_mm: self.design.nest_sheet_w,
-                    sheet_height_mm: self.design.nest_sheet_h,
-                    margin_mm: self.design.nest_margin,
-                    part_clearance_mm: self.design.nest_clearance,
-                    allow_rotations_deg: if self.design.nest_allow_rotate {
-                        vec![0.0, 90.0, 180.0, 270.0]
-                    } else {
-                        vec![0.0]
-                    },
-                    tolerance_mm: self.job.vectors.tolerance_mm.max(0.02),
-                };
-                let target_entities: Vec<_> = self
-                    .job
-                    .vectors
-                    .entities
-                    .iter()
-                    .filter(|e| selected.contains(&e.id))
-                    .cloned()
-                    .collect();
-                let res = nest_entities_on_sheets(&target_entities, &settings).map(|report| {
-                    apply_nesting_to_entities(
-                        &mut self.job.vectors.entities,
-                        &report,
-                        settings.sheet_width_mm,
-                        25.0,
-                    );
-                    self.design.fit = true;
-                    self.log.push(format!(
-                        "Nested {} parts across {} sheet(s) (unplaced: {}).",
-                        report.placements.len(),
-                        report.sheet_count,
-                        report.unplaced_ids.len()
-                    ));
+        let has_nondefault_nesting = !self.design.nest_allow_rotate
+            || (self.design.nest_sheet_w - 600.0).abs() > 1e-6
+            || (self.design.nest_sheet_h - 400.0).abs() > 1e-6
+            || (self.design.nest_margin - 5.0).abs() > 1e-6
+            || (self.design.nest_clearance - 4.0).abs() > 1e-6;
+        if should_show_setting(self.ui_mode, UiMode::Advanced, has_nondefault_nesting) {
+            ui.collapsing(tr(lang, "Nesting (wieloarkuszowy)", "Nesting (Multi-Sheet)"), |ui| {
+                ui.horizontal(|ui| {
+                    tier_badge(ui, UiMode::Advanced, lang);
+                    ui.weak(tr(lang, "Automatyczne rozkładanie na arkuszach", "Multi-sheet part nesting"))
+                        .on_hover_text(tip_for("design_nesting", lang));
                 });
-                self.design_result(res);
-            }
-        });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.design.nest_sheet_w)
+                            .speed(5.0)
+                            .range(20.0..=5000.0)
+                            .prefix("W:")
+                            .suffix(" mm"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.design.nest_sheet_h)
+                            .speed(5.0)
+                            .range(20.0..=5000.0)
+                            .prefix("H:")
+                            .suffix(" mm"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.design.nest_margin)
+                            .speed(0.5)
+                            .range(0.0..=100.0)
+                            .prefix(tr(lang, "Margines:", "Margin:")),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.design.nest_clearance)
+                            .speed(0.5)
+                            .range(0.0..=100.0)
+                            .prefix(tr(lang, "Odstęp:", "Gap:")),
+                    );
+                });
+                ui.checkbox(
+                    &mut self.design.nest_allow_rotate,
+                    tr(lang, "Pozwalaj na obroty co 90°", "Allow 90° rotations"),
+                );
+                if ui
+                    .add_enabled(
+                        can_edit && !selected.is_empty(),
+                        egui::Button::new(tr(lang, "Rozłóż zaznaczone elementy", "Nest selected parts")),
+                    )
+                    .on_hover_text(tip_for("design_nesting", lang))
+                    .clicked()
+                {
+                    let settings = NestingSettings {
+                        sheet_width_mm: self.design.nest_sheet_w,
+                        sheet_height_mm: self.design.nest_sheet_h,
+                        margin_mm: self.design.nest_margin,
+                        part_clearance_mm: self.design.nest_clearance,
+                        allow_rotations_deg: if self.design.nest_allow_rotate {
+                            vec![0.0, 90.0, 180.0, 270.0]
+                        } else {
+                            vec![0.0]
+                        },
+                        tolerance_mm: self.job.vectors.tolerance_mm.max(0.02),
+                    };
+                    let target_entities: Vec<_> = self
+                        .job
+                        .vectors
+                        .entities
+                        .iter()
+                        .filter(|e| selected.contains(&e.id))
+                        .cloned()
+                        .collect();
+                    let res = nest_entities_on_sheets(&target_entities, &settings).map(|report| {
+                        apply_nesting_to_entities(
+                            &mut self.job.vectors.entities,
+                            &report,
+                            settings.sheet_width_mm,
+                            25.0,
+                        );
+                        self.design.fit = true;
+                        self.log.push(format!(
+                            "{}: {} · {} ({}: {})",
+                            tr(lang, "Rozłożono elementy na arkuszach", "Nested parts across sheets"),
+                            report.placements.len(),
+                            report.sheet_count,
+                            tr(lang, "niezmieszczone", "unplaced"),
+                            report.unplaced_ids.len()
+                        ));
+                    });
+                    self.design_result(res);
+                }
+            });
+        }
         ui.collapsing(tr(self.lang, "Obróbka dwustronna (Flip)", "Two-Sided Machining (Flip)"), |ui| {
             let lang = self.lang;
+            ui.horizontal(|ui| {
+                tier_badge(ui, UiMode::Standard, lang);
+                ui.weak(tr(lang, "Odbicie i kołki bazujące", "Reverse-side flip & registration dowels"))
+                    .on_hover_text(tip_for("design_two_sided_flip", lang));
+            });
             ui.horizontal(|ui| {
                 ui.selectable_value(
                     &mut self.design.flip_axis,
@@ -1676,17 +1976,20 @@ impl OpenMillApp {
                 );
             });
             ui.horizontal(|ui| {
-                ui.label(tr(lang, "Ø kołka:", "Dowel Ø:"));
+                ui.label(tr(lang, "Ø kołka:", "Dowel Ø:"))
+                    .on_hover_text(tip_for("design_registration_dowels", lang));
                 ui.add(
                     egui::DragValue::new(&mut self.design.dowel_diameter_mm)
                         .speed(0.5)
                         .range(2.0..=30.0)
                         .suffix(" mm"),
-                );
+                )
+                .on_hover_text(tip_for("design_registration_dowels", lang));
             });
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(!selected.is_empty(), egui::Button::new(tr(lang, "Odbij na drugą stronę", "Mirror to Back Side")))
+                    .on_hover_text(tip_for("design_two_sided_flip", lang))
                     .clicked()
                 {
                     let res = self.action_flip_selected_back_side().map(|_| ());
@@ -1694,6 +1997,7 @@ impl OpenMillApp {
                 }
                 if ui
                     .button(tr(lang, "Dodaj kołki bazowe", "Add Registration Dowels"))
+                    .on_hover_text(tip_for("design_registration_dowels", lang))
                     .clicked()
                 {
                     let res = self.action_add_registration_dowels().map(|_| ());
@@ -1701,158 +2005,192 @@ impl OpenMillApp {
                 }
             });
         });
-        ui.collapsing(
-            tr(
-                self.lang,
-                "Import meblarski (CSV/JSON · System 32)",
-                "Cabinet Cutlist (CSV/JSON · System 32)",
-            ),
-            |ui| {
-                let lang = self.lang;
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .button(tr(
-                            lang,
-                            "Importuj listę formatek (CSV/JSON)...",
-                            "Import Cutlist (CSV/JSON)...",
-                        ))
-                        .clicked()
-                    {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Cabinet Cutlist", &["csv", "json"])
-                            .pick_file()
+        let has_cabinet_layers = self.job.vectors.layers.iter().any(|l| {
+            l.name.eq_ignore_ascii_case("Cabinet Panels")
+                || l.name.eq_ignore_ascii_case("Cabinet Bores")
+                || l.name.eq_ignore_ascii_case("Cabinet Grooves")
+        });
+        if should_show_setting(self.ui_mode, UiMode::Advanced, has_cabinet_layers) {
+            ui.collapsing(
+                tr(
+                    self.lang,
+                    "Import meblarski (CSV/JSON · System 32)",
+                    "Cabinet Cutlist (CSV/JSON · System 32)",
+                ),
+                |ui| {
+                    let lang = self.lang;
+                    ui.horizontal(|ui| {
+                        tier_badge(ui, UiMode::Advanced, lang);
+                        ui.weak(tr(lang, "Formatki i wiercenia System 32", "System 32 cabinet cutlist"))
+                            .on_hover_text(tip_for("design_cabinet_cutlist", lang));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(tr(
+                                lang,
+                                "Importuj listę formatek (CSV/JSON)...",
+                                "Import Cutlist (CSV/JSON)...",
+                            ))
+                            .on_hover_text(tip_for("design_cabinet_cutlist", lang))
+                            .clicked()
                         {
-                            let res = (|| -> anyhow::Result<()> {
-                                let text = std::fs::read_to_string(&path)?;
-                                let order = if path
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-                                {
-                                    openmill_core::import_cabinet_json(&text)?
-                                } else {
-                                    openmill_core::import_cabinet_csv(&text, "Cabinet Import")?
-                                };
-                                self.import_cabinet_order_into_design(&order)?;
-                                Ok(())
-                            })();
-                            self.design_result(res);
-                        }
-                    }
-                    if ui
-                        .button(tr(
-                            lang,
-                            "Przykładowa szafka (System 32)",
-                            "Sample Cabinet (System 32)",
-                        ))
-                        .clicked()
-                    {
-                        let sample = openmill_core::CabinetOrder {
-                            order_name: "Sample System-32".into(),
-                            panels: vec![
-                                openmill_core::CabinetPanel {
-                                    name: "Bok L".into(),
-                                    width_mm: 300.0,
-                                    height_mm: 600.0,
-                                    thickness_mm: 18.0,
-                                    quantity: 1,
-                                    grain_along_x: false,
-                                    bores: (0..5)
-                                        .map(|i| openmill_core::CabinetBore {
-                                            x_mm: 37.0,
-                                            y_mm: 128.0 + i as f64 * 32.0,
-                                            diameter_mm: 5.0,
-                                            depth_mm: 13.0,
-                                        })
-                                        .collect(),
-                                    grooves: vec![openmill_core::CabinetGroove {
-                                        name: "HDF Back".into(),
-                                        x_mm: 276.0,
-                                        y_mm: 0.0,
-                                        width_mm: 4.0,
-                                        height_mm: 600.0,
-                                        depth_mm: 8.0,
-                                    }],
-                                },
-                                openmill_core::CabinetPanel {
-                                    name: "Wieniec".into(),
-                                    width_mm: 464.0,
-                                    height_mm: 300.0,
-                                    thickness_mm: 18.0,
-                                    quantity: 1,
-                                    grain_along_x: true,
-                                    bores: vec![],
-                                    grooves: vec![],
-                                },
-                            ],
-                        };
-                        let res = self.import_cabinet_order_into_design(&sample).map(|_| ());
-                        self.design_result(res);
-                    }
-                });
-            },
-        );
-        ui.collapsing(
-            tr(
-                self.lang,
-                "Automatyzacja JSON (E15B)",
-                "JSON Command Script (E15B)",
-            ),
-            |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.command_script_text)
-                        .code_editor()
-                        .desired_rows(5)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("[ { \"cmd\": \"add_rectangle\", ... } ]"),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .button(tr(self.lang, "Wczytaj .json", "Load .json"))
-                        .clicked()
-                    {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Command Script JSON", &["json"])
-                            .pick_file()
-                        {
-                            match std::fs::read_to_string(&path) {
-                                Ok(text) => self.command_script_text = text,
-                                Err(err) => self.command_script_status = Some(format!("{err}")),
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Cabinet Cutlist", &["csv", "json"])
+                                .pick_file()
+                            {
+                                let res = (|| -> anyhow::Result<()> {
+                                    let text = std::fs::read_to_string(&path)?;
+                                    let order = if path
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                                    {
+                                        openmill_core::import_cabinet_json(&text)?
+                                    } else {
+                                        openmill_core::import_cabinet_csv(&text, "Cabinet Import")?
+                                    };
+                                    self.import_cabinet_order_into_design(&order)?;
+                                    Ok(())
+                                })();
+                                self.design_result(res);
                             }
                         }
-                    }
-                    if ui
-                        .button(tr(self.lang, "Przykład", "Load sample"))
-                        .clicked()
-                    {
-                        self.command_script_text = Self::SAMPLE_COMMAND_SCRIPT.to_owned();
-                    }
-                    if ui
-                        .button(tr(
-                            self.lang,
-                            "Uruchom transakcyjnie",
-                            "Run transactionally",
-                        ))
-                        .clicked()
-                    {
-                        let script = self.command_script_text.clone();
-                        if let Err(err) = self.action_run_command_script(&script) {
-                            self.command_script_status = Some(format!("{err:#}"));
-                            self.log.push(format!("Command script failed: {err:#}"));
+                        if ui
+                            .button(tr(
+                                lang,
+                                "Przykładowa szafka (System 32)",
+                                "Sample Cabinet (System 32)",
+                            ))
+                            .on_hover_text(tip_for("design_cabinet_cutlist", lang))
+                            .clicked()
+                        {
+                            let sample = openmill_core::CabinetOrder {
+                                order_name: "Sample System-32".into(),
+                                panels: vec![
+                                    openmill_core::CabinetPanel {
+                                        name: "Bok L".into(),
+                                        width_mm: 300.0,
+                                        height_mm: 600.0,
+                                        thickness_mm: 18.0,
+                                        quantity: 1,
+                                        grain_along_x: false,
+                                        bores: (0..5)
+                                            .map(|i| openmill_core::CabinetBore {
+                                                x_mm: 37.0,
+                                                y_mm: 128.0 + i as f64 * 32.0,
+                                                diameter_mm: 5.0,
+                                                depth_mm: 13.0,
+                                            })
+                                            .collect(),
+                                        grooves: vec![openmill_core::CabinetGroove {
+                                            name: "HDF Back".into(),
+                                            x_mm: 276.0,
+                                            y_mm: 0.0,
+                                            width_mm: 4.0,
+                                            height_mm: 600.0,
+                                            depth_mm: 8.0,
+                                        }],
+                                    },
+                                    openmill_core::CabinetPanel {
+                                        name: "Wieniec".into(),
+                                        width_mm: 464.0,
+                                        height_mm: 300.0,
+                                        thickness_mm: 18.0,
+                                        quantity: 1,
+                                        grain_along_x: true,
+                                        bores: vec![],
+                                        grooves: vec![],
+                                    },
+                                ],
+                            };
+                            let res = self.import_cabinet_order_into_design(&sample).map(|_| ());
+                            self.design_result(res);
                         }
+                    });
+                },
+            );
+        }
+        if should_show_setting(
+            self.ui_mode,
+            UiMode::Advanced,
+            !self.command_script_text.trim().is_empty(),
+        ) {
+            ui.collapsing(
+                tr(
+                    self.lang,
+                    "Automatyzacja JSON (E15B)",
+                    "JSON Command Script (E15B)",
+                ),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        tier_badge(ui, UiMode::Advanced, lang);
+                        ui.weak(tr(lang, "Skrypty poleceń JSON", "Declarative JSON automation"))
+                            .on_hover_text(tip_for("design_json_script", lang));
+                    });
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.command_script_text)
+                            .code_editor()
+                            .desired_rows(5)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("[ { \"cmd\": \"add_rectangle\", ... } ]"),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(tr(self.lang, "Wczytaj .json", "Load .json"))
+                            .clicked()
+                        {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Command Script JSON", &["json"])
+                                .pick_file()
+                            {
+                                match std::fs::read_to_string(&path) {
+                                    Ok(text) => self.command_script_text = text,
+                                    Err(err) => self.command_script_status = Some(format!("{err}")),
+                                }
+                            }
+                        }
+                        if ui
+                            .button(tr(self.lang, "Przykład", "Load sample"))
+                            .clicked()
+                        {
+                            self.command_script_text = Self::SAMPLE_COMMAND_SCRIPT.to_owned();
+                        }
+                        if ui
+                            .button(tr(
+                                self.lang,
+                                "Uruchom transakcyjnie",
+                                "Run transactionally",
+                            ))
+                            .on_hover_text(tip_for("design_json_script", lang))
+                            .clicked()
+                        {
+                            let script = self.command_script_text.clone();
+                            if let Err(err) = self.action_run_command_script(&script) {
+                                self.command_script_status = Some(format!("{err:#}"));
+                                self.log.push(format!("Command script failed: {err:#}"));
+                            }
+                        }
+                    });
+                    if let Some(ref st) = self.command_script_status {
+                        ui.small(st);
                     }
-                });
-                if let Some(ref st) = self.command_script_status {
-                    ui.small(st);
-                }
-            },
-        );
+                },
+            );
+        }
         ui.separator();
-        if ui.button(tr(self.lang, "Utwórz operację Outline V-Carve", "Create Outline V-Carve operation")).clicked() {
+        if ui
+            .button(tr(lang, "Utwórz operację Outline V-Carve", "Create Outline V-Carve operation"))
+            .on_hover_text(super::tooltips::strategy_tip("Outline V-Carve").tip(lang))
+            .clicked()
+        {
             let result = self.create_outline_from_selection();
             self.design_result(result);
         }
-        if ui.button("Create 2D Profile operation").clicked() {
+        if ui
+            .button(tr(lang, "Utwórz operację Profil 2D", "Create 2D Profile operation"))
+            .on_hover_text(super::tooltips::strategy_tip("2D Profile").tip(lang))
+            .clicked()
+        {
             let result = (|| -> anyhow::Result<()> {
                 let paths = self.job.vectors.profile_paths(&selected)?;
                 let all_closed = paths.iter().all(|(_, closed)| *closed);
@@ -1870,7 +2208,11 @@ impl OpenMillApp {
                     })
                     .map(|t| t.id)
                     .ok_or_else(|| {
-                        anyhow::anyhow!("Create a Flat/Ball/Bull-Nose end mill in Tool Library first")
+                        anyhow::anyhow!(tr(
+                            lang,
+                            "Najpierw dodaj frez walcowy / kulisty / torusowy w bibliotece narzędzi.",
+                            "Create a Flat/Ball/Bull-Nose end mill in Tool Library first"
+                        ))
                     })?;
                 let params = Profile2DParams {
                     vector_ids: selected.clone(),
@@ -1893,7 +2235,11 @@ impl OpenMillApp {
             })();
             self.design_result(result);
         }
-        if ui.button("Create 2D Pocket operation").clicked() {
+        if ui
+            .button(tr(lang, "Utwórz operację Kieszeń 2D", "Create 2D Pocket operation"))
+            .on_hover_text(super::tooltips::strategy_tip("2D Pocket").tip(lang))
+            .clicked()
+        {
             let result = (|| -> anyhow::Result<()> {
                 self.job.vectors.region(&selected)?;
                 let tool_id = self
@@ -1910,7 +2256,11 @@ impl OpenMillApp {
                     })
                     .map(|t| t.id)
                     .ok_or_else(|| {
-                        anyhow::anyhow!("Create a Flat/Ball/Bull-Nose end mill in Tool Library first")
+                        anyhow::anyhow!(tr(
+                            lang,
+                            "Najpierw dodaj frez walcowy / kulisty / torusowy w bibliotece narzędzi.",
+                            "Create a Flat/Ball/Bull-Nose end mill in Tool Library first"
+                        ))
                     })?;
                 let params = Pocket2DParams {
                     vector_ids: selected.clone(),
@@ -1928,7 +2278,11 @@ impl OpenMillApp {
             })();
             self.design_result(result);
         }
-        if ui.button("Create Fluting operation").clicked() {
+        if ui
+            .button(tr(lang, "Utwórz operację Rowkowania (Fluting)", "Create Fluting operation"))
+            .on_hover_text(super::tooltips::strategy_tip("Fluting").tip(lang))
+            .clicked()
+        {
             let result = (|| -> anyhow::Result<()> {
                 self.job.vectors.profile_paths(&selected)?;
                 let tool_id = self
@@ -1944,7 +2298,13 @@ impl OpenMillApp {
                         )
                     })
                     .map(|t| t.id)
-                    .ok_or_else(|| anyhow::anyhow!("Create a Ball/Flat/V tool in Tool Library first"))?;
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(tr(
+                            lang,
+                            "Najpierw dodaj frez kulisty / walcowy / V w bibliotece narzędzi.",
+                            "Create a Ball/Flat/V tool in Tool Library first"
+                        ))
+                    })?;
                 let params = FlutingParams {
                     vector_ids: selected.clone(),
                     start_z: self.model.as_ref().map_or(0., |m| m.aabb.maxs.z as f64),
@@ -1962,8 +2322,12 @@ impl OpenMillApp {
             self.design_result(result);
         }
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.design.inlay_male, "Male plug");
-            if ui.button("Create V-Carve Inlay operation").clicked() {
+            ui.checkbox(&mut self.design.inlay_male, tr(lang, "Wkładka (Male)", "Male plug"));
+            if ui
+                .button(tr(lang, "Utwórz operację Intarsji V-Carve", "Create V-Carve Inlay operation"))
+                .on_hover_text(super::tooltips::strategy_tip("V-Carve Inlay").tip(lang))
+                .clicked()
+            {
                 let result = (|| -> anyhow::Result<()> {
                     self.job.vectors.region(&selected)?;
                     let tool_id = self
@@ -1973,7 +2337,11 @@ impl OpenMillApp {
                         .find(|t| matches!(t.shape, ToolShape::ChamferMill { .. }))
                         .map(|t| t.id)
                         .ok_or_else(|| {
-                            anyhow::anyhow!("Create a V engraving / Chamfer tool in Tool Library first")
+                            anyhow::anyhow!(tr(
+                                lang,
+                                "Najpierw dodaj frez V / fazownik w bibliotece narzędzi.",
+                                "Create a V engraving / Chamfer tool in Tool Library first"
+                            ))
                         })?;
                     let part = if self.design.inlay_male {
                         InlayPart::MalePlug
@@ -1998,7 +2366,11 @@ impl OpenMillApp {
                 self.design_result(result);
             }
         });
-        if ui.button("Create Laser operation").clicked() {
+        if ui
+            .button(tr(lang, "Utwórz operację Lasera", "Create Laser operation"))
+            .on_hover_text(super::tooltips::strategy_tip("Laser Cut / Engrave").tip(lang))
+            .clicked()
+        {
             let result = (|| -> anyhow::Result<()> {
                 self.job.vectors.profile_paths(&selected)?;
                 let tool_id = self
@@ -2006,7 +2378,13 @@ impl OpenMillApp {
                     .tools
                     .first()
                     .map(|t| t.id)
-                    .ok_or_else(|| anyhow::anyhow!("Create a tool/laser entry in Tool Library first"))?;
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(tr(
+                            lang,
+                            "Najpierw dodaj narzędzie / laser w bibliotece narzędzi.",
+                            "Create a tool/laser entry in Tool Library first"
+                        ))
+                    })?;
                 let params = LaserProcessParams {
                     vector_ids: selected.clone(),
                     focus_z: self.model.as_ref().map_or(0., |m| m.aabb.maxs.z as f64),
@@ -2381,7 +2759,8 @@ impl OpenMillApp {
         self.design.fit = true;
         self.design.loaded_trace_entity = None;
         self.log.push(format!(
-            "Imported {} vector objects from {}.",
+            "{}: {} ({})",
+            tr(self.lang, "Zaimportowano obiekty wektorowe", "Imported vector objects"),
             report.entities.len(),
             path.display()
         ));
@@ -2389,10 +2768,77 @@ impl OpenMillApp {
             self.log.push(note);
         }
         for warning in report.warnings {
-            self.log.push(format!("Partial vector import: {warning}"));
+            self.log.push(format!(
+                "{}: {warning}",
+                tr(self.lang, "Częściowy import wektorów", "Partial vector import")
+            ));
         }
         Ok(())
     }
+}
+
+fn normalize_cross_section_points(pts: &[[f64; 2]]) -> Vec<(f64, f64)> {
+    if pts.len() < 2 {
+        return vec![(0.0, 0.0), (1.0, 0.0)];
+    }
+    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &[x, y] in pts {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    let dx = max_x - min_x;
+    let dy = max_y - min_y;
+    let mut normalized: Vec<(f64, f64)> = if dx >= dy && dx > 1e-6 {
+        pts.iter()
+            .map(|&[x, y]| (((x - min_x) / dx).clamp(0.0, 1.0), y - min_y))
+            .collect()
+    } else if dy > 1e-6 {
+        pts.iter()
+            .map(|&[x, y]| (((y - min_y) / dy).clamp(0.0, 1.0), x - min_x))
+            .collect()
+    } else {
+        let denom = (pts.len() - 1).max(1) as f64;
+        pts.iter()
+            .enumerate()
+            .map(|(i, &[_, y])| (i as f64 / denom, y - min_y))
+            .collect()
+    };
+    normalized.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some(first) = normalized.first_mut() {
+        first.0 = 0.0;
+    }
+    if let Some(last) = normalized.last_mut() {
+        last.0 = 1.0;
+    }
+    normalized
+}
+
+fn build_two_rail_sections(cross_sections: &[(Vec<Point2>, bool)]) -> Vec<(f64, Vec<(f64, f64)>)> {
+    if cross_sections.is_empty() {
+        let prof: Vec<(f64, f64)> = (0..=8)
+            .map(|i| {
+                let t = i as f64 / 8.0;
+                (t, (t * std::f64::consts::PI).sin() * 4.0)
+            })
+            .collect();
+        return vec![(0.0, prof)];
+    }
+    let count = cross_sections.len();
+    cross_sections
+        .iter()
+        .enumerate()
+        .map(|(idx, (pts, _))| {
+            let station = if count == 1 {
+                0.0
+            } else {
+                idx as f64 / (count - 1) as f64
+            };
+            (station, normalize_cross_section_points(pts))
+        })
+        .collect()
 }
 fn select(selected: &mut Vec<String>, groups:&[Vec<String>], id: &str, multiple: bool) {
     let members = groups.iter().find(|g|g.iter().any(|m|m==id));
@@ -2418,4 +2864,63 @@ fn screen_segment_distance(point: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f
     }
     let t = ((point - a).dot(delta) / length).clamp(0., 1.);
     point.distance(a + delta * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_rail_sections_normalizes_multiple_cross_sections_and_keeps_2rail_fallback() {
+        let fallback = build_two_rail_sections(&[]);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].0, 0.0);
+
+        let sec_a = (vec![[10.0, 0.0], [15.0, 4.0], [20.0, 0.0]], false);
+        let sec_b = (vec![[30.0, 2.0], [25.0, 6.0], [20.0, 2.0]], false);
+        let sections = build_two_rail_sections(&[sec_a, sec_b]);
+        assert_eq!(sections.len(), 2);
+        assert!((sections[0].0 - 0.0).abs() < 1e-9);
+        assert!((sections[1].0 - 1.0).abs() < 1e-9);
+        for (_, pts) in &sections {
+            assert_eq!(pts.first().unwrap().0, 0.0);
+            assert_eq!(pts.last().unwrap().0, 1.0);
+            assert!(pts.windows(2).all(|w| w[1].0 >= w[0].0));
+        }
+
+        let rail_a = vec![[0.0, 0.0], [20.0, 0.0]];
+        let rail_b = vec![[0.0, 10.0], [20.0, 10.0]];
+        let hf = openmill_core::two_rail_sweep_multi(
+            &rail_a,
+            &rail_b,
+            &sections,
+            true,
+            [-2.0, -2.0],
+            24.0,
+            14.0,
+            1.0,
+        )
+        .unwrap();
+        assert!(hf.z.iter().any(|&v| v > 2.0));
+    }
+
+    #[test]
+    fn layer_defaults_and_m4b_files_have_zero_forbidden_colors() {
+        let mut app = OpenMillApp::initial_state(None, None);
+        app.action_add_registration_dowels().unwrap();
+        let dowels = app
+            .job
+            .vectors
+            .layers
+            .iter()
+            .find(|l| l.name == "Dowels")
+            .and_then(|l| l.color)
+            .unwrap();
+        assert_eq!(dowels, [245, 185, 38]);
+        assert!(!theme::is_forbidden_ui_color(
+            dowels[0] as f32 / 255.0,
+            dowels[1] as f32 / 255.0,
+            dowels[2] as f32 / 255.0,
+        ));
+    }
 }

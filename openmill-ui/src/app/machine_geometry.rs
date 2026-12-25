@@ -1,6 +1,7 @@
 use super::{
     fixtures::{angle_field, length_field},
-    theme::{tr, Lang, ACCENT_DANGER},
+    theme::{setting_label_with_tier, tr, Lang, UiMode, ACCENT_DANGER},
+    tooltips::tip_for,
     StockUnits,
 };
 use eframe::egui;
@@ -12,10 +13,31 @@ pub(super) fn edit_geometry(
     units: StockUnits,
     lang: Lang,
 ) -> bool {
+    setting_label_with_tier(
+        ui,
+        UiMode::Expert,
+        lang,
+        tr(lang, "Bryły kolizyjne maszyny", "Machine collision bodies"),
+        tip_for("machine_geometry_bodies", lang),
+    );
     let added = ui
         .horizontal_wrapped(|ui| {
-            let block = ui.small_button(tr(lang, "+ Blok", "+ Block")).clicked();
-            let cylinder = ui.small_button(tr(lang, "+ Walec", "+ Cylinder")).clicked();
+            let block = ui
+                .small_button(tr(lang, "+ Blok", "+ Block"))
+                .on_hover_text(tr(
+                    lang,
+                    "Dodaje prostopadłościenną bryłę kolizyjną maszyny.",
+                    "Adds a box collision body to the machine model.",
+                ))
+                .clicked();
+            let cylinder = ui
+                .small_button(tr(lang, "+ Walec", "+ Cylinder"))
+                .on_hover_text(tr(
+                    lang,
+                    "Dodaje walcową bryłę kolizyjną maszyny (np. wrzeciono lub stół obrotowy).",
+                    "Adds a cylindrical collision body to the machine model.",
+                ))
+                .clicked();
             if block || cylinder {
                 let label = if block {
                     tr(lang, "Blok", "Block")
@@ -79,7 +101,12 @@ pub(super) fn edit_geometry(
                         "Sprawdzaj kontakt z narzędziem i oprawką",
                         "Check tool and holder contact",
                     ),
-                );
+                )
+                .on_hover_text(tr(
+                    lang,
+                    "Blokuje eksport NC przy kolizji freza, chwytu lub oprawki z tą bryłą.",
+                    "Blocks NC export if the cutter, shank, or holder touches this body.",
+                ));
                 ui.checkbox(
                     &mut body.check_workpiece,
                     tr(
@@ -87,7 +114,12 @@ pub(super) fn edit_geometry(
                         "Sprawdzaj kontakt z półfabrykatem i mocowaniami",
                         "Check stock and fixture contact",
                     ),
-                );
+                )
+                .on_hover_text(tr(
+                    lang,
+                    "Sprawdza, czy ruchoma bryła maszyny nie uderza w materiał lub mocowania.",
+                    "Checks whether this machine body collides with stock or fixtures.",
+                ));
                 ui.label(tr(lang, "Wymiary", "Dimensions"));
                 ui.horizontal_wrapped(|ui| match &mut body.solid.shape {
                     FixtureShape::Box { half_extents } => {

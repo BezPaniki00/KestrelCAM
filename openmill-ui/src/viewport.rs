@@ -37,9 +37,9 @@ const VERTEX_ATTRS: [wgpu::VertexAttribute; 3] = [
 pub fn plan_tool_color(slot: usize) -> [f32; 3] {
     const COLORS: [[f32; 3]; 4] = [
         [0.98, 0.52, 0.12],
-        [0.03, 0.81, 0.69],
-        [0.56, 0.38, 1.0],
-        [0.99, 0.29, 0.59],
+        [0.98, 0.82, 0.15],
+        [0.29, 0.58, 0.96],
+        [0.94, 0.28, 0.26],
     ];
     COLORS[slot % COLORS.len()]
 }
@@ -1043,6 +1043,7 @@ impl Viewport {
                 dispatch_origin: [0; 4],
                 sdf_min: [0.; 4],
                 sdf_max: [0.; 4],
+                form_knots: [[0.0; 4]; 8],
             },
             mc: None,
         }
@@ -1131,7 +1132,7 @@ impl Viewport {
         let vertices: Vec<_> = machine.geometry.bodies.iter().enumerate().flat_map(|(index, body)| {
             let color = match highlighted {
                 [Some(first), _] if index == first => [0.81, 0.26, 0.18],
-                [_, Some(second)] if index == second => [0.21, 0.64, 0.79],
+                [_, Some(second)] if index == second => [0.96, 0.65, 0.14],
                 _ => [0.29, 0.33, 0.40],
             };
             solid_vertices(&body.solid, body.project_pose(&table, angles), color)
@@ -1292,7 +1293,7 @@ impl Viewport {
             tip_r,
             [0.95, 0.25, 0.22],
         );
-        // +Y Warm Green-Gold / Amber axis (high contrast, zero teal)
+        // +Y Warm Gold / Amber axis
         oriented_arrow(
             &mut v,
             origin,
@@ -1303,7 +1304,7 @@ impl Viewport {
             tip_len,
             shaft_r,
             tip_r,
-            [0.58, 0.82, 0.18],
+            [0.96, 0.73, 0.15],
         );
         // +Z Steel Blue axis
         oriented_arrow(
@@ -1356,12 +1357,17 @@ impl Viewport {
             }))
         };
 
-        let solid = build_solid_vertices(
-            min_pt,
-            max_pt,
-            matches!(stock, openmill_core::model::StockShape::Cylinder { .. }),
-            [0.75, 0.58, 0.38],
-        );
+        let solid = match stock {
+            openmill_core::model::StockShape::Mesh { mesh } => {
+                mesh_to_vertices_colored(mesh, [0.75, 0.58, 0.38])
+            }
+            _ => build_solid_vertices(
+                min_pt,
+                max_pt,
+                matches!(stock, openmill_core::model::StockShape::Cylinder { .. }),
+                [0.75, 0.58, 0.38],
+            ),
+        };
         self.stock_solid_count = solid.len() as u32;
         self.stock_solid_buffer = if solid.is_empty() {
             None
@@ -1439,22 +1445,26 @@ impl Viewport {
             }
         }
         let mut pending_task = None;
-        if matches!(stock, openmill_core::model::StockShape::ImportedModel) {
+        let mask_mesh = match stock {
+            openmill_core::model::StockShape::ImportedModel => mesh,
+            openmill_core::model::StockShape::Mesh { mesh: stock_mesh } => Some(stock_mesh.as_ref()),
+            _ => None,
+        };
+        if let Some(target_mesh) = mask_mesh {
             let result = (|| -> anyhow::Result<Option<crate::stock_cache::StockMaskTask>> {
-                let mesh = mesh.ok_or_else(|| anyhow::anyhow!("Imported stock requires a mesh"))?;
                 let grid = stock_grid()?;
                 if async_model_mask {
-                    if let Some(base) = self.model_stock_cache.lookup(mesh, grid) {
+                    if let Some(base) = self.model_stock_cache.lookup(target_mesh, grid) {
                         voxel_volume.set_initial_cells(base)?;
                         Ok(None)
                     } else {
                         Ok(Some(crate::stock_cache::StockMaskTask::spawn(
-                            mesh.clone(),
+                            target_mesh.clone(),
                             grid,
                         )))
                     }
                 } else {
-                    let base = self.model_stock_cache.model_mask(mesh, grid)?;
+                    let base = self.model_stock_cache.model_mask(target_mesh, grid)?;
                     voxel_volume.set_initial_cells(base)?;
                     Ok(None)
                 }
@@ -1484,6 +1494,7 @@ impl Viewport {
             dispatch_origin: [0; 4],
             sdf_min: [0.; 4],
             sdf_max: [0.; 4],
+            form_knots: [[0.0; 4]; 8],
         };
         self.voxel_volume = Some(voxel_volume);
 
@@ -2424,8 +2435,8 @@ fn build_grid(extent: f32, step: f32) -> Vec<Vertex> {
     let cross_len = 20.0_f32;
     v.push(Vertex { position: [0.0, 0.0, z + 0.03], normal: zero_n, color: [0.95, 0.30, 0.22] });
     v.push(Vertex { position: [cross_len, 0.0, z + 0.03], normal: zero_n, color: [0.95, 0.30, 0.22] });
-    v.push(Vertex { position: [0.0, 0.0, z + 0.03], normal: zero_n, color: [0.62, 0.85, 0.18] });
-    v.push(Vertex { position: [0.0, cross_len, z + 0.03], normal: zero_n, color: [0.62, 0.85, 0.18] });
+    v.push(Vertex { position: [0.0, 0.0, z + 0.03], normal: zero_n, color: [0.96, 0.73, 0.15] });
+    v.push(Vertex { position: [0.0, cross_len, z + 0.03], normal: zero_n, color: [0.96, 0.73, 0.15] });
     v.push(Vertex { position: [0.0, 0.0, z + 0.03], normal: zero_n, color: [0.35, 0.60, 0.96] });
     v.push(Vertex { position: [0.0, 0.0, cross_len * 0.7], normal: zero_n, color: [0.35, 0.60, 0.96] });
 
@@ -2435,9 +2446,12 @@ fn build_grid(extent: f32, step: f32) -> Vec<Vertex> {
 // ── Mesh conversion ─────────────────────────────────────────────────────────
 
 fn mesh_to_vertices(mesh: &parry3d::shape::TriMesh) -> Vec<Vertex> {
+    mesh_to_vertices_colored(mesh, [0.70, 0.74, 0.80])
+}
+
+fn mesh_to_vertices_colored(mesh: &parry3d::shape::TriMesh, color: [f32; 3]) -> Vec<Vertex> {
     let verts = mesh.vertices();
     let indices = mesh.indices();
-    let color = [0.70, 0.74, 0.80];
     let mut out = Vec::with_capacity(indices.len() * 3);
 
     for tri in indices {
@@ -2954,6 +2968,10 @@ fn compute_stock_bounds(
             let r = (*diameter * 0.5) as f32;
             let z0 = aabb.mins.z;
             ([cx - r, cy - r, z0], [cx + r, cy + r, z0 + *height as f32])
+        }
+        openmill_core::model::StockShape::Mesh { mesh } => {
+            let b = mesh.local_aabb();
+            ([b.mins.x, b.mins.y, b.mins.z], [b.maxs.x, b.maxs.y, b.maxs.z])
         }
     }
 }

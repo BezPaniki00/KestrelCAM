@@ -110,7 +110,13 @@ impl OpenMillApp {
                         .lettering
                         .loaded
                         .as_ref()
-                        .ok_or_else(|| anyhow::anyhow!("Wybierz font w panelu tekstu."))?,
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(tr(
+                                self.lang,
+                                "Wybierz font w panelu tekstu.",
+                                "Select a font in the text panel."
+                            ))
+                        })?,
                 )
             } else {
                 None
@@ -123,7 +129,18 @@ impl OpenMillApp {
 
     pub(super) fn plate_controls(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
+        let has_existing_plates = !self.job.vectors.plates.sheets.is_empty()
+            || !self.job.vectors.plates.templates.is_empty()
+            || !self.job.vectors.plates.variables.is_empty();
+        if !theme::should_show_setting(self.ui_mode, theme::UiMode::Advanced, has_existing_plates) {
+            return;
+        }
         ui.collapsing(tr(lang,"Tabliczki i arkusze","Plates and sheets"),|ui| {
+            ui.horizontal(|ui| {
+                theme::tier_badge(ui, theme::UiMode::Advanced, lang);
+                ui.weak(tr(lang, "Produkcja tabliczek seryjnych", "Serial plate production"))
+                    .on_hover_text(tooltips::tip_for("design_serial_plates", lang));
+            });
             let mut active=None;
             let doc=&self.job.vectors;
             if !doc.plates.sheets.is_empty() {
@@ -151,7 +168,10 @@ impl OpenMillApp {
                 if ui.button(label).clicked(){
                     let result=(||->Result<()>{
                         t.capacity()?;
-                        ensure!(exists || library.templates.len()<100,"Maximum 100 templates");
+                        ensure!(
+                            exists || library.templates.len()<100,
+                            tr(lang, "Maksymalnie 100 szablonów.", "Maximum 100 templates")
+                        );
                         library.templates.insert(t.name.clone(),t.clone());
                         Ok(())
                     })();

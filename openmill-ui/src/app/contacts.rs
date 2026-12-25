@@ -242,6 +242,11 @@ impl OpenMillApp {
         }
         if ui
             .small_button(tr(lang, "Pokaż w symulacji", "Show in simulation"))
+            .on_hover_text(tr(
+                lang,
+                "Przechodzi do zakładki Symulacja i NC i ustawia kursor dokładnie w miejscu kolizji.",
+                "Jumps to Simulation & NC and seeks directly to the collision point.",
+            ))
             .clicked()
         {
             self.focus_verified_contact();

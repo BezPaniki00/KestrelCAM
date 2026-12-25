@@ -28,6 +28,11 @@ impl OpenMillApp {
         ui.collapsing(
             tr(lang, "Przekształć zaznaczenie", "Transform selection"),
             |ui| {
+                ui.horizontal(|ui| {
+                    theme::tier_badge(ui, theme::UiMode::Standard, lang);
+                    ui.weak(tr(lang, "Transformacje 2D", "2D transforms"))
+                        .on_hover_text(tooltips::tip_for("design_gizmo", lang));
+                });
                 let input = &mut self.design.transform_input;
                 let fields = |ui: &mut egui::Ui, xy: &mut Point2| {
                     for (v, prefix) in xy.iter_mut().zip(["X ", "Y "]) {
@@ -120,7 +125,10 @@ impl OpenMillApp {
     fn transform_objects(&mut self) -> Result<()> {
         let doc = &self.job.vectors;
         let ids = &self.design.selected;
-        ensure!(!ids.is_empty(), "Choose objects");
+        ensure!(
+            !ids.is_empty(),
+            tr(self.lang, "Wybierz obiekty.", "Choose objects")
+        );
         let mut lo = [f64::INFINITY; 2];
         let mut hi = [f64::NEG_INFINITY; 2];
         let mut indices = vec![];
@@ -134,7 +142,11 @@ impl OpenMillApp {
                 doc.layers
                     .iter()
                     .any(|l| l.id == e.layer_id && l.visible && !l.locked),
-                "Hidden or locked layer"
+                tr(
+                    self.lang,
+                    "Warstwa jest ukryta lub zablokowana.",
+                    "Hidden or locked layer"
+                )
             );
             let (a, b) = entity_bounds(e, doc.tolerance_mm)?;
             for k in 0..2 {
@@ -143,7 +155,10 @@ impl OpenMillApp {
             }
             indices.push(i);
         }
-        ensure!(indices.len() == ids.len(), "Missing vector");
+        ensure!(
+            indices.len() == ids.len(),
+            tr(self.lang, "Brak wybranego wektora.", "Missing vector")
+        );
         let input = &self.design.transform_input;
         let [x, y] = input
             .centre
@@ -165,7 +180,11 @@ impl OpenMillApp {
                 let points = path.flatten(doc.tolerance_mm, next)?;
                 ensure!(
                     points.iter().flatten().all(|v| v.abs() <= 1e8),
-                    "Transformed drawing out of range"
+                    tr(
+                        self.lang,
+                        "Przekształcony rysunek wykracza poza zakres.",
+                        "Transformed drawing out of range"
+                    )
                 );
             }
             pending.push((index, next));

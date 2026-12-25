@@ -27,6 +27,10 @@ pub enum StockShape {
         /// Cylinder height [mm].
         height: f64,
     },
+    /// Arbitrary closed manifold mesh stock.
+    Mesh {
+        mesh: std::sync::Arc<TriMesh>,
+    },
 }
 
 // ── Workpiece model ───────────────────────────────────────────────────────────
@@ -117,10 +121,259 @@ impl WorkpieceModel {
 
     /// Model stock must be a valid closed solid after its position is applied.
     pub fn validate_stock(&self) -> anyhow::Result<()> {
-        if matches!(self.stock, StockShape::ImportedModel) {
-            crate::stock_grid::ValidatedSolid::from_mesh(&self.mesh)?;
+        match &self.stock {
+            StockShape::ImportedModel => {
+                crate::stock_grid::ValidatedSolid::from_mesh(&self.mesh)?;
+            }
+            StockShape::Mesh { mesh } => {
+                crate::stock_grid::ValidatedSolid::from_mesh(mesh)?;
+            }
+            _ => {}
         }
         Ok(())
+    }
+
+    /// Convert a cylindrical STEP B-rep face into a [`crate::feature::Feature`] (`FeatureKind::Hole`),
+    /// transforming its CAD analytical axis and origin through the current workpiece transform
+    /// (`position`, `rotation_deg`, `scale`) around `mesh_orig`'s AABB center.
+    ///
+    /// Returns `None` if the face is not a cylinder, lacks analytical metadata, or has
+    /// non-uniform radial scaling in the plane perpendicular to the cylinder axis.
+    pub fn step_face_to_hole_feature(
+        &self,
+        face_id: u32,
+        feature_id: u32,
+    ) -> Option<crate::feature::Feature> {
+        use parry3d::query::{Ray, RayCast};
+
+        let face = self.step_faces.iter().find(|f| f.id == face_id)?;
+        if face.surface != "Cylinder" || face.triangles.is_empty() {
+            return None;
+        }
+        let origin_orig = nalgebra::Point3::from(face.origin_mm?);
+        let axis_raw = Vector3::from(face.axis_or_normal?);
+        let radius_orig = face.radius_mm?;
+        if !radius_orig.is_finite() || radius_orig <= 0.0 || axis_raw.norm() <= 1e-9 {
+            return None;
+        }
+        let axis_orig = axis_raw.normalize();
+
+        let clean_scale = self.scale.map(|s| {
+            if s.is_finite() {
+                s.clamp(0.001, 1000.0)
+            } else {
+                1.0
+            }
+        });
+        let [sx, sy, sz] = clean_scale;
+
+        // Orthonormal basis (u, v) in the plane perpendicular to `axis_orig`.
+        let ref_vec = if axis_orig.z.abs() < 0.9 {
+            Vector3::z()
+        } else {
+            Vector3::x()
+        };
+        let u = axis_orig.cross(&ref_vec).normalize();
+        let v = axis_orig.cross(&u).normalize();
+        let su = Vector3::new(u.x * sx, u.y * sy, u.z * sz);
+        let sv = Vector3::new(v.x * sx, v.y * sy, v.z * sz);
+        let ru = su.norm();
+        let rv = sv.norm();
+        if !ru.is_finite()
+            || !rv.is_finite()
+            || ru <= 1e-6
+            || rv <= 1e-6
+            || (ru - rv).abs() > 1e-4 * ru.max(rv)
+            || su.dot(&sv).abs() > 1e-4 * ru * rv
+        {
+            return None;
+        }
+        let radial_scale = (ru + rv) * 0.5;
+
+        let orig_center = self.mesh_orig.local_aabb().center();
+        let center64 = Vector3::new(
+            orig_center.x as f64,
+            orig_center.y as f64,
+            orig_center.z as f64,
+        );
+        let rot = Rotation3::from_euler_angles(
+            self.rotation_deg[0].to_radians(),
+            self.rotation_deg[1].to_radians(),
+            self.rotation_deg[2].to_radians(),
+        );
+
+        let local_o = origin_orig.coords - center64;
+        let scaled_o = Vector3::new(local_o.x * sx, local_o.y * sy, local_o.z * sz);
+        let origin_world = nalgebra::Point3::from(center64 + rot * scaled_o + self.position);
+
+        let scaled_a = Vector3::new(axis_orig.x * sx, axis_orig.y * sy, axis_orig.z * sz);
+        if scaled_a.norm() <= 1e-9 {
+            return None;
+        }
+        let axis_dir = (rot * scaled_a).normalize();
+
+        let verts = self.mesh.vertices();
+        let tris = self.mesh.indices();
+        let mut s_min = f64::INFINITY;
+        let mut s_max = f64::NEG_INFINITY;
+        for t in face.triangles.clone() {
+            let Some(idx) = tris.get(t) else { continue };
+            for &vi in idx {
+                let Some(pt) = verts.get(vi as usize) else {
+                    continue;
+                };
+                let p = nalgebra::Point3::new(pt.x as f64, pt.y as f64, pt.z as f64);
+                let s = (p - origin_world).dot(&axis_dir);
+                s_min = s_min.min(s);
+                s_max = s_max.max(s);
+            }
+        }
+        if !s_min.is_finite() || !s_max.is_finite() {
+            return None;
+        }
+        let depth = s_max - s_min;
+        if depth <= 1e-5 {
+            return None;
+        }
+
+        let end_plus = origin_world + axis_dir * s_max;
+        let end_minus = origin_world + axis_dir * s_min;
+        let ray_plus = Ray::new(
+            PPoint::new(
+                (end_plus.x + axis_dir.x * 0.05) as f32,
+                (end_plus.y + axis_dir.y * 0.05) as f32,
+                (end_plus.z + axis_dir.z * 0.05) as f32,
+            ),
+            Vector3::new(axis_dir.x as f32, axis_dir.y as f32, axis_dir.z as f32),
+        );
+        let ray_minus = Ray::new(
+            PPoint::new(
+                (end_minus.x - axis_dir.x * 0.05) as f32,
+                (end_minus.y - axis_dir.y * 0.05) as f32,
+                (end_minus.z - axis_dir.z * 0.05) as f32,
+            ),
+            Vector3::new(-axis_dir.x as f32, -axis_dir.y as f32, -axis_dir.z as f32),
+        );
+        let blocked_plus = self.mesh.cast_local_ray(&ray_plus, f32::MAX, true).is_some();
+        let blocked_minus = self.mesh.cast_local_ray(&ray_minus, f32::MAX, true).is_some();
+        let choose_plus = match (blocked_plus, blocked_minus) {
+            (false, true) => true,
+            (true, false) => false,
+            _ => {
+                if axis_dir.z.abs() > 1e-6 {
+                    axis_dir.z > 0.0
+                } else {
+                    let c = self.aabb.center();
+                    let c64 = nalgebra::Point3::new(c.x as f64, c.y as f64, c.z as f64);
+                    (end_plus - c64).dot(&axis_dir) >= (end_minus - c64).dot(&(-axis_dir))
+                }
+            }
+        };
+        let (position, outward_axis) = if choose_plus {
+            (end_plus, axis_dir)
+        } else {
+            (end_minus, -axis_dir)
+        };
+        let diameter = 2.0 * radius_orig * radial_scale;
+        let label = format!(
+            "STEP Ø{:.2} × {:.1}mm hole @ ({:.1}, {:.1}, {:.1})",
+            diameter, depth, position.x, position.y, position.z
+        );
+        Some(crate::feature::Feature {
+            id: feature_id,
+            label,
+            kind: crate::feature::FeatureKind::Hole {
+                position,
+                axis: outward_axis,
+                diameter,
+                depth,
+            },
+        })
+    }
+
+    /// Detect inward-facing cylindrical holes from STEP B-rep faces in workpiece coordinates.
+    pub fn detect_step_holes(&self) -> Vec<crate::feature::Feature> {
+        let verts = self.mesh.vertices();
+        let tris = self.mesh.indices();
+        let mut features: Vec<crate::feature::Feature> = Vec::new();
+        let mut next_id = 1u32;
+
+        for face in &*self.step_faces {
+            if face.surface != "Cylinder" {
+                continue;
+            }
+            let Some(feat) = self.step_face_to_hole_feature(face.id, next_id) else {
+                continue;
+            };
+            let crate::feature::FeatureKind::Hole {
+                position,
+                axis,
+                diameter,
+                depth,
+            } = feat.kind
+            else {
+                continue;
+            };
+
+            let mut inward = 0usize;
+            let mut total = 0usize;
+            for t in face.triangles.clone() {
+                let Some(idx) = tris.get(t) else { continue };
+                let (Some(a), Some(b), Some(c)) = (
+                    verts.get(idx[0] as usize),
+                    verts.get(idx[1] as usize),
+                    verts.get(idx[2] as usize),
+                ) else {
+                    continue;
+                };
+                let p0 = Vector3::new(a.x as f64, a.y as f64, a.z as f64);
+                let p1 = Vector3::new(b.x as f64, b.y as f64, b.z as f64);
+                let p2 = Vector3::new(c.x as f64, c.y as f64, c.z as f64);
+                let n = (p1 - p0).cross(&(p2 - p0));
+                if n.norm() <= 1e-10 {
+                    continue;
+                }
+                let tc = (p0 + p1 + p2) / 3.0;
+                let offset = tc - position.coords;
+                let radial = offset - axis * offset.dot(&axis);
+                if radial.norm() <= 1e-8 {
+                    continue;
+                }
+                total += 1;
+                if n.dot(&radial) < 0.0 {
+                    inward += 1;
+                }
+            }
+            if total == 0 || inward * 2 <= total {
+                continue;
+            }
+
+            // Merge split coaxial half-cylinder faces representing the same hole.
+            let duplicate = features.iter().any(|existing| {
+                let crate::feature::FeatureKind::Hole {
+                    position: ep,
+                    axis: ea,
+                    diameter: ed,
+                    depth: edep,
+                } = existing.kind
+                else {
+                    return false;
+                };
+                if (ed - diameter).abs() > 1e-2 || ea.dot(&axis).abs() < 0.999 {
+                    return false;
+                }
+                let delta = position - ep;
+                let perp = delta - ea * delta.dot(&ea);
+                perp.norm() < 1e-2 && (edep - depth).abs() < 1e-1
+            });
+            if duplicate {
+                continue;
+            }
+
+            features.push(feat);
+            next_id += 1;
+        }
+        features
     }
     /// Build from a pre-constructed mesh and stock. AABB is computed from
     /// the mesh automatically. The imported mesh is stored both as the
@@ -259,6 +512,7 @@ impl WorkpieceModel {
                     PPoint::new(cx + r, cy + r, z_max),
                 )
             }
+            StockShape::Mesh { mesh } => *mesh.local_aabb(),
         }
     }
 }
@@ -381,6 +635,10 @@ mod tests {
                 surface: "plane",
                 triangles: 0..1,
                 color_rgb: None,
+                area_mm2: None,
+                axis_or_normal: None,
+                origin_mm: None,
+                radius_mm: None,
             },
             crate::import::step::StepFace {
                 id: 2,
@@ -388,6 +646,10 @@ mod tests {
                 surface: "plane",
                 triangles: 1..2,
                 color_rgb: None,
+                area_mm2: None,
+                axis_or_normal: None,
+                origin_mm: None,
+                radius_mm: None,
             },
         ]
         .into();
@@ -400,5 +662,75 @@ mod tests {
         model.set_transform_full(Vector3::new(5.0, 0.0, 0.0), [0.0; 3], [1.0; 3]);
         let b1_moved = model.step_solid_aabb(1).unwrap();
         assert!((b1_moved.mins.x - 5.0).abs() < 1e-3 && (b1_moved.maxs.x - 15.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn step_face_to_hole_feature_transforms_and_rejects_non_uniform_radial_scale() {
+        // Vertical cylinder centred at (5, 5), z=[0..10], r=3, inward-facing normals.
+        let seg = 16usize;
+        let r = 3.0f32;
+        let mut verts = Vec::new();
+        for z in [0.0f32, 10.0f32] {
+            for i in 0..seg {
+                let a = (i as f32) / (seg as f32) * std::f32::consts::TAU;
+                verts.push(PPoint::new(5.0 + r * a.cos(), 5.0 + r * a.sin(), z));
+            }
+        }
+        let mut tris = Vec::new();
+        for i in 0..seg {
+            let next = (i + 1) % seg;
+            let b0 = i as u32;
+            let b1 = next as u32;
+            let t0 = (seg + i) as u32;
+            let t1 = (seg + next) as u32;
+            tris.push([t0, b1, b0]);
+            tris.push([t0, t1, b1]);
+        }
+        let mut model = WorkpieceModel::new(
+            TriMesh::new(verts, tris),
+            StockShape::BoundingBox {
+                margin: Vector3::zeros(),
+            },
+        );
+        model.step_faces = vec![crate::import::step::StepFace {
+            id: 7,
+            solid: Some(1),
+            surface: "Cylinder",
+            color_rgb: None,
+            triangles: 0..model.mesh.indices().len(),
+            area_mm2: Some(2.0 * std::f64::consts::PI * 3.0 * 10.0),
+            axis_or_normal: Some([0.0, 0.0, 1.0]),
+            origin_mm: Some([5.0, 5.0, 0.0]),
+            radius_mm: Some(3.0),
+        }]
+        .into();
+
+        // Uniform XY scale (2.0, 2.0, 1.5) + translate (10, -5, 4) -> diameter=12, depth=15
+        model.set_transform_full(
+            Vector3::new(10.0, -5.0, 4.0),
+            [0.0, 0.0, 0.0],
+            [2.0, 2.0, 1.5],
+        );
+        let holes = model.detect_step_holes();
+        assert_eq!(holes.len(), 1);
+        match holes[0].kind {
+            crate::feature::FeatureKind::Hole {
+                position,
+                axis,
+                diameter,
+                depth,
+            } => {
+                assert!((diameter - 12.0).abs() < 1e-3, "diameter={diameter}");
+                assert!((depth - 15.0).abs() < 1e-3, "depth={depth}");
+                assert!((axis.z - 1.0).abs() < 1e-4, "axis={axis:?}");
+                assert!((position.x - 15.0).abs() < 1e-3, "pos.x={}", position.x);
+                assert!((position.y - 0.0).abs() < 1e-3, "pos.y={}", position.y);
+            }
+            _ => panic!("expected Hole feature"),
+        }
+
+        // Non-uniform XY scale -> elliptical bore -> rejected
+        model.set_transform_full(Vector3::zeros(), [0.0, 0.0, 0.0], [2.0, 1.0, 1.0]);
+        assert!(model.step_face_to_hole_feature(7, 1).is_none());
     }
 }

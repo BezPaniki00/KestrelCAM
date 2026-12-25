@@ -345,6 +345,113 @@ impl ToolLibraryDocument {
         Ok(tools)
     }
 
+    /// Resolve every project tool with a matching [`ToolLink::tool_uid`] for
+    /// `job.machine` (matching `name`, `id`, or `stable_id()`) and `job.material_id`,
+    /// remapping `Operation::tool_id` when `T`-numbers change.
+    ///
+    /// Rejects duplicate `T`-number collisions before mutating `job` and
+    /// preserves custom operation `feed_rate` / `plunge_rate` / `spindle_speed`
+    /// overrides.
+    pub fn apply_to_job(&self, job: &mut crate::Job) -> Result<usize> {
+        self.validate()?;
+        let stable_id = job.machine.stable_id();
+        let machine_keys = [
+            job.machine.name.trim(),
+            job.machine.id.trim(),
+            stable_id.as_str(),
+        ];
+        let pick_machine_id = |uid: &str| -> Option<&str> {
+            machine_keys.iter().copied().find(|key| {
+                !key.is_empty()
+                    && self
+                        .assignments
+                        .iter()
+                        .any(|a| a.machine_id == *key && a.tool_uid == uid)
+            })
+        };
+        let material_id = job.material_id.as_deref().unwrap_or("");
+
+        let mut next_tools = Vec::with_capacity(job.tools.len());
+        let mut t_remap: HashMap<u32, u32> = HashMap::new();
+        let mut updated = 0usize;
+
+        for tool in &job.tools {
+            if let Some(link) = &tool.library {
+                if let Some(machine_id) = pick_machine_id(&link.tool_uid) {
+                    let resolved =
+                        self.resolve_validated(&link.tool_uid, material_id, machine_id)?;
+                    if resolved.tool.id != tool.id {
+                        ensure!(
+                            t_remap.insert(tool.id, resolved.tool.id).is_none(),
+                            "Ambiguous T{} remap in job tools",
+                            tool.id
+                        );
+                    }
+                    next_tools.push(resolved.tool);
+                    updated += 1;
+                    continue;
+                }
+            }
+            next_tools.push(tool.clone());
+        }
+
+        let mut seen_t = HashSet::new();
+        let mut seen_uid = HashSet::new();
+        for tool in &next_tools {
+            ensure!(
+                seen_t.insert(tool.id),
+                "Duplicate T{} collision when applying tool library for machine '{}'",
+                tool.id,
+                job.machine.name
+            );
+            if let Some(link) = &tool.library {
+                ensure!(
+                    seen_uid.insert(link.tool_uid.as_str()),
+                    "Duplicate tool_uid '{}' in job tools",
+                    link.tool_uid
+                );
+            }
+        }
+
+        let mut next_ops = job.operations.clone();
+        if !t_remap.is_empty() {
+            for op in &mut next_ops {
+                if let Some(&new_id) = t_remap.get(&op.tool_id) {
+                    op.tool_id = new_id;
+                }
+                for ptr in [
+                    "/flat_bottom/clearing/tool_id",
+                    "/surface_projection/finish/tool_id",
+                ] {
+                    if let Some(val) = op.params.pointer_mut(ptr) {
+                        if let Some(old_id) = val.as_u64().and_then(|v| u32::try_from(v).ok()) {
+                            if let Some(&new_id) = t_remap.get(&old_id) {
+                                *val = serde_json::json!(new_id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut next_travel = job.machine_travel_reference.clone();
+        if !t_remap.is_empty() {
+            if let Some(ref mut travel) = next_travel {
+                let mut remapped = std::collections::BTreeMap::new();
+                for (&old_id, &z) in &travel.tool_machine_z {
+                    let target_id = t_remap.get(&old_id).copied().unwrap_or(old_id);
+                    remapped.insert(target_id, z);
+                }
+                travel.tool_machine_z = remapped;
+            }
+        }
+
+        job.tools = next_tools;
+        job.operations = next_ops;
+        job.machine_travel_reference = next_travel;
+        Ok(updated)
+    }
+
     fn resolve_validated(
         &self,
         tool_uid: &str,
@@ -958,5 +1065,164 @@ mod tests {
             TOOL_LIBRARY_SCHEMA_VERSION + 1
         );
         assert!(ToolLibraryDocument::import_json(&future).is_err());
+    }
+
+    #[test]
+    fn apply_to_job_remaps_t_numbers_across_machines_preserves_overrides_and_rolls_back_on_conflict()
+    {
+        let def1 = ToolDefinition {
+            tool_uid: "em-6mm".into(),
+            name: "6mm End Mill".into(),
+            group: "End Mills".into(),
+            shape: ToolShape::FlatEnd {
+                diameter: 6.0,
+                flute_length: 18.0,
+            },
+            flutes: 3,
+            shank_diameter: 6.0,
+            overall_length: 50.0,
+            notes: String::new(),
+        };
+        let def2 = ToolDefinition {
+            tool_uid: "ball-4mm".into(),
+            name: "4mm Ball End".into(),
+            group: "Ball".into(),
+            shape: ToolShape::BallEnd {
+                diameter: 4.0,
+                flute_length: 12.0,
+            },
+            flutes: 2,
+            shank_diameter: 4.0,
+            overall_length: 45.0,
+            notes: String::new(),
+        };
+        let doc = ToolLibraryDocument {
+            schema_version: TOOL_LIBRARY_SCHEMA_VERSION,
+            tools: vec![def1, def2],
+            assemblies: Vec::new(),
+            cutting_data: vec![
+                CuttingData {
+                    tool_uid: "em-6mm".into(),
+                    material_id: "al-6061".into(),
+                    machine_id: None,
+                    spindle_rpm: 12000.0,
+                    feed_rate: 1500.0,
+                    plunge_rate: 400.0,
+                    step_down_mm: 2.0,
+                    stepover_ratio: 0.4,
+                    coolant: Coolant::Mist,
+                },
+                CuttingData {
+                    tool_uid: "em-6mm".into(),
+                    material_id: "al-6061".into(),
+                    machine_id: Some("router-b".into()),
+                    spindle_rpm: 18000.0,
+                    feed_rate: 2800.0,
+                    plunge_rate: 700.0,
+                    step_down_mm: 1.5,
+                    stepover_ratio: 0.35,
+                    coolant: Coolant::None,
+                },
+            ],
+            assignments: vec![
+                MachineToolAssignment {
+                    machine_id: "mill-a".into(),
+                    tool_uid: "em-6mm".into(),
+                    assembly_id: None,
+                    t_number: 1,
+                    tool_change_gcode: None,
+                },
+                MachineToolAssignment {
+                    machine_id: "mill-a".into(),
+                    tool_uid: "ball-4mm".into(),
+                    assembly_id: None,
+                    t_number: 2,
+                    tool_change_gcode: None,
+                },
+                MachineToolAssignment {
+                    machine_id: "router-b".into(),
+                    tool_uid: "em-6mm".into(),
+                    assembly_id: None,
+                    t_number: 11,
+                    tool_change_gcode: None,
+                },
+                MachineToolAssignment {
+                    machine_id: "router-b".into(),
+                    tool_uid: "ball-4mm".into(),
+                    assembly_id: None,
+                    t_number: 12,
+                    tool_change_gcode: None,
+                },
+            ],
+        };
+
+        let mut job = crate::Job {
+            material_id: Some("al-6061".into()),
+            tools: doc.assigned_tools("mill-a", Some("al-6061")).unwrap(),
+            ..crate::Job::default()
+        };
+        job.machine.name = "Router B".into();
+        job.machine.id = "router-b".into();
+        job.operations.push(crate::Operation {
+            id: "op-1".into(),
+            name: "Rough".into(),
+            tool_id: 1,
+            strategy: "Adaptive Clearing".into(),
+            params: serde_json::json!({}),
+            spindle_speed: 14000.0,
+            feed_rate: 999.0, // local custom override
+            plunge_rate: 222.0,
+            coolant: Coolant::Flood,
+            gcode_command: String::new(),
+            stock_to_leave: 0.2,
+            leads: Default::default(),
+            enabled: true,
+        });
+        job.operations.push(crate::Operation {
+            id: "op-2".into(),
+            name: "Finish".into(),
+            tool_id: 2,
+            strategy: "Outline V-Carve".into(),
+            params: serde_json::json!({"flat_bottom":{"clearing":{"tool_id":1}}}),
+            spindle_speed: 16000.0,
+            feed_rate: 777.0,
+            plunge_rate: 150.0,
+            coolant: Coolant::None,
+            gcode_command: String::new(),
+            stock_to_leave: 0.0,
+            leads: Default::default(),
+            enabled: true,
+        });
+
+        let updated = doc.apply_to_job(&mut job).unwrap();
+        assert_eq!(updated, 2);
+        assert_eq!(job.tools[0].id, 11);
+        assert_eq!(job.tools[1].id, 12);
+        assert_eq!(job.operations[0].tool_id, 11);
+        assert_eq!(job.operations[1].tool_id, 12);
+        assert_eq!(
+            job.operations[1].params.pointer("/flat_bottom/clearing/tool_id"),
+            Some(&serde_json::json!(11))
+        );
+        // Local operation feed/plunge overrides preserved
+        assert_eq!(job.operations[0].feed_rate, 999.0);
+        assert_eq!(job.operations[0].plunge_rate, 222.0);
+        assert_eq!(job.operations[1].feed_rate, 777.0);
+        // Resolved machine-specific cutting preset updated on tool
+        let preset_idx = job.tools[0].default_preset.unwrap();
+        assert_eq!(job.tools[0].presets[preset_idx].feed_rate, 2800.0);
+
+        // Collision rollback: add an unlinked project tool already sitting at T1 on mill-a
+        job.machine.name = "mill-a".into();
+        job.machine.id.clear();
+        job.tools.push(Tool::flat_end(1, "Unlinked T1", 3.0, 10.0));
+        let snapshot_before = job.state_snapshot().unwrap();
+        let err = doc.apply_to_job(&mut job).unwrap_err();
+        assert!(err.to_string().contains("T1"), "unexpected err: {err}");
+        assert_eq!(
+            job.state_snapshot().unwrap(),
+            snapshot_before,
+            "job must remain untouched on T-number collision"
+        );
     }
 }

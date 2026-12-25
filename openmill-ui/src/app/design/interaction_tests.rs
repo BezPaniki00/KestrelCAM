@@ -1137,6 +1137,10 @@ fn commands_step_tree_and_tool_library_ui_acceptance() {
             surface: "plane",
             triangles: 0..1,
             color_rgb: Some([220, 100, 30]),
+            area_mm2: None,
+            axis_or_normal: None,
+            origin_mm: None,
+            radius_mm: None,
         },
         openmill_core::import::step::StepFace {
             id: 2,
@@ -1144,6 +1148,10 @@ fn commands_step_tree_and_tool_library_ui_acceptance() {
             surface: "cylinder",
             triangles: 1..2,
             color_rgb: Some([60, 130, 220]),
+            area_mm2: None,
+            axis_or_normal: None,
+            origin_mm: None,
+            radius_mm: None,
         },
     ]
     .into();
@@ -1457,4 +1465,1223 @@ fn cumulative_simulation_preserves_prior_op_and_plays_all_sequentially() {
     assert!(app.sim_playing);
     assert_eq!(app.selected_op, Some(0));
     assert_eq!(app.next_enabled_sim_op(), Some(1));
+}
+
+// ── Headless egui helpers for R1–R4 acceptance tests ────────────────────────
+
+fn run_headless_frame(
+    ctx: &egui::Context,
+    size: [f32; 2],
+    events: Vec<Event>,
+    draw: impl FnMut(&egui::Context),
+) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size.into())),
+        events,
+        ..Default::default()
+    };
+    ctx.run(input, draw)
+}
+
+fn collect_text_positions(output: &egui::FullOutput) -> Vec<(String, Pos2)> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((
+                t.galley.text().replace('\n', " "),
+                t.pos + t.galley.size() * 0.5,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn collect_texts(output: &egui::FullOutput) -> Vec<String> {
+    collect_text_positions(output)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect()
+}
+
+fn click_pos(
+    ctx: &egui::Context,
+    size: [f32; 2],
+    pos: Pos2,
+    mut draw: impl FnMut(&egui::Context),
+) -> egui::FullOutput {
+    let _ = run_headless_frame(ctx, size, vec![Event::PointerMoved(pos)], &mut draw);
+    let _ = run_headless_frame(
+        ctx,
+        size,
+        vec![Event::PointerButton {
+            pos,
+            pressed: true,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::default(),
+        }],
+        &mut draw,
+    );
+    let _ = run_headless_frame(
+        ctx,
+        size,
+        vec![Event::PointerButton {
+            pos,
+            pressed: false,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::default(),
+        }],
+        &mut draw,
+    );
+    run_headless_frame(ctx, size, vec![], &mut draw)
+}
+
+fn click_label(
+    ctx: &egui::Context,
+    size: [f32; 2],
+    label: &str,
+    mut draw: impl FnMut(&egui::Context),
+) -> egui::FullOutput {
+    let _ = run_headless_frame(ctx, size, vec![], &mut draw);
+    let out = run_headless_frame(ctx, size, vec![], &mut draw);
+    let texts = collect_text_positions(&out);
+    let pos = texts
+        .iter()
+        .find(|(t, _)| t == label || t.contains(label))
+        .unwrap_or_else(|| {
+            panic!(
+                "Expected UI label matching {label:?}; got {:?}",
+                texts.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
+            )
+        })
+        .1;
+    click_pos(ctx, size, pos, draw)
+}
+
+fn hover_label(
+    ctx: &egui::Context,
+    size: [f32; 2],
+    label: &str,
+    mut draw: impl FnMut(&egui::Context),
+) -> Vec<String> {
+    let out = run_headless_frame(ctx, size, vec![], &mut draw);
+    let texts = collect_text_positions(&out);
+    let pos = texts
+        .iter()
+        .find(|(t, _)| t == label || t.contains(label))
+        .unwrap_or_else(|| {
+            panic!(
+                "Missing hover target {label:?}; got {:?}",
+                texts.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
+            )
+        })
+        .1;
+    // egui requires strictly monotonic timestamps on an already-used Context.
+    let base_t = ctx.input(|i| i.time);
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size.into())),
+        events: vec![Event::PointerMoved(pos)],
+        time: Some(base_t + 0.05),
+        ..Default::default()
+    };
+    let _ = ctx.run(input.clone(), &mut draw);
+    input.events.clear();
+    input.time = Some(base_t + 1.6);
+    let out = ctx.run(input, &mut draw);
+    collect_texts(&out)
+}
+
+#[test]
+fn r2_strategy_picker_and_settings_visibility_across_tiers() {
+    use theme::{Lang, UiMode};
+
+    let strategy_btn_label = |s: &'static str| -> &'static str {
+        if s == "Projected V-Carve" {
+            "Raster V-Carve · 2D / 3D"
+        } else {
+            s
+        }
+    };
+    let four_axis = ["4+1 Indexed", "Simultaneous 4-Axis"];
+    let five_axis = [
+        "3+2 Indexed",
+        "Surface Normal 5-Axis",
+        "Swarf 5-Axis",
+        "Geodesic Parallel",
+        "5-Axis Pencil Tracing",
+        "Simultaneous 5-Axis Roughing",
+    ];
+
+    // 1. Strategy picker modal filtering across Standard (23), Advanced (25), Expert (31).
+    for (mode, expected_count) in [
+        (UiMode::Standard, 23usize),
+        (UiMode::Advanced, 25usize),
+        (UiMode::Expert, 31usize),
+    ] {
+        let mut app = OpenMillApp::initial_state(None, None);
+        app.ui_mode = mode;
+        app.lang = Lang::Pl;
+        app.show_add_op_modal = true;
+        let ctx = egui::Context::default();
+        let _ = run_headless_frame(&ctx, [1200.0, 900.0], vec![], |ctx| {
+            app.show_strategy_picker_modal(ctx);
+        });
+        let out = run_headless_frame(&ctx, [1200.0, 900.0], vec![], |ctx| {
+            app.show_strategy_picker_modal(ctx);
+        });
+        let texts = collect_texts(&out);
+        let visible_strategies: Vec<&str> = crate::app::STRATEGIES
+            .iter()
+            .copied()
+            .filter(|s| texts.iter().any(|t| t == strategy_btn_label(s)))
+            .collect();
+        assert_eq!(
+            visible_strategies.len(),
+            expected_count,
+            "mode={mode:?} visible={visible_strategies:?} all_texts={texts:?}"
+        );
+        for s in four_axis {
+            assert_eq!(
+                visible_strategies.contains(&s),
+                mode >= UiMode::Advanced,
+                "{s} visibility mismatch in {mode:?}"
+            );
+        }
+        for s in five_axis {
+            assert_eq!(
+                visible_strategies.contains(&s),
+                mode >= UiMode::Expert,
+                "{s} visibility mismatch in {mode:?}"
+            );
+        }
+    }
+
+    // 2. Tab & panel setting gating (default values) across Standard -> Advanced -> Expert.
+    let render_all_tabs = |mode: UiMode| -> Vec<String> {
+        let mut app = OpenMillApp::initial_state(None, None);
+        app.ui_mode = mode;
+        app.lang = Lang::Pl;
+        app.selected_tool = Some(0);
+        if app.machine_library.machines.is_empty() {
+            app.machine_library.machines.push(app.job.machine.clone());
+        }
+        let rect_id = app
+            .add_design_paths("Rect", vec![Path2::rectangle(0.0, 0.0, 20.0, 10.0).unwrap()])
+            .unwrap();
+        app.design.selected = vec![rect_id];
+        // Add a default Adaptive Clearing op + dummy toolpath so Manufacturing panel renders Tiling/E14.
+        app.add_operation_with_strategy("Adaptive Clearing");
+        app.toolpaths[0].push(Toolpath::new(1, OperationType::Contour, "Dummy"));
+
+        let ctx = egui::Context::default();
+        let mut all = Vec::new();
+        let size = [1400.0, 4200.0];
+
+        // Setup (expand Settings & STEP collapsing section)
+        let _ = click_label(&ctx, size, "Ustawienia CAM / STEP", |ctx| {
+            app.show_setup_workspace(ctx);
+        });
+        all.extend(collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_setup_workspace(ctx);
+        })));
+
+        // Design (expand 3D Relief + Import SVG/DXF collapsing sections)
+        let _ = click_label(&ctx, size, "Komponent reliefu 3D", |ctx| {
+            app.show_design_tab(ctx);
+        });
+        let _ = click_label(&ctx, size, "Import SVG / DXF", |ctx| {
+            app.show_design_tab(ctx);
+        });
+        all.extend(collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_design_tab(ctx);
+        })));
+
+        // Manufacturing (expand Mapowanie 3D / Walec (E14) when Advanced+)
+        if mode >= UiMode::Advanced {
+            let _ = click_label(&ctx, size, "Mapowanie 3D / Walec (E14)", |ctx| {
+                app.show_cam_workspace(ctx);
+            });
+        }
+        all.extend(collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_cam_workspace(ctx);
+        })));
+
+        // Machines & Tools
+        all.extend(collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_machine_tab(ctx);
+        })));
+        all.extend(collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_tools_tab(ctx);
+        })));
+        all
+    };
+
+    let has = |texts: &[String], needle: &str| texts.iter().any(|t| t.contains(needle));
+
+    let std_texts = render_all_tabs(UiMode::Standard);
+    // 3-axis & two-sided flip remain visible in Standard
+    assert!(has(&std_texts, "Obróbka dwustronna (Flip)"));
+    assert!(has(&std_texts, "Kostka W×D×H"));
+    assert!(has(&std_texts, "Maks. kąt opasania"));
+    // Advanced & Expert controls must be hidden in Standard
+    for hidden in [
+        "Siatka z pliku",
+        "Limity przejazdu G53",
+        "Napraw geometrię STEP",
+        "+ Indeks",
+        "Geometria maszyny",
+        "Nesting (wieloarkuszowy)",
+        "Tabliczki i arkusze",
+        "Import meblarski",
+        "Automatyzacja JSON (E15B)",
+        "Kafelkowanie (Tiling)",
+        "Owiń na walec",
+        "Rzut po normalnej 5-osiowej",
+        "Mapuj UV na model 3D",
+        "Własny G-code operacji",
+        "Głębokość i naddatki",
+        "Tryb wejścia w materiał",
+        "Transmisja CNC",
+        "Oś A (Przechył)",
+        "Oś C (Obrót)",
+        "Odsunięcie punktu obrotu",
+        "Eksport v1",
+        "Dane skrawania (materiał × maszyna)",
+    ] {
+        assert!(!has(&std_texts, hidden), "Standard must hide {hidden:?}");
+    }
+
+    let adv_texts = render_all_tabs(UiMode::Advanced);
+    for revealed_adv in [
+        "Siatka z pliku",
+        "Limity przejazdu G53",
+        "Napraw geometrię STEP",
+        "Nesting (wieloarkuszowy)",
+        "Tabliczki i arkusze",
+        "Import meblarski",
+        "Automatyzacja JSON (E15B)",
+        "Kafelkowanie (Tiling)",
+        "Owiń na walec",
+        "Głębokość i naddatki",
+        "Tryb wejścia w materiał",
+        "Transmisja CNC",
+        "Oś A (Przechył)",
+        "Eksport v1",
+        "Dane skrawania (materiał × maszyna)",
+        "Podziel na warstwy Z",
+        "Przeciągnięcie po 2 szynach",
+    ] {
+        assert!(has(&adv_texts, revealed_adv), "Advanced must reveal {revealed_adv:?}");
+    }
+    for still_hidden_exp in [
+        "+ Indeks",
+        "Geometria maszyny",
+        "Rzut po normalnej 5-osiowej",
+        "Mapuj UV na model 3D",
+        "Własny G-code operacji",
+        "Oś C (Obrót)",
+        "Odsunięcie punktu obrotu",
+        "Częściowy import",
+        "Spłaszcz niezerową wysokość DXF",
+    ] {
+        assert!(
+            !has(&adv_texts, still_hidden_exp),
+            "Advanced must still hide Expert control {still_hidden_exp:?}"
+        );
+    }
+
+    let exp_texts = render_all_tabs(UiMode::Expert);
+    for revealed_exp in [
+        "+ Indeks",
+        "Geometria maszyny",
+        "Rzut po normalnej 5-osiowej",
+        "Mapuj UV na model 3D",
+        "Własny G-code operacji",
+        "Oś C (Obrót)",
+        "Odsunięcie punktu obrotu",
+        "Częściowy import",
+        "Spłaszcz niezerową wysokość DXF",
+    ] {
+        assert!(has(&exp_texts, revealed_exp), "Expert must reveal {revealed_exp:?}");
+    }
+}
+
+#[test]
+fn r2_downgrade_to_standard_preserves_loaded_higher_tier_ops_and_settings() {
+    use theme::{Lang, UiMode};
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.lang = Lang::Pl;
+    app.ui_mode = UiMode::Expert;
+
+    // 1. Higher-tier operations: Simultaneous 4-Axis (Advanced), Swarf 5-Axis (Expert),
+    //    Adaptive Clearing with wall_stock_mm (Advanced), 2D Profile with raw gcode_command (Expert),
+    //    5-Axis Drilling with tilted hole axis (Expert).
+    app.add_operation_with_strategy("Simultaneous 4-Axis");
+    app.job.operations[0].name = "Rot4Axis".into();
+    app.add_operation_with_strategy("Swarf 5-Axis");
+    app.job.operations[1].name = "Swarf5Axis".into();
+
+    app.add_operation_with_strategy("Adaptive Clearing");
+    let mut ac: openmill_core::AdaptiveClearingParams =
+        openmill_core::decode_params(&app.job.operations[2].params).unwrap();
+    ac.wall_stock_mm = Some(0.35);
+    app.job.operations[2].params = serde_json::to_value(ac).unwrap();
+
+    app.add_operation_with_strategy("2D Profile");
+    app.job.operations[3].gcode_command = "G38.2 Z-5 F80".into();
+
+    app.add_operation_with_strategy("5-Axis Drilling");
+    let mut dr: openmill_core::DrillingParams =
+        openmill_core::decode_params(&app.job.operations[4].params).unwrap();
+    dr.holes.push(openmill_core::strategies::Hole {
+        position: nalgebra::Point3::new(5.0, 5.0, 10.0),
+        axis: nalgebra::Vector3::new(0.25, 0.0, 0.968),
+        depth: 6.0,
+    });
+    app.job.operations[4].params = serde_json::to_value(dr).unwrap();
+
+    // 2. Higher-tier settings with non-default values across Setup, Design, Machines, Tools.
+    app.job.fixtures.push(openmill_core::Fixture {
+        rotation_deg: [12.0, -8.0, 0.0],
+        ..openmill_core::Fixture::new_box("TiltedClamp", [8.0, 8.0, 6.0], [30.0, 0.0, 0.0])
+    });
+    app.selected_fixture = Some(0);
+    app.job.machine_travel_reference = Some(openmill_core::MachineTravelReference::default());
+    app.job.machine.geometry = openmill_core::MachineGeometry {
+        bodies: vec![openmill_core::MachineBody {
+            mount: openmill_core::MachineMount::SpindleHead,
+            solid: openmill_core::Fixture::new_box("Head", [20.0, 20.0, 20.0], [0.0, 0.0, 80.0]),
+            check_tool: true,
+            check_workpiece: false,
+        }],
+        pairs: Vec::new(),
+    };
+    app.job.add_setup(
+        "SideA",
+        openmill_core::WorkSide::Indexed,
+        "G56",
+        openmill_core::WorkOriginPreset::TopCenter,
+        None,
+    )
+    .unwrap();
+    app.job.stock = openmill_core::StockDef::MeshFile {
+        path: "cast_blank.stl".into(),
+    };
+    app.job.settings.step_import.heal_geometry = true;
+    app.design.import_options.allow_partial = true;
+    app.design.import_options.allow_flatten_elevation = true;
+    let img = openmill_core::RasterImage {
+        width: 4,
+        height: 4,
+        pixels: vec![0, 255, 255, 0].repeat(4),
+    };
+    app.design.source_image = Some(app.job.assets.insert(img).unwrap());
+    app.design.trace.fill_holes_pixels = 5;
+    app.job.tools[0].tool_change_gcode = Some("G43 H1".into());
+    app.selected_tool = Some(0);
+
+    // Now DOWNGRADE to Standard!
+    app.ui_mode = UiMode::Standard;
+
+    let ctx = egui::Context::default();
+    let size = [1400.0, 3200.0];
+    let has = |texts: &[String], needle: &str| texts.iter().any(|t| t.contains(needle));
+
+    // A. Strategy picker modal STILL hides 4/5-axis strategies when downgraded
+    app.show_add_op_modal = true;
+    let modal_texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_strategy_picker_modal(ctx);
+    }));
+    assert!(!has(&modal_texts, "Simultaneous 4-Axis"));
+    assert!(!has(&modal_texts, "Swarf 5-Axis"));
+    app.show_add_op_modal = false;
+
+    // B. CAM Operations Tree & Operation Inspector preserve higher-tier ops & settings
+    for (op_idx, expected_text) in [
+        (0usize, "Rot4Axis"),
+        (1usize, "Swarf5Axis"),
+        (2usize, "Głębokość i naddatki"),
+        (3usize, "Własny G-code operacji"),
+        (4usize, "Oś na zewnątrz"),
+    ] {
+        app.selected_op = Some(op_idx);
+        let cam_texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_cam_workspace(ctx);
+        }));
+        assert!(
+            has(&cam_texts, expected_text),
+            "op[{op_idx}] missing {expected_text:?} after downgrade; got {cam_texts:?}"
+        );
+        if op_idx <= 1 {
+            assert!(
+                has(&cam_texts, "zachowana do edycji") && (has(&cam_texts, "ZAAW") || has(&cam_texts, "EKSP")),
+                "op[{op_idx}] must show tier notice & badge in inspector"
+            );
+        }
+    }
+
+    // C. Setup preserves MeshFile, Indexed setup, G53, Machine geometry, Fixture tilt, STEP heal_geometry
+    let _ = click_label(&ctx, size, "Ustawienia CAM / STEP", |ctx| {
+        app.show_setup_workspace(ctx);
+    });
+    let setup_texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_setup_workspace(ctx);
+    }));
+    for needle in [
+        "cast_blank.stl",
+        "SideA",
+        "Limity przejazdu G53",
+        "Geometria maszyny",
+        "Pochylenie",
+        "Napraw geometrię STEP",
+    ] {
+        assert!(has(&setup_texts, needle), "Setup must preserve {needle:?} in Standard");
+    }
+
+    // D. Design preserves partial SVG/DXF, flatten elevation, and trace fill holes.
+    // Let background bitmap-trace preview settle first so layout height stabilizes before clicking "Import SVG / DXF".
+    let _ = run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_design_tab(ctx);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let _ = run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_design_tab(ctx);
+    });
+    let _ = click_label(&ctx, size, "Import SVG / DXF", |ctx| {
+        app.show_design_tab(ctx);
+    });
+    let design_texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_design_tab(ctx);
+    }));
+    for needle in [
+        "Częściowy import",
+        "Spłaszcz niezerową wysokość DXF",
+        "Wypełnij otwory do",
+    ] {
+        assert!(
+            has(&design_texts, needle),
+            "Design must preserve {needle:?} in Standard; got {design_texts:?}"
+        );
+    }
+
+    // E. Tools preserves tool_change_gcode
+    let tools_texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_tools_tab(ctx);
+    }));
+    assert!(has(&tools_texts, "Własny G-code wymiany narzędzia"));
+
+    // Verify underlying data was never stripped
+    assert_eq!(app.job.operations.len(), 5);
+    assert_eq!(app.job.operations[1].strategy, "Swarf 5-Axis");
+    assert!(matches!(app.job.stock, openmill_core::StockDef::MeshFile { .. }));
+    assert!(app.job.settings.step_import.heal_geometry);
+}
+
+#[test]
+fn r3_tier_palette_and_full_crate_forbidden_color_audit() {
+    fn rgb_to_hsv(c: egui::Color32) -> (f32, f32, f32) {
+        let r = c.r() as f32 / 255.0;
+        let g = c.g() as f32 / 255.0;
+        let b = c.b() as f32 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let d = max - min;
+        let s = if max <= 1e-6 { 0.0 } else { d / max };
+        let h = if d <= 1e-6 {
+            0.0
+        } else if (max - r).abs() <= 1e-6 {
+            60.0 * (((g - b) / d).rem_euclid(6.0))
+        } else if (max - g).abs() <= 1e-6 {
+            60.0 * ((b - r) / d + 2.0)
+        } else {
+            60.0 * ((r - g) / d + 4.0)
+        };
+        (h, s, max)
+    }
+
+    // 1. Category colors follow Gray / Yellow-Gold / Orange-Amber palette and are non-forbidden.
+    let std_c = theme::TIER_STANDARD_COLOR;
+    let adv_c = theme::TIER_ADVANCED_COLOR;
+    let exp_c = theme::TIER_EXPERT_COLOR;
+    assert_ne!(std_c, adv_c);
+    assert_ne!(adv_c, exp_c);
+    assert_ne!(std_c, exp_c);
+    for c in [
+        std_c,
+        theme::TIER_STANDARD_BG,
+        adv_c,
+        theme::TIER_ADVANCED_BG,
+        exp_c,
+        theme::TIER_EXPERT_BG,
+    ] {
+        assert!(!theme::is_forbidden_color32(c), "Forbidden tier color: {c:?}");
+    }
+    let (_, std_s, _) = rgb_to_hsv(std_c);
+    let (adv_h, adv_s, _) = rgb_to_hsv(adv_c);
+    let (exp_h, exp_s, _) = rgb_to_hsv(exp_c);
+    assert!(std_s < 0.20, "Standard tier must be neutral gray, got S={std_s}");
+    assert!((40.0..=55.0).contains(&adv_h) && adv_s > 0.60, "Advanced tier must be yellow/gold, got H={adv_h} S={adv_s}");
+    assert!((15.0..=35.0).contains(&exp_h) && exp_s > 0.60, "Expert tier must be orange/amber, got H={exp_h} S={exp_s}");
+
+    // 2. Full-crate recursive static color audit across ALL openmill-ui/src/**/*.{rs,wgsl}.
+    fn collect_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect_files(&path, out);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e == "rs" || e == "wgsl")
+            {
+                out.push(path);
+            }
+        }
+    }
+
+    let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_files(&src_root, &mut files);
+    files.sort();
+    assert!(files.len() >= 45, "Expected full openmill-ui/src scan, found {}", files.len());
+
+    let banned_named = [
+        concat!("Color32::", "GREEN"),
+        concat!("Color32::", "LIGHT_GREEN"),
+        concat!("Color32::", "DARK_GREEN"),
+        concat!("Color32::", "PURPLE"),
+        concat!("Color32::", "VIOLET"),
+        concat!("Color32::", "CYAN"),
+        concat!("Color32::", "TEAL"),
+    ];
+
+    let mut violations: Vec<String> = Vec::new();
+
+    for path in &files {
+        let rel = path.strip_prefix(&src_root).unwrap_or(path).display().to_string();
+        let raw = std::fs::read_to_string(path).unwrap();
+        let is_wgsl = path.extension().and_then(|e| e.to_str()) == Some("wgsl");
+        let is_theme_rs = rel.replace('\\', "/") == "app/theme.rs";
+        let is_this_test = rel.replace('\\', "/") == "app/design/interaction_tests.rs";
+
+        for (line_idx, raw_line) in raw.lines().enumerate() {
+            let line_no = line_idx + 1;
+            // Skip theme.rs #[cfg(test)] which explicitly asserts bad colors fail is_forbidden_ui_color.
+            if is_theme_rs && raw_line.trim_start().starts_with("#[cfg(test)]") {
+                break;
+            }
+            // Strip line comments so documentation words don't trigger.
+            let line = raw_line.split("//").next().unwrap_or("");
+            if line.trim().is_empty() {
+                continue;
+            }
+
+            // A. Named forbidden Color32 constants (skip self-check concat lines in interaction_tests).
+            if !is_this_test {
+                for tok in banned_named {
+                    if line.contains(tok) {
+                        violations.push(format!("{rel}:{line_no}: forbidden token {tok}"));
+                    }
+                }
+            }
+
+            // B. Color32::from_rgb(r, g, b) & Color32::from_rgba_{unmultiplied,premultiplied}(r, g, b, a)
+            for prefix in [
+                "Color32::from_rgb(",
+                "Color32::from_rgba_unmultiplied(",
+                "Color32::from_rgba_premultiplied(",
+            ] {
+                let mut rest = line;
+                while let Some(pos) = rest.find(prefix) {
+                    rest = &rest[pos + prefix.len()..];
+                    if let Some(end) = rest.find(')') {
+                        let inside = &rest[..end];
+                        let nums: Vec<f32> = inside
+                            .split(',')
+                            .take(3)
+                            .filter_map(|p| {
+                                p.trim()
+                                    .trim_end_matches("u8")
+                                    .parse::<u8>()
+                                    .ok()
+                                    .map(|v| v as f32 / 255.0)
+                            })
+                            .collect();
+                        if nums.len() == 3 && theme::is_forbidden_ui_color(nums[0], nums[1], nums[2]) {
+                            violations.push(format!("{rel}:{line_no}: forbidden {prefix}{inside})"));
+                        }
+                    }
+                }
+            }
+
+            // C. WGSL vec3<f32>(...) / vec3(...) in .wgsl or embedded shader strings (.rs)
+            let scan_vec3 = is_wgsl
+                || rel.contains("marching_cubes")
+                || line.contains("vec3<f32>(");
+            if scan_vec3 {
+                for prefix in ["vec3<f32>(", "vec3("] {
+                    let mut rest = line;
+                    while let Some(pos) = rest.find(prefix) {
+                        rest = &rest[pos + prefix.len()..];
+                        if let Some(end) = rest.find(')') {
+                            let inside = &rest[..end];
+                            let parts: Vec<&str> = inside.split(',').map(str::trim).collect();
+                            if parts.len() == 3 && parts.iter().all(|p| p.contains('.')) {
+                                if let (Ok(r), Ok(g), Ok(b)) = (
+                                    parts[0].parse::<f32>(),
+                                    parts[1].parse::<f32>(),
+                                    parts[2].parse::<f32>(),
+                                ) {
+                                    // Skip geometric unit/cube corners and normalized light/direction vectors.
+                                    let is_geom_vec = line.contains("normalize(")
+                                        || line.contains("corners")
+                                        || ((r == 0.0 || r == 1.0)
+                                            && (g == 0.0 || g == 1.0)
+                                            && (b == 0.0 || b == 1.0)
+                                            && !line.contains("color")
+                                            && !line.contains("albedo")
+                                            && !line.contains("palette"));
+                                    if !is_geom_vec
+                                        && (0.0..=1.0).contains(&r)
+                                        && (0.0..=1.0).contains(&g)
+                                        && (0.0..=1.0).contains(&b)
+                                        && theme::is_forbidden_ui_color(r, g, b)
+                                    {
+                                        violations.push(format!("{rel}:{line_no}: forbidden {prefix}{inside})"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // D. Rust [f32; 3] / [f32; 4] RGB float literals
+            if !is_wgsl {
+                let mut rest = line;
+                while let Some(open) = rest.find('[') {
+                    rest = &rest[open + 1..];
+                    if let Some(close) = rest.find(']') {
+                        let inside = &rest[..close];
+                        let parts: Vec<&str> = inside.split(',').map(str::trim).collect();
+                        if (parts.len() == 3 || parts.len() == 4)
+                            && parts.iter().all(|p| p.contains('.'))
+                        {
+                            let parsed: Vec<f32> = parts
+                                .iter()
+                                .filter_map(|p| p.trim_end_matches("f32").trim_end_matches("_f32").parse::<f32>().ok())
+                                .collect();
+                            if parsed.len() == parts.len()
+                                && parsed.iter().all(|v| (0.0..=1.0).contains(v))
+                            {
+                                let is_geom = (parsed[..3] == [0.0, 1.0, 0.0]
+                                    || line.trim_start().starts_with("axis:")
+                                    || line.trim_start().starts_with("normal:"))
+                                    && !line.contains("color")
+                                    && !line.contains("COLOR");
+                                if !is_geom && theme::is_forbidden_ui_color(parsed[0], parsed[1], parsed[2]) {
+                                    violations.push(format!("{rel}:{line_no}: forbidden float RGB [{inside}]"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // E. Integer [r, g, b] layer/theme colors on lines mentioning layer/color
+            if !is_wgsl && (line.contains("layer") || line.contains("color") || line.contains("Color")) {
+                let mut rest = line;
+                while let Some(open) = rest.find('[') {
+                    rest = &rest[open + 1..];
+                    if let Some(close) = rest.find(']') {
+                        let inside = &rest[..close];
+                        let parts: Vec<&str> = inside.split(',').map(str::trim).collect();
+                        if parts.len() == 3 && parts.iter().all(|p| !p.contains('.')) {
+                            if let (Ok(r), Ok(g), Ok(b)) = (
+                                parts[0].parse::<u8>(),
+                                parts[1].parse::<u8>(),
+                                parts[2].parse::<u8>(),
+                            ) {
+                                if theme::is_forbidden_ui_color(
+                                    r as f32 / 255.0,
+                                    g as f32 / 255.0,
+                                    b as f32 / 255.0,
+                                ) {
+                                    violations.push(format!("{rel}:{line_no}: forbidden RGB [{inside}]"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "Forbidden mint/green/turquoise/purple colors found in openmill-ui/src:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn r4_bilingual_pl_en_tooltips_and_header_language_switcher() {
+    use theme::{Lang, UiMode};
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.ui_mode = UiMode::Expert;
+    app.lang = Lang::Pl;
+    app.add_operation_with_strategy("2D Profile");
+    app.selected_op = Some(0);
+    // Add diverse ToolShape variants to verify bilingual tool parameter labels & tooltips.
+    app.job.tools.push(Tool {
+        id: 11,
+        name: "V90".into(),
+        shape: ToolShape::ChamferMill {
+            tip_diameter: 0.2,
+            diameter: 6.0,
+            taper_angle: 90.0,
+            flute_length: 12.0,
+        },
+        flutes: 2,
+        shank_diameter: 6.0,
+        overall_length: 45.0,
+        holder: None,
+        presets: vec![],
+        default_preset: None,
+        tool_change_gcode: None,
+        library: None,
+    });
+    app.job.tools.push(Tool {
+        id: 12,
+        name: "Drill5".into(),
+        shape: ToolShape::Drill {
+            diameter: 5.0,
+            point_angle: 118.0,
+            flute_length: 30.0,
+        },
+        flutes: 2,
+        shank_diameter: 5.0,
+        overall_length: 55.0,
+        holder: None,
+        presets: vec![],
+        default_preset: None,
+        tool_change_gcode: None,
+        library: None,
+    });
+    app.job.tools.push(Tool {
+        id: 13,
+        name: "Drag".into(),
+        shape: ToolShape::DiamondDrag {
+            included_angle_deg: 120.0,
+            tip_radius_mm: 0.1,
+            spring_preload_mm: 1.0,
+            flute_length: 10.0,
+        },
+        flutes: 1,
+        shank_diameter: 6.0,
+        overall_length: 50.0,
+        holder: None,
+        presets: vec![],
+        default_preset: None,
+        tool_change_gcode: None,
+        library: None,
+    });
+
+    let ctx = egui::Context::default();
+    let size = [1400.0, 1400.0];
+    let has = |texts: &[String], needle: &str| texts.iter().any(|t| t.contains(needle));
+
+    let collect_tab_texts = |app: &mut OpenMillApp| -> Vec<String> {
+        let mut all = Vec::new();
+        all.extend(collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_top_header(ctx);
+            app.show_setup_workspace(ctx);
+        })));
+        all.extend(collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_design_tab(ctx);
+        })));
+        all.extend(collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_cam_workspace(ctx);
+        })));
+        all.extend(collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_machine_tab(ctx);
+        })));
+        for t_idx in 0..app.job.tools.len() {
+            app.selected_tool = Some(t_idx);
+            all.extend(collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+                app.show_tools_tab(ctx);
+            })));
+        }
+        all
+    };
+
+    // 1. Verify Polish UI labels & tooltip hover in Lang::Pl
+    let pl_texts = collect_tab_texts(&mut app);
+    for pl_needle in [
+        "Materiał i półfabrykat",
+        "Rysunek wektorowy",
+        "Operacje CAM",
+        "Biblioteka maszyn",
+        "Biblioteka narzędzi",
+        "Ugięcie sprężyny:",
+        "Kąt wierzchołka:",
+        "Śr. wierzchołka:",
+    ] {
+        assert!(has(&pl_texts, pl_needle), "Missing PL UI label {pl_needle:?}");
+    }
+    let pl_hover = hover_label(&ctx, size, "Siatka z pliku", |ctx| {
+        app.show_setup_workspace(ctx);
+    });
+    assert!(
+        has(&pl_hover, "STL/3MF") && has(&pl_hover, "odlewu"),
+        "Expected Polish hover tooltip for Stock Mesh File, got {pl_hover:?}"
+    );
+
+    // 2. Click header language toggle button ("EN") -> switches to Lang::En
+    let _ = click_label(&ctx, size, "EN", |ctx| {
+        app.show_top_header(ctx);
+    });
+    assert_eq!(app.lang, Lang::En);
+
+    // 3. Re-render all tabs in Lang::En and verify labels & tooltips switched to English
+    let en_texts = collect_tab_texts(&mut app);
+    for en_needle in [
+        "Stock & material",
+        "Vector drawing",
+        "CAM operations",
+        "Machine library",
+        "Tool library",
+        "Spring preload:",
+        "Point angle:",
+        "Tip diameter:",
+    ] {
+        assert!(has(&en_texts, en_needle), "Missing EN UI label {en_needle:?}");
+    }
+    let en_hover = hover_label(&ctx, size, "Mesh File", |ctx| {
+        app.show_setup_workspace(ctx);
+    });
+    assert!(
+        has(&en_hover, "STL/3MF") && has(&en_hover, "watertight"),
+        "Expected English hover tooltip for Stock Mesh File, got {en_hover:?}"
+    );
+
+    // 4. Toggle back to Polish via header "PL" button
+    let _ = click_label(&ctx, size, "PL", |ctx| {
+        app.show_top_header(ctx);
+    });
+    assert_eq!(app.lang, Lang::Pl);
+}
+
+#[test]
+fn r1_two_rail_sweep_multi_and_slice_to_z_layers_ui() {
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.lang = theme::Lang::En;
+    app.ui_mode = theme::UiMode::Advanced;
+
+    // 2 drive rails + 2 cross-section vectors => 4 selected vectors (>= 3)
+    let r1 = app
+        .add_design_paths(
+            "Rail1",
+            vec![Path2::polyline(vec![[0.0, 0.0], [30.0, 0.0]], false).unwrap()],
+        )
+        .unwrap();
+    let r2 = app
+        .add_design_paths(
+            "Rail2",
+            vec![Path2::polyline(vec![[0.0, 20.0], [30.0, 20.0]], false).unwrap()],
+        )
+        .unwrap();
+    let cs1 = app
+        .add_design_paths(
+            "CrossA",
+            vec![Path2::polyline(vec![[0.0, 0.0], [5.0, 4.0], [10.0, 0.0]], false).unwrap()],
+        )
+        .unwrap();
+    let cs2 = app
+        .add_design_paths(
+            "CrossB",
+            vec![Path2::polyline(vec![[0.0, 0.0], [5.0, 8.0], [10.0, 0.0]], false).unwrap()],
+        )
+        .unwrap();
+    app.design.selected = vec![r1, r2, cs1, cs2];
+
+    let ctx = egui::Context::default();
+    let size = [1200.0, 1400.0];
+
+    // Open the 3D Relief Component collapsing section and click Two Rail Sweep
+    let _ = click_label(&ctx, size, "3D Relief Component", |ctx| {
+        app.show_design_tab(ctx);
+    });
+    let _ = click_label(&ctx, size, "Two Rail Sweep", |ctx| {
+        app.show_design_tab(ctx);
+    });
+    assert_eq!(app.job.relief.components.len(), 1);
+    assert_eq!(app.job.relief.components[0].name, "Two Rail Sweep");
+    let baked = app.job.relief.bake(&app.job.vectors, &app.job.assets).unwrap();
+    let (z_min, z_max) = baked.z_range();
+    assert!(
+        z_max - z_min > 4.0,
+        "Expected multi-cross-section sweep peak > 4 mm, got {z_min}..{z_max}"
+    );
+
+    // Slice to Z Layers into 2.5 mm slabs
+    app.design.relief_slice_thickness_mm = 2.5;
+    let _ = click_label(&ctx, size, "Slice to Z Layers", |ctx| {
+        app.show_design_tab(ctx);
+    });
+    assert!(
+        app.job.relief.components.len() >= 3,
+        "Expected >= 3 Z slices, got {}",
+        app.job.relief.components.len()
+    );
+    assert!(app.job.relief.components[0].name.starts_with("Slice Z1"));
+    assert!(app.log.iter().any(|l| l.contains("Relief slice #1/")));
+}
+
+#[test]
+fn r1_xy_arcs_all_controllers_cutting_data_and_mesh_stock_ui() {
+    use theme::{Lang, UiMode};
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.lang = Lang::En;
+    app.ui_mode = UiMode::Advanced;
+    let ctx = egui::Context::default();
+    let size = [1300.0, 1400.0];
+
+    // 1. Machine tab: xy_arcs checkbox is visible for Fanuc, Mach3, Mach4, Centroid (all 7 controllers).
+    for ctrl in ["Fanuc", "Mach3", "Mach4", "Centroid"] {
+        let mut m = app.job.machine.clone();
+        m.name = format!("Test {ctrl}");
+        m.post_processor = ctrl.into();
+        app.machine_library.machines = vec![m];
+        let out = run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_machine_tab(ctx);
+        });
+        let texts = collect_texts(&out);
+        assert!(
+            texts.iter().any(|t| t == "XY arcs G02/G03 (0.01 mm)"),
+            "{ctrl} missing XY arcs checkbox"
+        );
+    }
+    // Click XY arcs checkbox on Centroid machine and verify post_config.xy_arcs toggles true
+    let _ = click_label(&ctx, size, "XY arcs G02/G03 (0.01 mm)", |ctx| {
+        app.show_machine_tab(ctx);
+    });
+    assert!(app.machine_library.machines[0].post_config.xy_arcs);
+
+    // 2. Tools tab: ToolLibraryDocument E2 cutting data & per-machine T assignment UI
+    app.selected_tool = Some(0);
+    let _ = click_label(&ctx, size, "Material & Machine Cutting Data (E2)", |ctx| {
+        app.show_tools_tab(ctx);
+    });
+    let _ = click_label(&ctx, size, "Initialize E2 Data", |ctx| {
+        app.show_tools_tab(ctx);
+    });
+    assert!(app.tool_library_doc.is_some());
+    let _ = click_label(&ctx, size, "+ Add Rule (material × machine)", |ctx| {
+        app.show_tools_tab(ctx);
+    });
+    let _ = click_label(&ctx, size, "Apply to job", |ctx| {
+        app.show_tools_tab(ctx);
+    });
+    assert!(
+        app.log.iter().any(|l| l.contains("Applied E2 tool library to job")),
+        "Expected E2 apply log, got {:?}",
+        app.log
+    );
+
+    // 3. Setup tab: StockDef::MeshFile valid closed STL + explicit open mesh error display
+    let dir = tempfile::tempdir().unwrap();
+    let valid_stl = dir.path().join("stock_box.stl");
+    std::fs::write(
+        &valid_stl,
+        include_bytes!("../../../../openmill-core/tests/fixtures/box_mm.stl"),
+    )
+    .unwrap();
+    let (blob, mesh) = crate::import_task::load_stock_mesh_blob(&valid_stl).unwrap();
+    app.job.stock = StockDef::MeshFile {
+        path: valid_stl.to_string_lossy().into_owned(),
+    };
+    app.stock_blob = Some(blob);
+    app.stock_mesh = Some(mesh);
+    app.stock_mesh_error = None;
+
+    let ok_texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_setup_workspace(ctx);
+    }));
+    assert!(ok_texts.iter().any(|t| t.contains("stock_box.stl")));
+    assert!(ok_texts.iter().any(|t| t.contains("Δ")));
+
+    // Open / non-watertight STL must fail load_stock_mesh_blob and surface error in UI
+    let open_stl = dir.path().join("open.stl");
+    let open_mesh = parry3d::shape::TriMesh::new(
+        vec![
+            nalgebra::Point3::new(0.0, 0.0, 0.0),
+            nalgebra::Point3::new(10.0, 0.0, 0.0),
+            nalgebra::Point3::new(0.0, 10.0, 0.0),
+        ],
+        vec![[0, 1, 2]],
+    );
+    std::fs::write(&open_stl, crate::stl_export::mesh_to_binary_stl(&open_mesh).unwrap()).unwrap();
+    let err = match crate::import_task::load_stock_mesh_blob(&open_stl) {
+        Ok(_) => panic!("Open single-triangle STL must fail stock mesh validation"),
+        Err(e) => e,
+    };
+    app.stock_mesh_error = Some(format!("Stock mesh error: {err:#}"));
+    let err_texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_setup_workspace(ctx);
+    }));
+    assert!(err_texts.iter().any(|t| t.contains("Stock mesh error")));
+}
+
+#[test]
+fn r2_fluidnc_zero_pivot_offset_hides_expert_control_in_standard_mode() {
+    use theme::{Lang, UiMode};
+
+    let shipped_json: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../machines/fluidnc_3axis_router.json"))
+            .expect("valid JSON in fluidnc_3axis_router.json");
+    assert_eq!(shipped_json["name"], "FluidNC 3-Axis Router");
+    assert_eq!(
+        shipped_json["pivot_offset"],
+        serde_json::json!([0.0, 0.0, 0.0])
+    );
+
+    let mut fluidnc = openmill_core::kinematics::default_machines::default_trunnion_config();
+    fluidnc.name = "FluidNC 3-Axis Router".into();
+    fluidnc.post_processor = "FluidNC".into();
+    fluidnc.pivot_offset = nalgebra::Vector3::zeros();
+    assert_eq!(fluidnc.pivot_offset, nalgebra::Vector3::zeros());
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.ui_mode = UiMode::Standard;
+    app.machine_library.machines = vec![fluidnc.clone()];
+    let ctx = egui::Context::default();
+    let size = [1300.0, 1400.0];
+
+    for lang in [Lang::Pl, Lang::En] {
+        app.lang = lang;
+        let texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+            app.show_machine_tab(ctx);
+        }));
+        assert!(
+            texts.iter().any(|t| t.contains("FluidNC 3-Axis Router")),
+            "FluidNC card should render in {lang:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.contains("Odsunięcie punktu obrotu") || t.contains("Pivot Offset")),
+            "Zero pivot_offset must not leak Expert Pivot Offset in Standard mode ({lang:?}): {texts:?}"
+        );
+    }
+
+    // Standard default (0, 0, -50) also remains hidden in Standard mode.
+    app.lang = Lang::En;
+    app.machine_library.machines[0].pivot_offset = nalgebra::Vector3::new(0.0, 0.0, -50.0);
+    let default_neg50_texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_machine_tab(ctx);
+    }));
+    assert!(
+        !default_neg50_texts
+            .iter()
+            .any(|t| t.contains("Pivot Offset")),
+        "Default (0, 0, -50) pivot_offset must not show in Standard mode"
+    );
+
+    // Custom pivot_offset triggers downgrade preservation in Standard mode.
+    app.machine_library.machines[0].pivot_offset = nalgebra::Vector3::new(1.0, 0.0, -50.0);
+    let custom_texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_machine_tab(ctx);
+    }));
+    assert!(
+        custom_texts.iter().any(|t| t.contains("Pivot Offset")),
+        "Custom pivot_offset should remain visible in Standard mode via downgrade preservation"
+    );
+
+    // FluidNC [0, 0, 0] still shows Pivot Offset in Expert mode.
+    app.machine_library.machines[0] = fluidnc;
+    app.ui_mode = UiMode::Expert;
+    let expert_texts = collect_texts(&run_headless_frame(&ctx, size, vec![], |ctx| {
+        app.show_machine_tab(ctx);
+    }));
+    assert!(
+        expert_texts.iter().any(|t| t.contains("Pivot Offset")),
+        "Pivot Offset must be visible in Expert mode"
+    );
+}
+
+#[test]
+fn e2_initialize_links_tools_and_apply_to_job_remaps_t_number_and_op_tool_id() {
+    use theme::{Lang, UiMode};
+
+    let mut app = OpenMillApp::initial_state(None, None);
+    app.lang = Lang::En;
+    app.ui_mode = UiMode::Advanced;
+    assert_eq!(app.job.tools[0].id, 1);
+    assert!(app.job.tools[0].library.is_none());
+
+    let op: openmill_core::Operation = serde_json::from_value(serde_json::json!({
+        "name": "E2 Remap Op",
+        "tool_id": 1,
+        "strategy": "2D Profile",
+        "params": {},
+        "spindle_speed": 10000.0,
+        "enabled": true
+    }))
+    .unwrap();
+    app.job.operations.push(op);
+    app.selected_tool = Some(0);
+
+    let ctx = egui::Context::default();
+    let size = [1300.0, 1400.0];
+
+    let _ = click_label(&ctx, size, "Material & Machine Cutting Data (E2)", |ctx| {
+        app.show_tools_tab(ctx);
+    });
+    let _ = click_label(&ctx, size, "Initialize E2 Data", |ctx| {
+        app.show_tools_tab(ctx);
+    });
+
+    let doc = app
+        .tool_library_doc
+        .as_mut()
+        .expect("tool_library_doc initialized");
+    let link = app.job.tools[0]
+        .library
+        .as_ref()
+        .expect("Initialize E2 Data must link job.tools[0].library");
+    assert_eq!(link.tool_uid, "legacy-tool-1");
+
+    let active_machine = app.job.machine.name.clone();
+    let assign = doc
+        .assignments
+        .iter_mut()
+        .find(|a| a.tool_uid == "legacy-tool-1" && a.machine_id == active_machine)
+        .expect("assignment for active machine");
+    assign.t_number = 7;
+
+    let _ = click_label(&ctx, size, "Apply to job", |ctx| {
+        app.show_tools_tab(ctx);
+    });
+
+    assert_eq!(app.job.tools[0].id, 7);
+    assert_eq!(
+        app.job.tools[0]
+            .library
+            .as_ref()
+            .expect("tool stays linked")
+            .tool_uid,
+        "legacy-tool-1"
+    );
+    assert_eq!(app.job.operations[0].tool_id, 7);
+    assert!(
+        app.log
+            .iter()
+            .any(|l| l.contains("Applied E2 tool library to job")),
+        "Expected E2 apply log, got {:?}",
+        app.log
+    );
 }

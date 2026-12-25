@@ -125,15 +125,20 @@ impl<'a> StockSweep<'a> {
             low: aabb.mins.cast(),
             high: aabb.maxs.cast(),
         };
-        let raw = match model.stock {
+        let raw = match &model.stock {
             StockShape::ImportedModel => InitialShape::Mesh {
                 mesh: &model.mesh,
                 solid: ValidatedSolid::from_mesh(&model.mesh)
                     .context("Cannot classify imported stock")?,
             },
+            StockShape::Mesh { mesh } => InitialShape::Mesh {
+                mesh: mesh.as_ref(),
+                solid: ValidatedSolid::from_mesh(mesh)
+                    .context("Cannot classify mesh stock")?,
+            },
             StockShape::Cylinder { diameter, .. } => InitialShape::Cylinder {
                 center: aabb.center().cast(),
-                radius: diameter * 0.5,
+                radius: *diameter * 0.5,
             },
             _ => InitialShape::Box,
         };
@@ -942,5 +947,53 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.downcast_ref::<StockContact>().is_some());
+    }
+
+    #[test]
+    fn stock_sweep_supports_arbitrary_mesh_stock() {
+        let part_pts = vec![
+            Point3::new(0.0f32, 0.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(2.0, 4.0, 0.0),
+        ];
+        let part_tris = vec![[0u32, 1, 2]];
+        // Stock block [-6..6, -6..6, -20..0] — deep enough for shank contact at -16
+        let stock_pts = vec![
+            Point3::new(-6.0f32, -6.0, -20.0),
+            Point3::new(6.0, -6.0, -20.0),
+            Point3::new(6.0, 6.0, -20.0),
+            Point3::new(-6.0, 6.0, -20.0),
+            Point3::new(-6.0, -6.0, 0.0),
+            Point3::new(6.0, -6.0, 0.0),
+            Point3::new(6.0, 6.0, 0.0),
+            Point3::new(-6.0, 6.0, 0.0),
+        ];
+        let stock_tris = vec![
+            [0u32, 3, 2],
+            [0, 2, 1],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let stock_mesh = std::sync::Arc::new(TriMesh::new(stock_pts, stock_tris));
+        let model = WorkpieceModel::new(
+            TriMesh::new(part_pts, part_tris),
+            StockShape::Mesh { mesh: stock_mesh },
+        );
+        let mut machine = default_trunnion_config();
+        machine.pivot_offset = Vector3::zeros();
+        let table = TableTable::new(machine).unwrap();
+        let mut sweep = StockSweep::from_model(&model, Vector3::zeros()).unwrap();
+        let tool = drill(3., 12.);
+        let err = plunge(&table, &mut sweep, &tool, -16.).unwrap_err();
+        let hit = err.downcast_ref::<StockContact>().expect("StockContact");
+        assert_eq!(hit.part, AssemblyPart::Shank);
     }
 }

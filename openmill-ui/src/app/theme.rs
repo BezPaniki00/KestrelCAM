@@ -24,6 +24,14 @@ pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(243, 244, 246); // #F3F4F6
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 175); // #9CA3AF
 pub const INK_DARK: Color32 = Color32::from_rgb(18, 20, 24); // #121418
 
+// Category badge palette: Standard (slate gray), Advanced (warm gold), Expert (safety orange).
+pub const TIER_STANDARD_COLOR: Color32 = Color32::from_rgb(138, 146, 158); // #8A929E
+pub const TIER_STANDARD_BG: Color32 = Color32::from_rgb(64, 70, 80); // #404650
+pub const TIER_ADVANCED_COLOR: Color32 = Color32::from_rgb(250, 204, 21); // #FACC15
+pub const TIER_ADVANCED_BG: Color32 = Color32::from_rgb(88, 70, 18); // #584612
+pub const TIER_EXPERT_COLOR: Color32 = Color32::from_rgb(249, 115, 22); // #F97316
+pub const TIER_EXPERT_BG: Color32 = Color32::from_rgb(102, 46, 14); // #662E0E
+
 /// Live UI language setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
@@ -35,17 +43,17 @@ pub enum Lang {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(super) enum UiMode {
     #[default]
-    Beginner,
+    Standard,
     Advanced,
     Expert,
 }
 
 impl UiMode {
-    pub(super) const ALL: [Self; 3] = [Self::Beginner, Self::Advanced, Self::Expert];
+    pub(super) const ALL: [Self; 3] = [Self::Standard, Self::Advanced, Self::Expert];
 
     pub(super) fn label(self, lang: Lang) -> &'static str {
         match self {
-            Self::Beginner => tr(lang, "Początkujący", "Beginner"),
+            Self::Standard => tr(lang, "Standard", "Standard"),
             Self::Advanced => tr(lang, "Zaawansowany", "Advanced"),
             Self::Expert => tr(lang, "Ekspert", "Expert"),
         }
@@ -53,11 +61,166 @@ impl UiMode {
 
     pub(super) fn description(self, lang: Lang) -> &'static str {
         match self {
-            Self::Beginner => tr(lang, "Podstawowe narzędzia i automatyczne ustawienia", "Common tools and automatic settings"),
-            Self::Advanced => tr(lang, "Ręczna korekta i dodatkowe operacje", "Manual adjustments and additional operations"),
-            Self::Expert => tr(lang, "Pełny zestaw opcji i strategii CAM", "Full controls and CAM strategy list"),
+            Self::Standard => tr(
+                lang,
+                "Obróbka 3-osiowa i dwustronna (flip) oraz podstawowe ustawienia",
+                "3-axis and two-sided flip machining with essential settings",
+            ),
+            Self::Advanced => tr(
+                lang,
+                "Obróbka 4-osiowa symultaniczna i zaawansowane narzędzia CAM/CAD",
+                "Simultaneous 4-axis machining and advanced CAM/CAD tools",
+            ),
+            Self::Expert => tr(
+                lang,
+                "Obróbka 5-osiowa symultaniczna, geometria maszyny i opcje eksperckie",
+                "Simultaneous 5-axis machining, machine geometry and expert controls",
+            ),
         }
     }
+}
+
+#[inline]
+pub(super) fn tier_color(tier: UiMode) -> Color32 {
+    match tier {
+        UiMode::Standard => TIER_STANDARD_COLOR,
+        UiMode::Advanced => TIER_ADVANCED_COLOR,
+        UiMode::Expert => TIER_EXPERT_COLOR,
+    }
+}
+
+#[inline]
+pub(super) fn tier_bg(tier: UiMode) -> Color32 {
+    match tier {
+        UiMode::Standard => TIER_STANDARD_BG,
+        UiMode::Advanced => TIER_ADVANCED_BG,
+        UiMode::Expert => TIER_EXPERT_BG,
+    }
+}
+
+#[inline]
+pub(super) fn tier_short_tag(tier: UiMode, lang: Lang) -> &'static str {
+    match tier {
+        UiMode::Standard => "STD",
+        UiMode::Advanced => tr(lang, "ZAAW", "ADV"),
+        UiMode::Expert => tr(lang, "EKSP", "EXP"),
+    }
+}
+
+pub(super) fn tier_hover_hint(tier: UiMode, lang: Lang) -> &'static str {
+    match tier {
+        UiMode::Standard => tr(
+            lang,
+            "Kategoria: Standard (obróbka 3-osiowa i dwustronna flip)",
+            "Tier: Standard (3-axis & two-sided flip machining)",
+        ),
+        UiMode::Advanced => tr(
+            lang,
+            "Kategoria: Zaawansowany (obróbka 4-osiowa symultaniczna i zaawansowane opcje)",
+            "Tier: Advanced (simultaneous 4-axis & advanced CAM/CAD)",
+        ),
+        UiMode::Expert => tr(
+            lang,
+            "Kategoria: Ekspert (obróbka 5-osiowa, geometria maszyny i opcje eksperckie)",
+            "Tier: Expert (5-axis machining, machine geometry & expert overrides)",
+        ),
+    }
+}
+
+/// Renders a crisp colored tier indicator pill with a localized category tooltip.
+pub(super) fn tier_badge(ui: &mut egui::Ui, tier: UiMode, lang: Lang) -> egui::Response {
+    let fg = tier_color(tier);
+    let bg = tier_bg(tier);
+    let tag = tier_short_tag(tier, lang);
+    let resp = egui::Frame::none()
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, fg))
+        .rounding(Rounding::same(3.0))
+        .inner_margin(egui::Margin::symmetric(4.0, 1.0))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(tag).color(fg).size(10.0).strong());
+        })
+        .response;
+    resp.on_hover_text(tier_hover_hint(tier, lang))
+}
+
+/// Renders `[tier badge] + [label]` with a bilingual hover tooltip.
+pub(super) fn setting_label_with_tier(
+    ui: &mut egui::Ui,
+    tier: UiMode,
+    lang: Lang,
+    label: &str,
+    tip: &str,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        tier_badge(ui, tier, lang);
+        let resp = ui.label(label);
+        if tip.is_empty() {
+            resp
+        } else {
+            resp.on_hover_text(tip)
+        }
+    })
+    .inner
+}
+
+/// Maps each of the 31 CAM strategy identifiers to its visibility tier.
+#[allow(dead_code)]
+pub(super) fn strategy_tier(strategy: &str) -> UiMode {
+    match strategy {
+        "4+1 Indexed" | "Simultaneous 4-Axis" => UiMode::Advanced,
+        "3+2 Indexed"
+        | "Surface Normal 5-Axis"
+        | "Swarf 5-Axis"
+        | "Geodesic Parallel"
+        | "5-Axis Pencil Tracing"
+        | "Simultaneous 5-Axis Roughing" => UiMode::Expert,
+        _ => UiMode::Standard,
+    }
+}
+
+/// Visibility gate with downgrade preservation: higher-tier settings remain visible
+/// when a loaded project already holds a non-default value.
+#[inline]
+pub(super) fn should_show_setting(active: UiMode, tier: UiMode, has_existing_value: bool) -> bool {
+    active >= tier || has_existing_value
+}
+
+/// Returns `true` if the normalized `(r, g, b)` color falls into any forbidden hue band
+/// (mint, greenish, turquoise/teal, or purple/violet).
+#[allow(dead_code)]
+pub fn is_forbidden_ui_color(r: f32, g: f32, b: f32) -> bool {
+    let r = r.clamp(0.0, 1.0);
+    let g = g.clamp(0.0, 1.0);
+    let b = b.clamp(0.0, 1.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let v = max;
+    if v < 0.12 {
+        return false;
+    }
+    let d = max - min;
+    let s = if max <= 1e-6 { 0.0 } else { d / max };
+    let h = if d <= 1e-6 {
+        0.0
+    } else if (max - r).abs() <= 1e-6 {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if (max - g).abs() <= 1e-6 {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    let is_green_or_mint = (65.0..=165.0).contains(&h) && s >= 0.18;
+    let is_turquoise = (165.0..=198.0).contains(&h) && s >= 0.22;
+    let is_purple = (250.0..=335.0).contains(&h) && s >= 0.18;
+    is_green_or_mint || is_turquoise || is_purple
+}
+
+#[allow(dead_code)]
+#[inline]
+pub fn is_forbidden_color32(c: Color32) -> bool {
+    is_forbidden_ui_color(c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0)
 }
 
 /// Inline translation helper.
@@ -182,4 +345,177 @@ pub fn gold_button<'a>(text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
         .fill(ACCENT_YELLOW)
         .stroke(Stroke::new(1.0_f32, ACCENT_AMBER))
         .rounding(Rounding::same(5.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_mode_ordering_and_strategy_tiers() {
+        assert_eq!(UiMode::default(), UiMode::Standard);
+        assert!(UiMode::Standard < UiMode::Advanced);
+        assert!(UiMode::Advanced < UiMode::Expert);
+
+        assert!(should_show_setting(UiMode::Standard, UiMode::Standard, false));
+        assert!(!should_show_setting(UiMode::Standard, UiMode::Advanced, false));
+        assert!(should_show_setting(UiMode::Standard, UiMode::Advanced, true));
+        assert!(!should_show_setting(UiMode::Advanced, UiMode::Expert, false));
+        assert!(should_show_setting(UiMode::Advanced, UiMode::Expert, true));
+        assert!(should_show_setting(UiMode::Expert, UiMode::Expert, false));
+
+        let mut counts = [0usize; 3];
+        for s in super::super::STRATEGIES {
+            match strategy_tier(s) {
+                UiMode::Standard => counts[0] += 1,
+                UiMode::Advanced => counts[1] += 1,
+                UiMode::Expert => counts[2] += 1,
+            }
+        }
+        assert_eq!(counts, [23, 2, 6]);
+    }
+
+    #[test]
+    fn tier_colors_are_distinct_and_compliant() {
+        let colors = [
+            TIER_STANDARD_COLOR,
+            TIER_STANDARD_BG,
+            TIER_ADVANCED_COLOR,
+            TIER_ADVANCED_BG,
+            TIER_EXPERT_COLOR,
+            TIER_EXPERT_BG,
+        ];
+        for c in colors {
+            assert!(!is_forbidden_color32(c), "Forbidden tier color: {c:?}");
+        }
+        assert_ne!(TIER_STANDARD_COLOR, TIER_ADVANCED_COLOR);
+        assert_ne!(TIER_ADVANCED_COLOR, TIER_EXPERT_COLOR);
+        assert_ne!(TIER_STANDARD_COLOR, TIER_EXPERT_COLOR);
+    }
+
+    #[test]
+    fn is_forbidden_ui_color_rejects_mint_green_turquoise_purple_and_allows_palette() {
+        // Forbidden: green, mint, turquoise, purple
+        assert!(is_forbidden_ui_color(0.20, 0.80, 0.30));
+        assert!(is_forbidden_ui_color(0.55, 0.85, 0.45));
+        assert!(is_forbidden_ui_color(0.03, 0.81, 0.69));
+        assert!(is_forbidden_ui_color(0.21, 0.64, 0.79));
+        assert!(is_forbidden_ui_color(0.56, 0.38, 1.00));
+        assert!(is_forbidden_ui_color(0.75, 0.55, 0.95));
+
+        // Allowed: gray, gold/yellow, orange, red, steel blue
+        assert!(!is_forbidden_color32(BG_PANEL));
+        assert!(!is_forbidden_color32(ACCENT_ORANGE));
+        assert!(!is_forbidden_color32(ACCENT_YELLOW));
+        assert!(!is_forbidden_color32(ACCENT_DANGER));
+        assert!(!is_forbidden_ui_color(0.29, 0.58, 0.96));
+        assert!(!is_forbidden_ui_color(0.85, 0.87, 0.89));
+        assert!(!is_forbidden_ui_color(0.96, 0.73, 0.15));
+    }
+
+    #[test]
+    fn m3_files_have_zero_forbidden_color_literals() {
+        for slot in 0..8 {
+            let [r, g, b] = crate::viewport::plan_tool_color(slot);
+            assert!(
+                !is_forbidden_ui_color(r, g, b),
+                "plan_tool_color({slot}) produced forbidden color [{r}, {g}, {b}]"
+            );
+        }
+
+        let m3_sources: &[(&str, &str)] = &[
+            ("theme.rs", include_str!("theme.rs")),
+            ("menu.rs", include_str!("menu.rs")),
+            ("deviation.rs", include_str!("deviation.rs")),
+            ("fixtures.rs", include_str!("fixtures.rs")),
+            ("gizmo.rs", include_str!("gizmo.rs")),
+            ("viewcube.rs", include_str!("viewcube.rs")),
+            ("contacts.rs", include_str!("contacts.rs")),
+            ("projection_face.rs", include_str!("projection_face.rs")),
+            ("machine_geometry.rs", include_str!("machine_geometry.rs")),
+            ("smoke.rs", include_str!("smoke.rs")),
+            ("tooltips.rs", include_str!("tooltips.rs")),
+            ("viewport.rs", include_str!("../viewport.rs")),
+            ("marching_cubes.rs", include_str!("../marching_cubes.rs")),
+            ("voxel_render.wgsl", include_str!("../voxel_render.wgsl")),
+        ];
+
+        for (name, src) in m3_sources {
+            let body = if *name == "theme.rs" {
+                src.split("#[cfg(test)]").next().unwrap_or(src)
+            } else {
+                *src
+            };
+            for token in [
+                concat!("Color32::", "GREEN"),
+                concat!("Color32::", "LIGHT_GREEN"),
+                concat!("Color32::", "DARK_GREEN"),
+            ] {
+                assert!(!body.contains(token), "{name} contains forbidden {token}");
+            }
+            // Scan all literal `Color32::from_rgb(r, g, b)` calls.
+            let mut rest = body;
+            while let Some(pos) = rest.find("Color32::from_rgb(") {
+                rest = &rest[pos + "Color32::from_rgb(".len()..];
+                if let Some(end) = rest.find(')') {
+                    let inside = &rest[..end];
+                    let parts: Vec<f32> = inside
+                        .split(',')
+                        .filter_map(|p| p.trim().parse::<u8>().ok().map(|v| v as f32 / 255.0))
+                        .collect();
+                    if parts.len() == 3 {
+                        assert!(
+                            !is_forbidden_ui_color(parts[0], parts[1], parts[2]),
+                            "{name}: forbidden Color32::from_rgb({inside})"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Verify WGSL shader color palettes in voxel_render.wgsl and marching_cubes.rs.
+        let wgsl = include_str!("../voxel_render.wgsl");
+        for fn_name in ["fn operation_color", "fn deviation_color"] {
+            let start = wgsl.find(fn_name).unwrap();
+            let block = &wgsl[start..start + 600.min(wgsl.len() - start)];
+            let mut rest = block;
+            while let Some(pos) = rest.find("vec3(") {
+                rest = &rest[pos + 5..];
+                if let Some(end) = rest.find(')') {
+                    let inside = &rest[..end];
+                    let parts: Vec<f32> = inside
+                        .split(',')
+                        .filter_map(|p| p.trim().parse::<f32>().ok())
+                        .collect();
+                    if parts.len() == 3 {
+                        assert!(
+                            !is_forbidden_ui_color(parts[0], parts[1], parts[2]),
+                            "voxel_render.wgsl {fn_name}: forbidden vec3({inside})"
+                        );
+                    }
+                }
+            }
+        }
+
+        let mc = include_str!("../marching_cubes.rs");
+        let start = mc.find("fn op_color").unwrap();
+        let block = &mc[start..start + 900.min(mc.len() - start)];
+        let mut rest = block;
+        while let Some(pos) = rest.find("vec3<f32>(") {
+            rest = &rest[pos + "vec3<f32>(".len()..];
+            if let Some(end) = rest.find(')') {
+                let inside = &rest[..end];
+                let parts: Vec<f32> = inside
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<f32>().ok())
+                    .collect();
+                if parts.len() == 3 {
+                    assert!(
+                        !is_forbidden_ui_color(parts[0], parts[1], parts[2]),
+                        "marching_cubes.rs fn op_color: forbidden vec3<f32>({inside})"
+                    );
+                }
+            }
+        }
+    }
 }

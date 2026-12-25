@@ -1,5 +1,5 @@
-//! One-entry, exact-identity cache and non-blocking background builder for the
-//! immutable initial model stock mask.
+//! Bounded LRU cache and non-blocking background builder for the immutable
+//! initial model stock mask.
 use openmill_core::stock_grid::{GridSpec, InitialStockGrid, ValidatedSolid};
 use parry3d::shape::TriMesh;
 use std::sync::{
@@ -8,6 +8,11 @@ use std::sync::{
     Arc,
 };
 use std::thread::JoinHandle;
+
+/// Maximum number of cached voxel stock masks retained in memory.
+pub const MAX_ENTRIES: usize = 4;
+/// Maximum total byte footprint (voxel cells + mesh keys) retained by [`StockMaskCache`].
+pub const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(PartialEq, Eq)]
 struct MeshKey {
@@ -25,24 +30,54 @@ impl MeshKey {
             triangles: mesh.indices().to_vec(),
         }
     }
+
+    fn matches(&self, mesh: &TriMesh) -> bool {
+        self.triangles.as_slice() == mesh.indices()
+            && self.vertices.len() == mesh.vertices().len()
+            && self
+                .vertices
+                .iter()
+                .zip(mesh.vertices())
+                .all(|(k, p)| *k == [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+    }
+
+    fn byte_len(&self) -> usize {
+        (self.vertices.len().saturating_add(self.triangles.len()))
+            .saturating_mul(std::mem::size_of::<[u32; 3]>())
+    }
 }
 struct Entry {
     mesh: MeshKey,
     spec: GridSpec,
     cells: Arc<[u32]>,
+    bytes: usize,
 }
 #[derive(Default)]
 pub struct StockMaskCache {
-    entry: Option<Entry>,
+    /// Ordered from least-recently-used (`entries[0]`) to most-recently-used (`entries.last()`).
+    entries: Vec<Entry>,
+    total_bytes: usize,
 }
 impl StockMaskCache {
-    pub fn lookup(&self, mesh: &TriMesh, spec: GridSpec) -> Option<Arc<[u32]>> {
-        let entry = self.entry.as_ref()?;
-        if entry.spec == spec && entry.mesh == MeshKey::new(mesh) {
-            Some(entry.cells.clone())
-        } else {
-            None
-        }
+    #[allow(dead_code)]
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub fn lookup(&mut self, mesh: &TriMesh, spec: GridSpec) -> Option<Arc<[u32]>> {
+        let idx = self
+            .entries
+            .iter()
+            .position(|entry| entry.spec == spec && entry.mesh.matches(mesh))?;
+        let entry = self.entries.remove(idx);
+        let cells = entry.cells.clone();
+        self.entries.push(entry);
+        Some(cells)
     }
 
     pub fn insert(
@@ -55,10 +90,37 @@ impl StockMaskCache {
             cells.len() == spec.len(),
             "Cached model stock has incorrect dimensions"
         );
-        self.entry = Some(Entry {
-            mesh: MeshKey::new(mesh),
+        let mesh_key = MeshKey::new(mesh);
+        let entry_bytes = cells
+            .len()
+            .saturating_mul(std::mem::size_of::<u32>())
+            .saturating_add(mesh_key.byte_len());
+        if let Some(idx) = self
+            .entries
+            .iter()
+            .position(|entry| entry.spec == spec && entry.mesh == mesh_key)
+        {
+            let removed = self.entries.remove(idx);
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+        }
+        if entry_bytes > MAX_CACHE_BYTES {
+            self.entries.clear();
+            self.total_bytes = 0;
+            return Ok(());
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= MAX_ENTRIES
+                || self.total_bytes.saturating_add(entry_bytes) > MAX_CACHE_BYTES)
+        {
+            let evicted = self.entries.remove(0);
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
+        self.entries.push(Entry {
+            mesh: mesh_key,
             spec,
             cells,
+            bytes: entry_bytes,
         });
         Ok(())
     }
@@ -255,5 +317,89 @@ mod tests {
         };
         cancelled.join();
         assert!(matches!(res, StockMaskOutcome::Cancelled));
+    }
+
+    #[test]
+    fn lru_evicts_oldest_entry_past_max_entries_and_preserves_recently_used() {
+        let model = openmill_core::import_stl_reader(&mut std::io::Cursor::new(include_bytes!(
+            "../../openmill-core/tests/fixtures/box_mm.stl"
+        )))
+        .unwrap();
+        let mut cache = StockMaskCache::default();
+        let specs: Vec<GridSpec> = (0..5)
+            .map(|i| {
+                let x = i as f64;
+                GridSpec::new([x, 0., 0.], [x + 10., 20., 5.], [4, 4, 4]).unwrap()
+            })
+            .collect();
+        let mut masks: Vec<Arc<[u32]>> = Vec::new();
+        for (i, &spec) in specs.iter().take(4).enumerate() {
+            let mask: Arc<[u32]> = Arc::from(vec![i as u32; spec.len()]);
+            cache.insert(&model.mesh, spec, mask.clone()).unwrap();
+            masks.push(mask);
+        }
+        assert_eq!(cache.entry_count(), MAX_ENTRIES);
+
+        // Touch entry 0 so entry 1 becomes the least-recently-used entry.
+        let hit0 = cache.lookup(&model.mesh, specs[0]).unwrap();
+        assert!(Arc::ptr_eq(&hit0, &masks[0]));
+
+        let fifth: Arc<[u32]> = Arc::from(vec![99; specs[4].len()]);
+        cache.insert(&model.mesh, specs[4], fifth.clone()).unwrap();
+        assert_eq!(cache.entry_count(), MAX_ENTRIES);
+
+        assert!(cache.lookup(&model.mesh, specs[1]).is_none());
+        assert!(Arc::ptr_eq(&cache.lookup(&model.mesh, specs[0]).unwrap(), &masks[0]));
+        assert!(Arc::ptr_eq(&cache.lookup(&model.mesh, specs[2]).unwrap(), &masks[2]));
+        assert!(Arc::ptr_eq(&cache.lookup(&model.mesh, specs[3]).unwrap(), &masks[3]));
+        assert!(Arc::ptr_eq(&cache.lookup(&model.mesh, specs[4]).unwrap(), &fifth));
+    }
+
+    #[test]
+    fn byte_budget_evicts_lru_entries_and_tracks_exact_footprint() {
+        let model = openmill_core::import_stl_reader(&mut std::io::Cursor::new(include_bytes!(
+            "../../openmill-core/tests/fixtures/box_mm.stl"
+        )))
+        .unwrap();
+        let mesh_bytes = (model.mesh.vertices().len() + model.mesh.indices().len()) * 12;
+        let mut cache = StockMaskCache::default();
+
+        // Each 256^3 grid is 16_777_216 cells * 4 bytes = 64 MiB (+ mesh_bytes).
+        // 3 entries fit under 256 MiB; adding the 4th exceeds MAX_CACHE_BYTES
+        // and must evict the LRU entry even though 4 <= MAX_ENTRIES.
+        let specs: Vec<GridSpec> = (0..4)
+            .map(|i| {
+                let x = i as f64;
+                GridSpec::new([x, 0., 0.], [x + 10., 10., 10.], [256, 256, 256]).unwrap()
+            })
+            .collect();
+
+        let mut cells: Vec<Arc<[u32]>> = Vec::with_capacity(4);
+        for (i, &spec) in specs.iter().enumerate() {
+            let buf: Arc<[u32]> = Arc::from(vec![i as u32; spec.len()]);
+            cells.push(buf);
+        }
+
+        for i in 0..3 {
+            cache.insert(&model.mesh, specs[i], cells[i].clone()).unwrap();
+        }
+        assert_eq!(cache.entry_count(), 3);
+        assert_eq!(
+            cache.total_bytes(),
+            3 * (specs[0].len() * 4 + mesh_bytes)
+        );
+
+        // Inserting the 4th entry exceeds 256 MiB by 4 * mesh_bytes, evicting specs[0].
+        cache.insert(&model.mesh, specs[3], cells[3].clone()).unwrap();
+        assert_eq!(cache.entry_count(), 3);
+        assert!(cache.total_bytes() <= MAX_CACHE_BYTES);
+        assert_eq!(
+            cache.total_bytes(),
+            3 * (specs[0].len() * 4 + mesh_bytes)
+        );
+        assert!(cache.lookup(&model.mesh, specs[0]).is_none());
+        for i in 1..4 {
+            assert!(Arc::ptr_eq(&cache.lookup(&model.mesh, specs[i]).unwrap(), &cells[i]));
+        }
     }
 }

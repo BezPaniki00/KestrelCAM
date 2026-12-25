@@ -64,6 +64,10 @@ impl SeqNum {
 }
 
 impl PostProcessor for FanucPost {
+    fn supports_xy_arcs(&self) -> bool {
+        true
+    }
+
     fn linear_precision(&self, units: Units) -> usize {
         match units {
             Units::Metric => 4,

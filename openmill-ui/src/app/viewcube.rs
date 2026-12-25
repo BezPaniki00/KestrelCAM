@@ -224,7 +224,7 @@ pub fn show_viewcube(
     let tri_o = rect.left_bottom() + vec2(12.0, -10.0);
     for (axis, col) in [
         ([1.0, 0.0, 0.0], Color32::from_rgb(242, 76, 61)),
-        ([0.0, 1.0, 0.0], Color32::from_rgb(158, 210, 46)),
+        ([0.0, 1.0, 0.0], Color32::from_rgb(245, 185, 38)),
         ([0.0, 0.0, 1.0], Color32::from_rgb(82, 148, 245)),
     ] {
         let end = pos2(

@@ -11,6 +11,7 @@ struct Uniforms {
     dispatch_origin: vec4<u32>,
     sdf_min:         vec4<f32>,
     sdf_max:         vec4<f32>,
+    form_knots:      array<vec4<f32>, 8>,
 };
 
 struct ViewUniforms {
@@ -263,17 +264,17 @@ fn stock_albedo(p: vec3<f32>, n: vec3<f32>, kind: i32) -> vec3<f32> {
 
 fn operation_color(tag: u32) -> vec3<f32> {
     var colors = array<vec3<f32>, 6>(
-        vec3(0.82, 0.32, 0.085), vec3(0.84, 0.61, 0.10), vec3(0.34, 0.63, 0.68),
-        vec3(0.62, 0.39, 0.52), vec3(0.34, 0.57, 0.32), vec3(0.85, 0.46, 0.30),
+        vec3(0.88, 0.38, 0.10), vec3(0.92, 0.72, 0.12), vec3(0.28, 0.52, 0.86),
+        vec3(0.85, 0.46, 0.30), vec3(0.66, 0.69, 0.74), vec3(0.84, 0.24, 0.22),
     );
     return colors[(tag - 2u) % 6u];
 }
 
-// Blue marks excess, green is within tolerance and red marks overcut.
+// Blue marks excess, silver-gray is within tolerance and red marks overcut.
 fn deviation_color(d_mm: f32, tol_mm: f32) -> vec3<f32> {
     let abs_d = abs(d_mm);
     if (abs_d <= tol_mm) {
-        return vec3(0.20, 0.80, 0.30);
+        return vec3(0.82, 0.84, 0.86);
     }
     let t = clamp((abs_d - tol_mm) / max(tol_mm * 5.0, 0.01), 0.0, 1.0);
     if (d_mm > 0.0) {

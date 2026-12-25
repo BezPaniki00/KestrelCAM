@@ -27,19 +27,32 @@ impl Default for StrokeTools {
 impl OpenMillApp {
     pub(super) fn trim_at_pointer(&mut self, point: Point2) -> Result<()> {
         let ids = &self.design.selected;
-        ensure!(ids.len() >= 2, "Choose a target and a cutting object");
+        ensure!(
+            ids.len() >= 2,
+            tr(
+                self.lang,
+                "Wybierz obiekt docelowy i obiekt tnący.",
+                "Choose a target and a cutting object"
+            )
+        );
         let doc = &self.job.vectors;
         let i = doc
             .entities
             .iter()
             .position(|e| e.id == ids[0])
-            .ok_or_else(|| anyhow::anyhow!("Missing contour"))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!(tr(self.lang, "Brak wybranego konturu.", "Missing contour"))
+            })?;
         let e = &doc.entities[i];
         ensure!(
             doc.layers
                 .iter()
                 .any(|l| l.id == e.layer_id && l.visible && !l.locked),
-            "Layer is locked or hidden"
+            tr(
+                self.lang,
+                "Warstwa jest zablokowana lub ukryta.",
+                "Layer is locked or hidden"
+            )
         );
         let tol = doc.tolerance_mm;
         let mut hit = None;
@@ -87,6 +100,10 @@ impl OpenMillApp {
     pub(super) fn stroke_controls(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         ui.collapsing(tr(lang,"Przytnij lub wydłuż","Trim or extend"),|ui| {
+            ui.horizontal(|ui| {
+                theme::tier_badge(ui, theme::UiMode::Standard, lang);
+                ui.weak(tr(lang, "Edycja konturów", "Contour editing"));
+            });
             if ui.add_enabled(self.design.selected.len()>=2,egui::Button::new(tr(lang,"Przytnij kliknięciem","Click to trim"))).clicked() {
                 self.design.strokes.trimming=true;
                 self.design.edit_nodes=false;
@@ -115,11 +132,14 @@ impl OpenMillApp {
             });
         });
         ui.collapsing(tr(lang, "Tekstura wektorowa", "Vector texture"), |ui| {
-            ui.weak(tr(
-                lang,
-                "Odcinki zostaną przycięte do zaznaczonego obszaru z pominięciem otworów.",
-                "Strokes are clipped to the selected region, excluding holes.",
-            ));
+            ui.horizontal(|ui| {
+                theme::tier_badge(ui, theme::UiMode::Standard, lang);
+                ui.weak(tr(
+                    lang,
+                    "Odcinki zostaną przycięte do zaznaczonego obszaru z pominięciem otworów.",
+                    "Strokes are clipped to the selected region, excluding holes.",
+                ));
+            });
             let editable = self.active_layer_editable();
             let t = &mut self.design.strokes;
             ui.horizontal_wrapped(|ui| {
@@ -177,10 +197,12 @@ impl OpenMillApp {
                 .entities
                 .iter()
                 .find(|e| &e.id == id)
-                .ok_or_else(|| anyhow::anyhow!("Missing contour"))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!(tr(self.lang, "Brak wybranego konturu.", "Missing contour"))
+                })?;
             ensure!(
                 doc.layers.iter().any(|l| l.id == e.layer_id && l.visible),
-                "Hidden contour"
+                tr(self.lang, "Kontur znajduje się na ukrytej warstwie.", "Hidden contour")
             );
             for path in &e.paths {
                 copy.push(path.transformed(e.transform)?.extend_tangent(
@@ -199,7 +221,9 @@ impl OpenMillApp {
             .design
             .selected
             .split_last()
-            .ok_or_else(|| anyhow::anyhow!("Missing mask"))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!(tr(self.lang, "Brak obiektu tnącego.", "Missing mask"))
+            })?;
         let doc = &self.job.vectors;
         let region = doc.region(std::slice::from_ref(mask))?;
         let paths = doc

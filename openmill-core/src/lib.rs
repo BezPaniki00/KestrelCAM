@@ -1,13 +1,14 @@
 pub mod feature;
 pub mod geometry2d;
 pub use strategies::{
-    tool_tip_z_on_heightfield, FlatBottomParams, FlatClearingParams, FluteRampMode,
+    tool_tip_z_on_heightfield, analyze_relief_tool_residual, FlatBottomParams, FlatClearingParams, FluteRampMode,
     FluteRampType, Fluting, FlutingParams, InlayPart, LaserMode, LaserProcessParams,
     LaserStrategy, Moulding, MouldingParams, OutlineSurfaceProjection, OutlineVCarve,
     OutlineVCarveParams, PhotoVCarve, PhotoVCarveParams, Pocket2D, Pocket2DParams,
     Pocket2DPattern, PrismCarving, PrismCarvingParams, Profile2D, Profile2DParams,
-    Profile2DSource, ProfileSide, ReliefFinishing, ReliefFinishingParams, ReliefRoughing,
-    ReliefRoughingParams, ReliefRoughingPattern, TabConfig, VCarveInlay, VCarveInlayParams,
+    Profile2DSource, ProfileSide, ReliefFinishing, ReliefFinishingParams, ReliefResidualReport,
+    ReliefRoughing, ReliefRoughingParams, ReliefRoughingPattern, TabConfig, VCarveInlay,
+    VCarveInlayParams,
 };
 pub mod assets;
 pub mod cabinet;
@@ -57,8 +58,8 @@ pub use import::{
     StepSolid,
 };
 pub use job::{
-    Job, JobSettings, MachineTravelReference, MachiningSetup, Operation, ProjectDocument, StockDef,
-    WorkOriginPreset, WorkSide,
+    load_stock_mesh, load_stock_mesh_bytes, Job, JobSettings, MachineTravelReference,
+    MachiningSetup, Operation, ProjectDocument, StockDef, WorkOriginPreset, WorkSide,
 };
 pub use kinematics::{
     check_joint_dynamics, AxisLimits, ForwardKinematics, IkError, InverseKinematics,
@@ -135,3 +136,21 @@ pub use commands::{
     execute_command, parse_command_script_json, run_command_script, CommandBatchReport,
     CommandStepLog, DocumentCommand, ReliefTransformKind,
 };
+
+/// Encode a tightly packed RGBA8 buffer to a PNG file (reusing `image`, zero new deps).
+pub fn save_rgba_png(
+    path: &std::path::Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| anyhow::anyhow!("Invalid RGBA buffer size for {width}x{height} PNG"))?;
+    img.save_with_format(path, image::ImageFormat::Png)?;
+    Ok(())
+}

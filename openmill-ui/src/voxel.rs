@@ -38,6 +38,9 @@ pub struct VoxelUniforms {
     pub dispatch_origin: [u32; 4],
     pub sdf_min: [f32; 4],
     pub sdf_max: [f32; 4],
+    /// Up to 16 `(height_mm, radius_mm)` knots for `FormTool` (`shape_id == 7`),
+    /// packed two knots per `vec4`: `[h0, r0, h1, r1]`. Unused tail repeats the final knot.
+    pub form_knots: [[f32; 4]; 8],
 }
 
 impl VoxelUniforms {
@@ -64,7 +67,8 @@ impl VoxelUniforms {
         use openmill_core::ToolShape::*;
 
         let mut cutting_len = shape.flute_length() as f32;
-        let max_r = shape.diameter() as f32 * 0.5;
+        let mut max_r = shape.diameter() as f32 * 0.5;
+        self.form_knots = [[0.0; 4]; 8];
         let (tip_r, taper_tan, shape_id): (f32, f32, f32) = match *shape {
             BallEnd { .. } => (0.0, 0.0, 1.0),
             Drill { .. } => match shape.drill_point() {
@@ -108,6 +112,41 @@ impl VoxelUniforms {
             }
             Lollipop { neck_diameter, .. } => (neck_diameter as f32 * 0.5, 0., 5.),
             Dovetail { width, angle, .. } => (width as f32, angle.to_radians().tan() as f32, 6.),
+            DiamondDrag {
+                included_angle_deg,
+                tip_radius_mm,
+                flute_length,
+                ..
+            } => {
+                let half_angle = (included_angle_deg * 0.5).clamp(5.0, 85.0).to_radians();
+                max_r = shape.cutter_radius_at(flute_length) as f32;
+                (tip_radius_mm as f32, half_angle.tan() as f32, 2.0)
+            }
+            FormTool { ref profile, .. } => {
+                let mut knots: Vec<(f32, f32)> = if profile.len() <= 16 {
+                    profile.iter().map(|&(h, r)| (h as f32, r as f32)).collect()
+                } else {
+                    (0..16)
+                        .map(|i| {
+                            let idx = (i * (profile.len() - 1)) / 15;
+                            let (h, r) = profile[idx];
+                            (h as f32, r as f32)
+                        })
+                        .collect()
+                };
+                if knots.is_empty() {
+                    knots.push((0.0, max_r));
+                    knots.push((cutting_len, max_r));
+                }
+                let knot_count = knots.len().min(16);
+                let last_knot = knots[knot_count - 1];
+                for i in 0..8 {
+                    let k0 = knots.get(2 * i).copied().unwrap_or(last_knot);
+                    let k1 = knots.get(2 * i + 1).copied().unwrap_or(last_knot);
+                    self.form_knots[i] = [k0.0, k0.1, k1.0, k1.1];
+                }
+                (knot_count as f32, 0.0, 7.0)
+            }
             _ => (max_r, 0.0, 0.0),
         };
         self.tool_params = [max_r, cutting_len, tip_r, taper_tan];
@@ -277,6 +316,9 @@ impl VoxelVolume {
             tool_params:     vec4<f32>, // x = max_r, y = cut_len, z = tip_r, w = taper_tan
             op_info:         vec4<f32>, // x = operation ID, w = cutter shape
             dispatch_origin: vec4<u32>,
+            sdf_min:         vec4<f32>,
+            sdf_max:         vec4<f32>,
+            form_knots:      array<vec4<f32>, 8>,
         };
 
         @group(0) @binding(0) var voxels: texture_storage_3d<r32uint, write>;
@@ -373,6 +415,28 @@ impl VoxelVolume {
                     return sqrt(max(tip_r * tip_r - dh * dh, 0.0));
                 }
                 return clamp(r_tan + (h - h_tan) * taper, 0.0, max_r);
+            }
+            if (shape == 7u) {
+                // FormTool: piecewise-linear axisymmetric (height, radius) knots packed 2 per vec4.
+                let count = min(u32(max(tip_r, 0.0)), 16u);
+                if (count == 0u) { return max_r; }
+                let first_v = u.form_knots[0];
+                if (h <= first_v.x) { return max(first_v.y, 0.0); }
+                var prev_h = first_v.x;
+                var prev_r = first_v.y;
+                for (var k = 1u; k < 16u; k = k + 1u) {
+                    if (k >= count) { break; }
+                    let v = u.form_knots[k >> 1u];
+                    let kh = select(v.x, v.z, (k & 1u) == 1u);
+                    let kr = select(v.y, v.w, (k & 1u) == 1u);
+                    if (h <= kh) {
+                        let t = (h - prev_h) / max(kh - prev_h, 1e-6);
+                        return max(mix(prev_r, kr, t), 0.0);
+                    }
+                    prev_h = kh;
+                    prev_r = kr;
+                }
+                return max(prev_r, 0.0);
             }
             // Flat (shape == 0) or cone (shape == 2): linear taper
             // from tip_r at h=0 to (tip_r + cut_len * taper) at the
@@ -517,6 +581,35 @@ impl VoxelVolume {
                 let b0 = r_tan - h_tan * slope;
                 return quadratic_sweep(radial,rv,h,hv,vec3<f32>(-1.0,2.0*tip_r,0.0),height_range(h,hv,0.0,min(h_tan,length))) ||
                     quadratic_sweep(radial,rv,h,hv,vec3<f32>(slope*slope,2.0*b0*slope,b0*b0),height_range(h,hv,h_tan,length));
+            }
+            if (kind == 7u) {
+                let interval = height_range(h, hv, 0.0, length);
+                if (interval.high < interval.low) { return false; }
+                let N: i32 = 32;
+                var best_t = interval.low;
+                var best_gap = 1e9;
+                for (var i = 0; i <= N; i = i + 1) {
+                    let t = mix(interval.low, interval.high, f32(i) / f32(N));
+                    let g = bull_gap(radial, rv, h, hv, t);
+                    if (g < 0.0) { return true; }
+                    if (g < best_gap) {
+                        best_gap = g;
+                        best_t = t;
+                    }
+                }
+                let dt = (interval.high - interval.low) / f32(N);
+                var low = max(interval.low, best_t - dt);
+                var high = min(interval.high, best_t + dt);
+                for (var k = 0; k < 10; k = k + 1) {
+                    let a = (2.0 * low + high) / 3.0;
+                    let b = (low + 2.0 * high) / 3.0;
+                    if (bull_gap(radial, rv, h, hv, a) < bull_gap(radial, rv, h, hv, b)) {
+                        high = b;
+                    } else {
+                        low = a;
+                    }
+                }
+                return bull_gap(radial, rv, h, hv, (low + high) * 0.5) < 0.0;
             }
             if (quadratic_sweep(radial,rv,h,hv,cylinder,height_range(h,hv,u.tool_params.z,length))) { return true; }
             // A bull-nose radius is concave in axial height; radial distance

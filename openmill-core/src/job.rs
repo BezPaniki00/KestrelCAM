@@ -61,6 +61,9 @@ pub struct Job {
     /// Identity of the immutable imported source revision (independent of path).
     #[serde(default)]
     pub model_source_id: Option<String>,
+    /// Identity of an external mesh stock source (for `.omp` portability / undo-redo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_source_id: Option<String>,
     /// Multi-setup machining definitions (top/bottom/indexed sides with WCS offsets).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setups: Vec<MachiningSetup>,
@@ -239,8 +242,11 @@ impl StockDef {
                 diameter.is_finite() && *diameter > 0. && height.is_finite() && *height > 0.,
                 "Stock diameter and height must be positive"
             ),
-            Self::MeshFile { .. } => {
-                anyhow::bail!("Mesh stock is not supported yet; choose box or cylinder stock")
+            Self::MeshFile { path } => {
+                anyhow::ensure!(
+                    !path.trim().is_empty(),
+                    "Stock mesh file path cannot be empty"
+                );
             }
         }
         Ok(())
@@ -364,6 +370,7 @@ impl Default for Job {
             model_path: None,
             model_is_sculpted: false,
             model_source_id: None,
+            stock_source_id: None,
             setups: Vec::new(),
             active_setup: 0,
             repair_imported_mesh: false,
@@ -525,6 +532,34 @@ impl Job {
             state.machine.geometry = Default::default();
         }
         serde_json::to_vec(&state)
+    }
+
+    /// Resolve `self.stock` into a concrete [`crate::model::StockShape`],
+    /// using `stock_mesh` (if already loaded/cached) or loading from `MeshFile::path`.
+    pub fn resolve_stock_shape(
+        &self,
+        stock_mesh: Option<&std::sync::Arc<parry3d::shape::TriMesh>>,
+    ) -> anyhow::Result<crate::model::StockShape> {
+        match &self.stock {
+            StockDef::MeshFile { path } => {
+                if let Some(mesh) = stock_mesh {
+                    crate::stock_grid::ValidatedSolid::from_mesh(mesh)
+                        .map_err(|e| anyhow::anyhow!("Stock mesh is not a closed manifold solid: {e:#}"))?;
+                    Ok(crate::model::StockShape::Mesh { mesh: mesh.clone() })
+                } else {
+                    anyhow::ensure!(
+                        !path.trim().is_empty(),
+                        "Stock mesh file path cannot be empty"
+                    );
+                    let mesh = load_stock_mesh(std::path::Path::new(path))?;
+                    Ok(crate::model::StockShape::Mesh { mesh })
+                }
+            }
+            other => {
+                other.validate()?;
+                Ok(other.to_shape())
+            }
+        }
     }
     pub fn validate_document(&self) -> anyhow::Result<()> {
         self.vectors.validate()?;
@@ -716,6 +751,84 @@ mod tests {
             assert!(invalid.validate_document().is_err(), "expected error for {bad:?}");
         }
     }
+
+    #[test]
+    fn stock_mesh_loader_accepts_closed_stl_and_rejects_open_mesh() {
+        let mut buf = Vec::new();
+        let v = |x: f32, y: f32, z: f32| stl_io::Vector::new([x, y, z]);
+        let tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| stl_io::Triangle {
+            normal: stl_io::Vector::new([0.0, 0.0, 0.0]),
+            vertices: [v(a[0], a[1], a[2]), v(b[0], b[1], b[2]), v(c[0], c[1], c[2])],
+        };
+        let s = 20.0f32;
+        let cube = vec![
+            tri([0., 0., 0.], [s, s, 0.], [s, 0., 0.]),
+            tri([0., 0., 0.], [0., s, 0.], [s, s, 0.]),
+            tri([0., 0., s], [s, 0., s], [s, s, s]),
+            tri([0., 0., s], [s, s, s], [0., s, s]),
+            tri([0., 0., 0.], [s, 0., 0.], [s, 0., s]),
+            tri([0., 0., 0.], [s, 0., s], [0., 0., s]),
+            tri([0., s, 0.], [s, s, s], [s, s, 0.]),
+            tri([0., s, 0.], [0., s, s], [s, s, s]),
+            tri([0., 0., 0.], [0., s, s], [0., s, 0.]),
+            tri([0., 0., 0.], [0., 0., s], [0., s, s]),
+            tri([s, 0., 0.], [s, s, 0.], [s, s, s]),
+            tri([s, 0., 0.], [s, s, s], [s, 0., s]),
+        ];
+        stl_io::write_stl(&mut buf, cube.iter().cloned()).unwrap();
+        let mesh = load_stock_mesh_bytes("stl", &buf).unwrap();
+        assert_eq!(mesh.indices().len(), 12);
+
+        let mut job = Job::default();
+        job.stock = StockDef::MeshFile {
+            path: "relocated/stock.stl".into(),
+        };
+        job.stock.validate().unwrap();
+        let resolved = job.resolve_stock_shape(Some(&mesh)).unwrap();
+        assert!(matches!(resolved, crate::model::StockShape::Mesh { .. }));
+
+        // Open mesh (missing top face) must be rejected
+        let mut open_buf = Vec::new();
+        stl_io::write_stl(&mut open_buf, cube[..10].iter().cloned()).unwrap();
+        assert!(load_stock_mesh_bytes("stl", &open_buf).is_err());
+
+        // Empty MeshFile path fails validation
+        let bad_def = StockDef::MeshFile {
+            path: "   ".into(),
+        };
+        assert!(bad_def.validate().is_err());
+    }
+}
+
+/// Load a raw stock mesh file (`.stl` or `.3mf`) and validate it as a closed manifold solid.
+pub fn load_stock_mesh(path: &std::path::Path) -> anyhow::Result<std::sync::Arc<parry3d::shape::TriMesh>> {
+    use anyhow::Context;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("Cannot read stock mesh file: {}", path.display()))?;
+    load_stock_mesh_bytes(ext, &bytes)
+        .with_context(|| format!("Invalid stock mesh file: {}", path.display()))
+}
+
+/// Parse raw stock mesh bytes (`"stl"` or `"3mf"`) and validate closed manifold topology.
+pub fn load_stock_mesh_bytes(
+    ext: &str,
+    bytes: &[u8],
+) -> anyhow::Result<std::sync::Arc<parry3d::shape::TriMesh>> {
+    use anyhow::Context;
+    let norm = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let mut cursor = std::io::Cursor::new(bytes);
+    let model = match norm.as_str() {
+        "stl" => crate::import::import_stl_reader(&mut cursor)?,
+        "3mf" => crate::import::import_3mf_reader(cursor)?,
+        _ => anyhow::bail!("Unsupported stock mesh extension '.{norm}'; expected .stl or .3mf"),
+    };
+    crate::stock_grid::ValidatedSolid::from_mesh(&model.mesh)
+        .context("Stock mesh must be a closed, manifold solid")?;
+    Ok(std::sync::Arc::new(model.mesh))
 }
 
 fn default_model_scale() -> [f64; 3] {

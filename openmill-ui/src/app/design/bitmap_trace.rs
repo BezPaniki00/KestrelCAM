@@ -195,13 +195,18 @@ impl OpenMillApp {
 
     pub(super) fn show_bitmap_trace(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
-        ui.heading(tr(lang, "Trasowanie bitmapy", "Bitmap tracing"));
+        ui.horizontal(|ui| {
+            theme::tier_badge(ui, theme::UiMode::Standard, lang);
+            ui.heading(tr(lang, "Trasowanie bitmapy", "Bitmap tracing"))
+                .on_hover_text(tooltips::tip_for("trace_load", lang));
+        });
         if ui
             .button(tr(
                 lang,
                 "Importuj PNG, JPEG lub BMP",
                 "Import PNG, JPEG or BMP",
             ))
+            .on_hover_text(tooltips::tip_for("trace_load", lang))
             .clicked()
         {
             if let Some(path) = rfd::FileDialog::new()
@@ -222,7 +227,9 @@ impl OpenMillApp {
             );
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(tr(lang, "Kolory:", "Colors:"));
+            theme::tier_badge(ui, theme::UiMode::Standard, lang);
+            ui.label(tr(lang, "Kolory:", "Colors:"))
+                .on_hover_text(tooltips::tip_for("trace_multicolor", lang));
             ui.add(egui::DragValue::new(&mut self.design.color_trace_count).range(2..=12));
             ui.checkbox(
                 &mut self.design.color_trace_ignore_bg,
@@ -238,6 +245,7 @@ impl OpenMillApp {
                 "Trasuj wielokolorowo (PNG/JPEG/BMP)...",
                 "Trace multicolor (PNG/JPEG/BMP)...",
             ))
+            .on_hover_text(tooltips::tip_for("trace_multicolor", lang))
             .clicked()
         {
             if let Some(path) = rfd::FileDialog::new()
@@ -426,43 +434,71 @@ impl OpenMillApp {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(tr(lang, "Motyw", "Foreground"));
-            ui.selectable_value(&mut options.invert, false, tr(lang, "Ciemny", "Dark"));
-            ui.selectable_value(&mut options.invert, true, tr(lang, "Jasny", "Light"));
+            theme::tier_badge(ui, theme::UiMode::Standard, lang);
+            ui.label(tr(lang, "Motyw", "Foreground"))
+                .on_hover_text(tooltips::tip_for("trace_invert", lang));
+            ui.selectable_value(&mut options.invert, false, tr(lang, "Ciemny", "Dark"))
+                .on_hover_text(tooltips::tip_for("trace_invert", lang));
+            ui.selectable_value(&mut options.invert, true, tr(lang, "Jasny", "Light"))
+                .on_hover_text(tooltips::tip_for("trace_invert", lang));
         });
         if ui.checkbox(&mut options.smooth_curves, tr(
             lang, "Wygładź łukami i krzywymi Béziera", "Smooth with arcs and Bézier curves",
         )).changed() && options.smooth_curves && options.smoothing_pixels == 0. {
             options.smoothing_pixels = 1.;
         }
-        if self.ui_mode >= UiMode::Advanced {
-            ui.add(egui::Slider::new(&mut options.threshold, 1..=255).text(tr(
-                lang,
-                "Próg",
-                "Threshold",
-            )));
-            trace_pixels(
-                ui,
-                tr(lang, "Usuń drobiny do", "Remove specks up to"),
-                &mut options.remove_specks_pixels,
-            );
+        let saved_from_doc = saved.is_some();
+        if theme::should_show_setting(self.ui_mode, theme::UiMode::Advanced, false) {
+            ui.horizontal(|ui| {
+                theme::tier_badge(ui, theme::UiMode::Advanced, lang);
+                ui.add(egui::Slider::new(&mut options.threshold, 1..=255).text(tr(
+                    lang,
+                    "Próg",
+                    "Threshold",
+                )))
+                .on_hover_text(tooltips::tip_for("trace_threshold", lang));
+            });
+            ui.horizontal(|ui| {
+                theme::tier_badge(ui, theme::UiMode::Advanced, lang);
+                trace_pixels(
+                    ui,
+                    tr(lang, "Usuń drobiny do", "Remove specks up to"),
+                    &mut options.remove_specks_pixels,
+                    tooltips::tip_for("trace_speck_filter", lang),
+                );
+            });
         }
-        if self.ui_mode == UiMode::Expert {
-            trace_pixels(
-                ui,
-                tr(lang, "Wypełnij otwory do", "Fill holes up to"),
-                &mut options.fill_holes_pixels,
-            );
+        if theme::should_show_setting(
+            self.ui_mode,
+            theme::UiMode::Expert,
+            options.fill_holes_pixels > 0,
+        ) {
+            ui.horizontal(|ui| {
+                theme::tier_badge(ui, theme::UiMode::Expert, lang);
+                trace_pixels(
+                    ui,
+                    tr(lang, "Wypełnij otwory do", "Fill holes up to"),
+                    &mut options.fill_holes_pixels,
+                    tooltips::tip_for("trace_fill_holes", lang),
+                );
+            });
         }
-        if self.ui_mode >= UiMode::Advanced || options.smooth_curves {
+        let has_custom_smoothing = saved_from_doc
+            && options.smoothing_pixels > 0.0
+            && (options.smoothing_pixels - 1.0).abs() > 1e-6
+            && (options.smoothing_pixels - 0.8).abs() > 1e-6;
+        if theme::should_show_setting(self.ui_mode, theme::UiMode::Advanced, has_custom_smoothing) {
             ui.horizontal_wrapped(|ui| {
-                ui.label(tr(lang, "Wygładzenie obrysu", "Outline smoothing"));
+                theme::tier_badge(ui, theme::UiMode::Advanced, lang);
+                ui.label(tr(lang, "Wygładzenie obrysu", "Outline smoothing"))
+                    .on_hover_text(tooltips::tip_for("trace_outline_smoothing", lang));
                 ui.add(
                     egui::DragValue::new(&mut options.smoothing_pixels)
                         .speed(0.02)
                         .range(0. ..=10.)
                         .suffix(" px"),
-                );
+                )
+                .on_hover_text(tooltips::tip_for("trace_outline_smoothing", lang));
                 ui.weak(format!("≈ {:.3} mm", options.smoothing_pixels * options.width_mm / image.width as f64));
             });
             if options.smoothing_pixels == 0. {
@@ -658,12 +694,22 @@ impl OpenMillApp {
                 .entities
                 .iter_mut()
                 .find(|entity| entity.id == id && entity.source_image_id.as_ref() == Some(&source))
-                .ok_or_else(|| anyhow::anyhow!("The source outline no longer exists"))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!(tr(
+                        self.lang,
+                        "Kontur źródłowy już nie istnieje.",
+                        "The source outline no longer exists"
+                    ))
+                })?;
             anyhow::ensure!(
                 layers
                     .iter()
                     .any(|l| l.id == entity.layer_id && l.visible && !l.locked),
-                "Layer is locked or hidden"
+                tr(
+                    self.lang,
+                    "Warstwa jest zablokowana lub ukryta.",
+                    "Layer is locked or hidden"
+                )
             );
             entity.paths = paths;
             entity.source_trace = Some(options);
@@ -754,14 +800,15 @@ mod tests {
     }
 }
 
-fn trace_pixels(ui: &mut egui::Ui, label: &str, value: &mut usize) {
+fn trace_pixels(ui: &mut egui::Ui, label: &str, value: &mut usize, tip: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(label);
+        ui.label(label).on_hover_text(tip);
         ui.add(
             egui::DragValue::new(value)
                 .range(0..=100_000)
                 .suffix(" px²"),
-        );
+        )
+        .on_hover_text(tip);
     });
 }
 

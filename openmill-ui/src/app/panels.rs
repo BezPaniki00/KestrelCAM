@@ -7,8 +7,9 @@ use openmill_core::{StockDef, ToolpathMetrics};
 use crate::viewport::{material_kind_from_id, StockRenderMode, ViewportRenderParams};
 
 use super::theme::{
-    card_frame, hud_frame, primary_button, tr, Lang, ACCENT_ORANGE, ACCENT_ORANGE_HOVER, ACCENT_YELLOW,
-    BG_PANEL, BORDER_SUBTLE, INK_DARK, TEXT_MUTED, TEXT_PRIMARY,
+    card_frame, hud_frame, primary_button, strategy_tier, tier_badge, tr, Lang, ACCENT_ORANGE,
+    ACCENT_ORANGE_HOVER, ACCENT_YELLOW, BG_PANEL, BORDER_SUBTLE, INK_DARK, TEXT_MUTED,
+    TEXT_PRIMARY,
 };
 use super::viewcube::show_viewcube;
 use super::{AppTab, OpenMillApp, ViewMode};
@@ -843,9 +844,12 @@ impl OpenMillApp {
                         } else {
                             format!("{prefix} {}. {}", index + 1, op.name)
                         };
-                        if ui.selectable_label(is_active, label).clicked() && !is_active {
-                            stage_click = Some(index);
-                        }
+                        ui.horizontal(|ui| {
+                            tier_badge(ui, strategy_tier(&op.strategy), lang);
+                            if ui.selectable_label(is_active, label).clicked() && !is_active {
+                                stage_click = Some(index);
+                            }
+                        });
                     }
                 });
                 if let Some(target_idx) = stage_click {
@@ -1074,7 +1078,14 @@ fn stock_label(stock: &StockDef, lang: Lang, bounds: Option<([f32; 3], [f32; 3])
             }
         }
         StockDef::ImportedModel => tr(lang, "Półfabrykat z modelu", "Stock from model").into(),
-        StockDef::MeshFile { .. } => tr(lang, "Półfabrykat z pliku", "Stock from file").into(),
+        StockDef::MeshFile { .. } => {
+            if let Some((min, max)) = bounds {
+                let [w, d, h] = std::array::from_fn(|i| mm(f64::from(max[i] - min[i])));
+                format!("{prefix} ({})  {w} × {d} × {h} mm", tr(lang, "siatka", "mesh"))
+            } else {
+                tr(lang, "Półfabrykat z pliku", "Stock from file").into()
+            }
+        }
     }
 }
 

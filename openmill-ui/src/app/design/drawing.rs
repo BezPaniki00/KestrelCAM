@@ -139,11 +139,19 @@ impl OpenMillApp {
         ui.horizontal_wrapped(|ui| {
             let [x, y] = tools.origin;
             let name = tr(lang, "Prostokąt", "Rectangle");
-            if ui.button(name).clicked() {
+            if ui
+                .button(name)
+                .on_hover_text(tooltips::tip_for("design_rectangle", lang))
+                .clicked()
+            {
                 create = Some((name, Path2::rectangle(x, y, w, h)));
             }
             let name = tr(lang, "Elipsa", "Ellipse");
-            if ui.button(name).clicked() {
+            if ui
+                .button(name)
+                .on_hover_text(tooltips::tip_for("design_circle", lang))
+                .clicked()
+            {
                 create = Some((
                     name,
                     Ok(Path2::ellipse(
@@ -154,12 +162,15 @@ impl OpenMillApp {
             }
         });
         ui.collapsing(tr(lang,"Położenie, łuk, wielokąt i krzywa","Position, arc, polygon and curve"),|ui| {
-            ui.weak(tr(lang,"X/Y to lewy dolny narożnik dla prostokąta i elipsy lub środek dla pozostałych figur.","X/Y sets the lower left of a rectangle or ellipse and the centre of radial shapes."));
+            ui.horizontal(|ui| {
+                theme::tier_badge(ui, theme::UiMode::Standard, lang);
+                ui.weak(tr(lang,"X/Y to lewy dolny narożnik dla prostokąta i elipsy lub środek dla pozostałych figur.","X/Y sets the lower left of a rectangle or ellipse and the centre of radial shapes."));
+            });
             ui.horizontal_wrapped(|ui|xy(ui,&mut tools.origin));
             ui.horizontal_wrapped(|ui|{
                 ui.add(egui::DragValue::new(&mut tools.radius).speed(0.1).range(0.001..=1e6).prefix("R ").suffix(" mm"));
                 let name=tr(lang,"Okrąg","Circle");
-                if ui.button(name).clicked(){create=Some((name,Ok(Path2::ellipse(tools.origin,[tools.radius;2]))));}
+                if ui.button(name).on_hover_text(tooltips::tip_for("design_circle", lang)).clicked(){create=Some((name,Ok(Path2::ellipse(tools.origin,[tools.radius;2]))));}
             });
             ui.horizontal_wrapped(|ui|{
                 ui.label(tr(lang,"Kąt początkowy","Start angle"));
@@ -169,7 +180,7 @@ impl OpenMillApp {
                 ui.label(tr(lang,"Rozwarcie","Sweep"));
                 ui.add(egui::DragValue::new(&mut tools.sweep).speed(1.).range(-360. ..=360.).suffix("°"));
                 let name=tr(lang,"Łuk","Arc");
-                if ui.button(name).clicked(){create=Some((name,tools.arc()));}
+                if ui.button(name).on_hover_text(tooltips::tip_for("design_arc", lang)).clicked(){create=Some((name,tools.arc()));}
             });
             ui.horizontal_wrapped(|ui|{
                 ui.label(tr(lang,"Boki lub ramiona","Sides or tips"));
@@ -177,15 +188,18 @@ impl OpenMillApp {
             });
             ui.add(egui::Slider::new(&mut tools.ratio,0.01..=0.99).text(tr(lang,"Promień r/R","Radius r/R")));
             ui.horizontal_wrapped(|ui|{
-                for (name,star) in [(tr(lang,"Wielokąt foremny","Regular polygon"),false),(tr(lang,"Gwiazda","Star"),true)] {
-                    if ui.button(name).clicked(){create=Some((name,tools.radial(star)));}
+                for (name,star,tip_key) in [
+                    (tr(lang,"Wielokąt foremny","Regular polygon"),false,"design_polygon"),
+                    (tr(lang,"Gwiazda","Star"),true,"design_star"),
+                ] {
+                    if ui.button(name).on_hover_text(tooltips::tip_for(tip_key, lang)).clicked(){create=Some((name,tools.radial(star)));}
                 }
             });
             ui.collapsing(tr(lang,"Krzywa Béziera","Bézier curve"),|ui|{
                 for (name,p) in [tr(lang,"Początek","Start"),tr(lang,"Uchwyt 1","Handle 1"),tr(lang,"Uchwyt 2","Handle 2"),tr(lang,"Koniec","End")].into_iter().zip(&mut tools.bezier){
                     ui.horizontal_wrapped(|ui|{ui.label(name);xy(ui,p);});
                 }
-                if ui.button(tr(lang,"Dodaj krzywą","Add curve")).clicked(){create=Some(("Bézier",Ok(tools.cubic())));}
+                if ui.button(tr(lang,"Dodaj krzywą","Add curve")).on_hover_text(tooltips::tip_for("design_bezier", lang)).clicked(){create=Some(("Bézier",Ok(tools.cubic())));}
             });
         });
         if let Some((name, result)) = create {
@@ -193,7 +207,7 @@ impl OpenMillApp {
         }
         if self.design.drawing.is_none() {
             ui.horizontal_wrapped(|ui| {
-                for (label, freehand) in [
+                for (label, freehand, tip_key) in [
                     (
                         tr(
                             lang,
@@ -201,10 +215,11 @@ impl OpenMillApp {
                             "Draw polyline / polygon",
                         ),
                         false,
+                        "design_polyline",
                     ),
-                    (tr(lang, "Szkic odręczny", "Freehand"), true),
+                    (tr(lang, "Szkic odręczny", "Freehand"), true, "design_freehand"),
                 ] {
-                    if ui.button(label).clicked() {
+                    if ui.button(label).on_hover_text(tooltips::tip_for(tip_key, lang)).clicked() {
                         self.design.measure = None;
                         self.design.draft.freehand = freehand;
                         self.design.draft.capturing = false;

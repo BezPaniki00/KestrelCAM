@@ -48,10 +48,21 @@ impl Autosave {
 
     /// Call each frame. Writes to disk only when the interval has elapsed
     /// AND the job differs from the last successful write.
+    #[allow(dead_code)]
     pub fn tick(
         &mut self,
         job: &Job,
         model: Option<&ModelBlob>,
+    ) -> anyhow::Result<Option<PathBuf>> {
+        self.tick_with_stock(job, model, None)
+    }
+
+    /// Call each frame, embedding both the optional model and optional mesh stock blob.
+    pub fn tick_with_stock(
+        &mut self,
+        job: &Job,
+        model: Option<&ModelBlob>,
+        stock: Option<&ModelBlob>,
     ) -> anyhow::Result<Option<PathBuf>> {
         if self.last_attempt.elapsed().as_secs() < INTERVAL_SECS {
             return Ok(None);
@@ -91,7 +102,7 @@ impl Autosave {
                 "Autosave changed outside this session. Save your project as a separate OMP."
             );
         }
-        bundle::save_bundle(&path, job, model)?;
+        bundle::save_bundle_with_stock(&path, job, model, stock)?;
         self.claimed.insert(path.clone(), stamp(&path)?);
         self.recovered_job = Some(bytes);
         Ok(Some(path))
@@ -127,6 +138,10 @@ pub struct Recovery {
     pub modified: Option<SystemTime>,
     pub model_blob: Option<ModelBlob>,
     pub model: Option<openmill_core::WorkpieceModel>,
+    #[allow(dead_code)]
+    pub stock_blob: Option<ModelBlob>,
+    #[allow(dead_code)]
+    pub stock_mesh: Option<std::sync::Arc<parry3d::shape::TriMesh>>,
 }
 
 impl Autosave {
@@ -153,6 +168,8 @@ impl Autosave {
                         job: loaded.job,
                         model_blob: loaded.model_blob,
                         model: loaded.model,
+                        stock_blob: loaded.stock_blob,
+                        stock_mesh: loaded.stock_mesh,
                         modified: Some(before.0),
                     });
                 }

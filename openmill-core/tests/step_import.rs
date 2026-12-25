@@ -8,6 +8,19 @@ fn fixture(name: &str) -> PathBuf {
         .join("tests/fixtures")
         .join(name)
 }
+fn resolve_step_python() -> PathBuf {
+    if let Some(p) = std::env::var_os("OPENMILL_PYTHON") {
+        return PathBuf::from(p);
+    }
+    let venv_win = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join(".venv-step/Scripts/python.exe");
+    if venv_win.is_file() {
+        return venv_win;
+    }
+    PathBuf::from("python")
+}
 fn size(model: &WorkpieceModel) -> [f32; 3] {
     let s = model.aabb.maxs - model.aabb.mins;
     [s.x, s.y, s.z]
@@ -63,9 +76,7 @@ fn step_preserves_assembly_locations() {
 #[test]
 #[ignore = "requires Python and cadquery-ocp; run explicitly"]
 fn step_xcaf_extracts_solid_names_and_colors() {
-    let python = std::env::var_os("OPENMILL_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("python"));
+    let python = resolve_step_python();
     let dir = tempfile::tempdir().unwrap();
     let out_step = dir.path().join("named_colored.step");
     let script = r#"
@@ -813,4 +824,138 @@ fn step_curved_closed_stock_has_a_proven_column_under_a_top_face() {
         hit.triangle_index
     );
     assert!(matches!(result, StockColumnCheck::Solid { .. }));
+}
+
+#[test]
+#[ignore = "requires Python and cadquery-ocp; run explicitly"]
+fn step_analytical_cad_metadata_heal_and_transformed_holes() {
+    // 1. box_mm.step: 10 x 20 x 5 mm -> 6 planar faces with exact area & outward normals
+    let box_model = import_step_with_options(
+        &fixture("box_mm.step"),
+        StepImportOptions {
+            heal_geometry: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(box_model.step_faces.len(), 6);
+    let total_box_area: f64 = box_model
+        .step_faces
+        .iter()
+        .map(|f| f.area_mm2.expect("plane area_mm2"))
+        .sum();
+    let expected_box_area = 2.0 * (10.0 * 20.0 + 10.0 * 5.0 + 20.0 * 5.0);
+    assert!(
+        (total_box_area - expected_box_area).abs() < 1e-3,
+        "box area={total_box_area} != {expected_box_area}"
+    );
+    for face in &*box_model.step_faces {
+        assert_eq!(face.surface, "Plane");
+        let n = face.axis_or_normal.expect("plane normal");
+        let norm = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        assert!((norm - 1.0).abs() < 1e-6);
+    }
+
+    // 2. cylinder.step: R=5 mm, H=12 mm -> cylindrical wall with exact radius=5, area=2*pi*5*12
+    let mut cyl_model = import_step_with_options(
+        &fixture("cylinder.step"),
+        StepImportOptions {
+            heal_geometry: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let wall = cyl_model
+        .step_faces
+        .iter()
+        .find(|f| f.surface == "Cylinder")
+        .expect("cylinder wall");
+    assert!((wall.radius_mm.unwrap() - 5.0).abs() < 1e-6);
+    let expected_cyl_area = 2.0 * std::f64::consts::PI * 5.0 * 12.0;
+    assert!((wall.area_mm2.unwrap() - expected_cyl_area).abs() < 1e-3);
+    let axis = wall.axis_or_normal.unwrap();
+    assert!((axis[2].abs() - 1.0).abs() < 1e-6);
+
+    // Transform cylinder with uniform XY scale (2.0), axial Z scale (1.5), and translation
+    let wall_id = wall.id;
+    cyl_model.set_transform_full(
+        nalgebra::Vector3::new(10.0, -5.0, 2.0),
+        [0.0, 0.0, 0.0],
+        [2.0, 2.0, 1.5],
+    );
+    let feat = cyl_model
+        .step_face_to_hole_feature(wall_id, 1)
+        .expect("uniform radial scale converts cylinder face");
+    match feat.kind {
+        FeatureKind::Hole {
+            axis,
+            diameter,
+            depth,
+            ..
+        } => {
+            assert!((diameter - 20.0).abs() < 1e-3, "diameter={diameter}");
+            assert!((depth - 18.0).abs() < 1e-3, "depth={depth}");
+            assert!((axis.z - 1.0).abs() < 1e-4, "outward axis={axis:?}");
+        }
+        _ => panic!("expected Hole feature"),
+    }
+
+    // Non-uniform radial scale must be rejected
+    cyl_model.set_transform_full(
+        nalgebra::Vector3::zeros(),
+        [0.0, 0.0, 0.0],
+        [2.0, 1.0, 1.0],
+    );
+    assert!(cyl_model.step_face_to_hole_feature(wall_id, 1).is_none());
+
+    // 3. Generate a STEP block with a bored Ø8 mm blind hole and verify detect_step_holes()
+    let python = resolve_step_python();
+    let dir = tempfile::tempdir().unwrap();
+    let hole_step = dir.path().join("block_with_blind_hole.step");
+    let script = r#"
+import sys
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.STEPControl import STEPControl_Writer, STEPControl_AsIs
+from OCP.gp import gp_Pnt, gp_Dir, gp_Ax2
+
+box = BRepPrimAPI_MakeBox(gp_Pnt(-15, -15, 0), gp_Pnt(15, 15, 10)).Shape()
+cyl = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(4, -3, 3), gp_Dir(0, 0, 1)), 4.0, 8.0).Shape()
+part = BRepAlgoAPI_Cut(box, cyl).Shape()
+w = STEPControl_Writer()
+w.Transfer(part, STEPControl_AsIs)
+assert w.Write(sys.argv[1]) == 1
+"#;
+    let status = std::process::Command::new(&python)
+        .args(["-c", script])
+        .arg(&hole_step)
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to write blind-hole STEP fixture");
+
+    let mut hole_model = import_step(&hole_step).unwrap();
+    hole_model.set_transform_full(
+        nalgebra::Vector3::new(10.0, 20.0, 5.0),
+        [0.0, 0.0, 90.0],
+        [1.0, 1.0, 1.0],
+    );
+    let holes = hole_model.detect_step_holes();
+    assert_eq!(holes.len(), 1, "expected 1 detected STEP hole");
+    match holes[0].kind {
+        FeatureKind::Hole {
+            position,
+            axis,
+            diameter,
+            depth,
+        } => {
+            assert!((diameter - 8.0).abs() < 1e-3, "diameter={diameter}");
+            assert!((depth - 7.0).abs() < 1e-3, "depth={depth}");
+            assert!((axis.z - 1.0).abs() < 1e-4, "outward axis={axis:?}");
+            // Original hole (4, -3, 10) rotated +90° around Z (orig center 0,0,5) -> (3, 4, 10), + (10,20,5) -> (13, 24, 15)
+            assert!((position.x - 13.0).abs() < 1e-2, "pos={position:?}");
+            assert!((position.y - 24.0).abs() < 1e-2, "pos={position:?}");
+            assert!((position.z - 15.0).abs() < 1e-2, "pos={position:?}");
+        }
+        _ => panic!("expected Hole"),
+    }
 }

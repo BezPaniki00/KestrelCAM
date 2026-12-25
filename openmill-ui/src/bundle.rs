@@ -45,6 +45,9 @@ struct Manifest {
     app: String,
     /// File name (inside the archive) of the embedded model, if any.
     model_file: Option<String>,
+    /// File name (inside the archive) of the embedded mesh stock, if any.
+    #[serde(default)]
+    stock_file: Option<String>,
     created_at: String,
     /// Shared raster source entries, keyed by an opaque asset ID.
     #[serde(default)]
@@ -143,10 +146,24 @@ impl ModelBlob {
 /// Save a project bundle. The model blob is optional — bundles can capture
 /// jobs that have no imported part yet (e.g. operations on a future stock).
 pub fn save_bundle(path: &Path, job: &Job, model: Option<&ModelBlob>) -> Result<()> {
+    save_bundle_with_stock(path, job, model, None)
+}
+
+/// Save a project bundle, optionally embedding an external mesh stock source (`StockDef::MeshFile`).
+pub fn save_bundle_with_stock(
+    path: &Path,
+    job: &Job,
+    model: Option<&ModelBlob>,
+    stock: Option<&ModelBlob>,
+) -> Result<()> {
     job.validate_document()?;
     anyhow::ensure!(
         !matches!(job.stock, openmill_core::StockDef::ImportedModel) || model.is_some(),
         "Imported model stock requires an embedded model"
+    );
+    anyhow::ensure!(
+        !matches!(job.stock, openmill_core::StockDef::MeshFile { .. }) || stock.is_some(),
+        "Mesh file stock requires an embedded stock mesh"
     );
     anyhow::ensure!(
         job.model_path.is_none() || model.is_some(),
@@ -188,6 +205,7 @@ pub fn save_bundle(path: &Path, job: &Job, model: Option<&ModelBlob>) -> Result<
         assets.insert(id.to_owned(), format!("assets/{id}.json"));
     }
     job_to_save.assets = Default::default();
+    let stock_file = stock.map(|s| format!("stock/{}", sanitize_stock_name(&s.filename, &s.ext)));
     openmill_core::persistence::write_atomic_with(path, |file| {
         let mut zw = ZipWriter::new(file);
         // Deflate is widely supported and gives ~3-10x compression on STL ASCII
@@ -200,6 +218,7 @@ pub fn save_bundle(path: &Path, job: &Job, model: Option<&ModelBlob>) -> Result<
             format_version: FORMAT_VERSION,
             app: APP_NAME.into(),
             model_file: model.map(|m| sanitize_model_name(&m.filename, &m.ext)),
+            stock_file: stock_file.clone(),
             created_at: chrono_iso_now(),
             assets,
         };
@@ -208,9 +227,16 @@ pub fn save_bundle(path: &Path, job: &Job, model: Option<&ModelBlob>) -> Result<
         zw.write_all(&serde_json::to_vec_pretty(&manifest).context("serialize manifest")?)?;
 
         // ── job.json ─────────────────────────────────────────────────────────
-        // Rewrite model_path so on load the relative reference matches the
-        // archive entry. Don't touch the caller's Job — clone first.
+        // Rewrite model_path (and MeshFile stock path) so on load the relative
+        // reference matches the archive entry. Don't touch the caller's Job.
         job_to_save.model_path = manifest.model_file.clone();
+        if matches!(job_to_save.stock, openmill_core::StockDef::MeshFile { .. }) {
+            if let Some(ref entry) = stock_file {
+                job_to_save.stock = openmill_core::StockDef::MeshFile {
+                    path: entry.clone(),
+                };
+            }
+        }
         zw.start_file("job.json", opts).context("write job entry")?;
         zw.write_all(&serde_json::to_vec_pretty(&job_to_save).context("serialize job")?)?;
 
@@ -218,6 +244,11 @@ pub fn save_bundle(path: &Path, job: &Job, model: Option<&ModelBlob>) -> Result<
         if let (Some(m), Some(name)) = (model, manifest.model_file.as_deref()) {
             zw.start_file(name, opts).context("write model entry")?;
             zw.write_all(&m.bytes)?;
+        }
+        // ── stock/<name>.<ext> ───────────────────────────────────────────────
+        if let (Some(s), Some(name)) = (stock, manifest.stock_file.as_deref()) {
+            zw.start_file(name, opts).context("write stock mesh entry")?;
+            zw.write_all(&s.bytes)?;
         }
         for (id, bytes) in images {
             zw.start_file(&manifest.assets[&id], opts)
@@ -231,11 +262,13 @@ pub fn save_bundle(path: &Path, job: &Job, model: Option<&ModelBlob>) -> Result<
 }
 
 /// Result of loading a bundle: the embedded job and (optionally) the parsed
-/// model with its original bytes.
+/// model and stock mesh with their original bytes.
 pub struct LoadedBundle {
     pub job: Job,
     pub model: Option<WorkpieceModel>,
     pub model_blob: Option<ModelBlob>,
+    pub stock_blob: Option<ModelBlob>,
+    pub stock_mesh: Option<std::sync::Arc<parry3d::shape::TriMesh>>,
 }
 
 /// Only at the JSON document boundary may we resolve an external model.
@@ -245,7 +278,7 @@ pub fn load_json_job(path: &Path) -> Result<LoadedBundle> {
     let mut job: Job = serde_json::from_slice(&std::fs::read(&path)?)?;
     job.migrate_image_assets()?;
     job.validate_document()?;
-    let (model, model_blob) = if let Some(reference) = &job.model_path {
+    let (mut model, model_blob) = if let Some(reference) = &job.model_path {
         let source = path.with_file_name(reference);
         let blob = ModelBlob::from_path(&source)
             .context("Restore the referenced model file next to the JSON or open its OMP bundle")?;
@@ -263,7 +296,36 @@ pub fn load_json_job(path: &Path) -> Result<LoadedBundle> {
         );
         (None, None)
     };
-    Ok(LoadedBundle { job, model, model_blob })
+    let (stock_blob, stock_mesh) =
+        if let openmill_core::StockDef::MeshFile { path: ref stock_ref } = job.stock {
+            let source = if Path::new(stock_ref).is_absolute() {
+                Path::new(stock_ref).to_path_buf()
+            } else {
+                path.with_file_name(stock_ref)
+            };
+            let blob = ModelBlob::from_path(&source).context(
+                "Restore the referenced stock mesh file next to the JSON or open its OMP bundle",
+            )?;
+            let mesh = openmill_core::load_stock_mesh_bytes(&blob.ext, &blob.bytes)?;
+            job.stock = openmill_core::StockDef::MeshFile {
+                path: source.to_string_lossy().into_owned(),
+            };
+            (Some(blob), Some(mesh))
+        } else {
+            (None, None)
+        };
+    if let (Some(ref mut m), Some(ref sm)) = (&mut model, &stock_mesh) {
+        if matches!(job.stock, openmill_core::StockDef::MeshFile { .. }) {
+            m.stock = openmill_core::StockShape::Mesh { mesh: sm.clone() };
+        }
+    }
+    Ok(LoadedBundle {
+        job,
+        model,
+        model_blob,
+        stock_blob,
+        stock_mesh,
+    })
 }
 
 pub fn load_bundle(path: &Path) -> Result<LoadedBundle> {
@@ -333,15 +395,17 @@ fn load_bundle_reader<R: Read + Seek>(reader: R) -> Result<LoadedBundle> {
     }
     job.migrate_image_assets()?;
 
+    let stock_name = manifest.as_ref().and_then(|m| m.stock_file.clone());
+
     let model_name = manifest
         .as_ref()
         .and_then(|m| m.model_file.clone())
         .or_else(|| job.model_path.clone())
-        .or_else(|| find_first_model_entry(&mut archive));
+        .or_else(|| find_first_model_entry(&mut archive, stock_name.as_deref()));
 
     // Older projects may omit the filename from job.json.
     job.model_path = model_name.clone();
-    let (model, model_blob) = if let Some(name) = model_name {
+    let (mut model, model_blob) = if let Some(name) = model_name {
         let bytes =
             read_text_entry(&mut archive, &name).context("Embedded model source is missing")?;
         let ext = Path::new(&name)
@@ -364,6 +428,38 @@ fn load_bundle_reader<R: Read + Seek>(reader: R) -> Result<LoadedBundle> {
         (None, None)
     };
 
+    let (stock_blob, stock_mesh) = if let Some(name) = stock_name {
+        let bytes = read_text_entry(&mut archive, &name)
+            .context("Embedded stock mesh source is missing")?;
+        let ext = Path::new(&name)
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let filename = Path::new(&name)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.clone());
+        let blob = ModelBlob {
+            filename,
+            ext,
+            bytes,
+        };
+        let mesh = openmill_core::load_stock_mesh_bytes(&blob.ext, &blob.bytes)
+            .context("Cannot import stock mesh embedded in OMP bundle")?;
+        (Some(blob), Some(mesh))
+    } else {
+        (None, None)
+    };
+
+    if matches!(job.stock, openmill_core::StockDef::MeshFile { .. }) {
+        let sm = stock_mesh
+            .as_ref()
+            .context("Mesh file stock needs an embedded stock mesh")?;
+        if let Some(ref mut m) = model {
+            m.stock = openmill_core::StockShape::Mesh { mesh: sm.clone() };
+        }
+    }
+
     if matches!(job.stock, openmill_core::StockDef::ImportedModel) {
         let source = model
             .as_ref()
@@ -383,6 +479,8 @@ fn load_bundle_reader<R: Read + Seek>(reader: R) -> Result<LoadedBundle> {
         job,
         model,
         model_blob,
+        stock_blob,
+        stock_mesh,
     })
 }
 
@@ -399,13 +497,19 @@ fn read_text_entry<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> R
     Ok(buf)
 }
 
-fn find_first_model_entry<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Option<String> {
+fn find_first_model_entry<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    stock_entry: Option<&str>,
+) -> Option<String> {
     (0..archive.len()).find_map(|i| {
         archive
             .by_index(i)
             .ok()
             .map(|f| f.name().to_string())
             .filter(|n| {
+                if stock_entry == Some(n.as_str()) || n.starts_with("stock/") {
+                    return false;
+                }
                 let lc = n.to_lowercase();
                 lc.ends_with(".stl")
                     || lc.ends_with(".3mf")
@@ -426,6 +530,20 @@ fn sanitize_model_name(filename: &str, ext: &str) -> String {
         format!("{stem}.stl")
     } else {
         format!("{stem}.{ext}")
+    }
+}
+
+fn sanitize_stock_name(filename: &str, ext: &str) -> String {
+    let stem = Path::new(filename)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "stock".into());
+    let norm_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if norm_ext.is_empty() {
+        format!("{stem}.stl")
+    } else {
+        format!("{stem}.{norm_ext}")
     }
 }
 
@@ -811,5 +929,69 @@ mod tests {
         assert!((model.aabb.maxs.x - 10.).abs() < 0.01);
         assert_eq!(model.step_faces.len(), 6);
         assert!(model.step_faces.iter().all(|face| face.solid == Some(1) && face.surface == "Plane"));
+    }
+
+    #[test]
+    fn mesh_file_stock_roundtrips_in_omp_and_rejects_open_or_missing_stock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mesh-stock.omp");
+        let stock_bytes = include_bytes!("../../openmill-core/tests/fixtures/box_mm.stl").to_vec();
+        let stock_blob = ModelBlob {
+            filename: "blank_cast.stl".into(),
+            ext: "stl".into(),
+            bytes: stock_bytes.clone(),
+        };
+        let mut job = Job::default();
+        job.stock = openmill_core::StockDef::MeshFile {
+            path: "local_only/blank_cast.stl".into(),
+        };
+
+        // Saving without the stock blob must fail.
+        assert!(save_bundle(&path, &job, None).is_err());
+
+        // Saving with stock blob succeeds even when no target model is loaded.
+        save_bundle_with_stock(&path, &job, None, Some(&stock_blob)).unwrap();
+        let restored = load_bundle(&path).unwrap();
+        assert!(restored.model.is_none());
+        assert_eq!(restored.stock_blob.as_ref().unwrap().bytes, stock_bytes);
+        let mesh = restored.stock_mesh.as_ref().unwrap();
+        assert_eq!(mesh.indices().len(), 12);
+        let shape = restored.job.resolve_stock_shape(Some(mesh)).unwrap();
+        assert!(matches!(shape, openmill_core::StockShape::Mesh { .. }));
+        match &restored.job.stock {
+            openmill_core::StockDef::MeshFile { path } => {
+                assert_eq!(path, "stock/blank_cast.stl");
+            }
+            other => panic!("unexpected stock: {other:?}"),
+        }
+
+        // With both a part model and a mesh stock, both are preserved without colliding.
+        let model_blob = ModelBlob {
+            filename: "blank_cast.stl".into(),
+            ext: "stl".into(),
+            bytes: stock_bytes.clone(),
+        };
+        job.model_path = Some("blank_cast.stl".into());
+        save_bundle_with_stock(&path, &job, Some(&model_blob), Some(&stock_blob)).unwrap();
+        let both = load_bundle(&path).unwrap();
+        assert!(both.model.is_some());
+        assert!(both.stock_mesh.is_some());
+        assert!(matches!(
+            both.model.as_ref().unwrap().stock,
+            openmill_core::StockShape::Mesh { .. }
+        ));
+
+        // Open (non-watertight) stock STL fails on load.
+        let mut open_bytes = stock_bytes;
+        open_bytes.truncate(84 + 10 * 50);
+        open_bytes[80..84].copy_from_slice(&10u32.to_le_bytes());
+        let bad_blob = ModelBlob {
+            filename: "open.stl".into(),
+            ext: "stl".into(),
+            bytes: open_bytes,
+        };
+        let bad_path = dir.path().join("open-stock.omp");
+        save_bundle_with_stock(&bad_path, &job, Some(&model_blob), Some(&bad_blob)).unwrap();
+        assert!(load_bundle(&bad_path).is_err());
     }
 }

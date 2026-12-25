@@ -16,6 +16,16 @@ use openmill_core::{StepImportOptions, StockDef, WorkpieceModel};
 
 use crate::bundle::ModelBlob;
 
+/// Read and validate an external stock mesh file (`.stl` or `.3mf`) as a closed manifold solid.
+#[allow(dead_code)]
+pub fn load_stock_mesh_blob(
+    path: &std::path::Path,
+) -> anyhow::Result<(ModelBlob, Arc<parry3d::shape::TriMesh>)> {
+    let blob = ModelBlob::from_path(path)?;
+    let mesh = openmill_core::load_stock_mesh_bytes(&blob.ext, &blob.bytes)?;
+    Ok((blob, mesh))
+}
+
 /// Final outcome emitted once when the background import finishes.
 pub enum ImportOutcome {
     Loaded {

@@ -45,14 +45,17 @@ impl OpenMillApp {
     pub(super) fn annotation_controls(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let guides = &mut self.job.vectors.guides;
-        ui.checkbox(
-            &mut self.design.show_guides,
-            tr(
-                lang,
-                "Pokaż prowadnice i przyciągaj",
-                "Show and snap to guides",
-            ),
-        );
+        ui.horizontal(|ui| {
+            theme::tier_badge(ui, theme::UiMode::Standard, lang);
+            ui.checkbox(
+                &mut self.design.show_guides,
+                tr(
+                    lang,
+                    "Pokaż prowadnice i przyciągaj",
+                    "Show and snap to guides",
+                ),
+            );
+        });
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.design.guide_vertical, true, "X");
             ui.selectable_value(&mut self.design.guide_vertical, false, "Y");

@@ -5,6 +5,8 @@ mod errors;
 mod generate;
 #[cfg(test)]
 mod gpu_tests;
+#[cfg(test)]
+mod gpu_audit_suite;
 mod history;
 mod import_task;
 mod marching_cubes;

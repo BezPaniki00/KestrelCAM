@@ -5,8 +5,8 @@ use openmill_post::POST_PROCESSOR_NAMES;
 
 use super::logo::draw_bird_logo;
 use super::theme::{
-    tr, Lang, UiMode, ACCENT_ORANGE, BG_ELEVATED, BG_PANEL, BORDER_SUBTLE, INK_DARK, TEXT_MUTED,
-    TEXT_PRIMARY,
+    tier_color, tier_short_tag, tr, Lang, UiMode, ACCENT_ORANGE, BG_ELEVATED, BG_PANEL,
+    BORDER_SUBTLE, INK_DARK, TEXT_MUTED, TEXT_PRIMARY,
 };
 use super::{AppTab, OpenMillApp, ViewMode};
 
@@ -28,7 +28,15 @@ impl OpenMillApp {
                     ui.label(egui::RichText::new("KestrelCAM").strong().size(18.0));
                     ui.separator();
                     ui.menu_button(tr(lang, "Plik", "File"), |ui| {
-                        if ui.button(tr(lang, "Nowy projekt", "New Job")).clicked() {
+                        if ui
+                            .button(tr(lang, "Nowy projekt", "New Job"))
+                            .on_hover_text(tr(
+                                lang,
+                                "Tworzy pusty projekt obróbki (z zachowaniem biblioteki narzędzi).",
+                                "Creates a blank machining job while keeping the loaded tools.",
+                            ))
+                            .clicked()
+                        {
                             if self.confirm_replace_job() {
                                 self.replace_document(Self::blank_job(), None, None);
                                 self.load_tools_from_dir();
@@ -82,6 +90,11 @@ impl OpenMillApp {
                         });
                         if ui
                             .button(tr(lang, "Otwórz projekt (.json)...", "Open Job (.json)..."))
+                            .on_hover_text(tr(
+                                lang,
+                                "Wczytuje projekt z pliku JSON wraz z sąsiednimi plikami modeli.",
+                                "Opens a JSON job file and resolves adjacent model references.",
+                            ))
                             .clicked()
                         {
                             self.action_open_job();
@@ -89,6 +102,11 @@ impl OpenMillApp {
                         }
                         if ui
                             .button(tr(lang, "Zapisz projekt (.json)...", "Save Job (.json)..."))
+                            .on_hover_text(tr(
+                                lang,
+                                "Zapisuje konfigurację projektu jako czytelny plik JSON (Ctrl+Shift+S).",
+                                "Saves the job configuration as a plain JSON file (Ctrl+Shift+S).",
+                            ))
                             .clicked()
                         {
                             self.action_save_job();
@@ -101,6 +119,11 @@ impl OpenMillApp {
                                 "Otwórz paczkę (.omp)...  (Ctrl+O)",
                                 "Open Project (.omp)...  (Ctrl+O)",
                             ))
+                            .on_hover_text(tr(
+                                lang,
+                                "Otwiera przenośne archiwum .omp zawierające model, półfabrykat i obrazy.",
+                                "Opens a self-contained .omp project bundle with embedded model, stock, and assets.",
+                            ))
                             .clicked()
                         {
                             self.action_open_bundle();
@@ -111,6 +134,11 @@ impl OpenMillApp {
                                 lang,
                                 "Zapisz paczkę (.omp)...  (Ctrl+S)",
                                 "Save Project (.omp)...  (Ctrl+S)",
+                            ))
+                            .on_hover_text(tr(
+                                lang,
+                                "Pakuje projekt, model 3D, siatkę półfabrykatu i bitmapy do jednego pliku .omp.",
+                                "Saves the job, 3D model, stock mesh, and bitmaps into one portable .omp archive.",
                             ))
                             .clicked()
                         {
@@ -123,6 +151,11 @@ impl OpenMillApp {
                                 lang,
                                 "Importuj model 3D (STL/3MF/STEP)...",
                                 "Import Model (STL/3MF/STEP)...",
+                            ))
+                            .on_hover_text(tr(
+                                lang,
+                                "Wczytuje siatkę STL/3MF lub bryłę CAD STEP w tle bez blokowania interfejsu.",
+                                "Imports an STL/3MF mesh or STEP CAD model in the background.",
                             ))
                             .clicked()
                         {
@@ -161,6 +194,11 @@ impl OpenMillApp {
                                 "{} ({def_post})",
                                 tr(lang, "Eksport G-code", "Export G-code")
                             ))
+                            .on_hover_text(tr(
+                                lang,
+                                "Weryfikuje kolizje i limity osi, a następnie zapisuje kod NC dla aktywnego kontrolera.",
+                                "Runs full collision and travel verification, then exports G-code for the active controller.",
+                            ))
                             .clicked()
                         {
                             self.action_export_default_gcode();
@@ -168,7 +206,15 @@ impl OpenMillApp {
                         }
                         ui.separator();
                         for &name in POST_PROCESSOR_NAMES {
-                            if ui.button(format!("{name} G-code...")).clicked() {
+                            if ui
+                                .button(format!("{name} G-code..."))
+                                .on_hover_text(tr(
+                                    lang,
+                                    "Eksportuje zweryfikowany program NC w wybranym dialekcie kontrolera.",
+                                    "Exports verified NC output using this controller dialect.",
+                                ))
+                                .clicked()
+                            {
                                 self.action_export_gcode(name);
                                 ui.close_menu();
                             }
@@ -180,6 +226,11 @@ impl OpenMillApp {
                                 "Karta ustawcza (HTML)...",
                                 "Setup Sheet (HTML)...",
                             ))
+                            .on_hover_text(tr(
+                                lang,
+                                "Generuje samowystarczalny raport warsztatowy HTML z listą narzędzi, operacji i czasów.",
+                                "Generates a printable self-contained HTML shop-floor setup sheet.",
+                            ))
                             .clicked()
                         {
                             self.action_export_setup_sheet();
@@ -190,6 +241,11 @@ impl OpenMillApp {
                                 lang,
                                 "Obrobiony Stock (STL)...",
                                 "Carved Stock (STL)...",
+                            ))
+                            .on_hover_text(tr(
+                                lang,
+                                "Zapisuje aktualny kształt symulowanego materiału jako siatkę STL.",
+                                "Exports the current carved simulation voxel surface as an STL mesh.",
                             ))
                             .clicked()
                         {
@@ -250,27 +306,73 @@ impl OpenMillApp {
                         };
                         if ui
                             .button(tr(next, "PL", "EN"))
-                            .on_hover_text(tr(next, "Polski", "English"))
+                            .on_hover_text(tr(
+                                lang,
+                                "Przełącz język interfejsu i tooltipów (Polski / English)",
+                                "Switch UI and tooltip language (Polish / English)",
+                            ))
                             .clicked()
                         {
                             self.lang = next;
                         }
+                        let active_mode_text = format!(
+                            "[{}] {}",
+                            tier_short_tag(self.ui_mode, lang),
+                            self.ui_mode.label(lang)
+                        );
                         egui::ComboBox::from_id_salt("interface_mode")
-                            .width(124.)
-                            .selected_text(self.ui_mode.label(lang))
+                            .width(154.)
+                            .selected_text(
+                                egui::RichText::new(active_mode_text)
+                                    .color(tier_color(self.ui_mode))
+                                    .strong(),
+                            )
                             .show_ui(ui, |ui| {
                                 for mode in UiMode::ALL {
-                                    ui.selectable_value(&mut self.ui_mode, mode, mode.label(lang))
-                                        .on_hover_text(mode.description(lang));
+                                    let row_label = format!(
+                                        "● [{}] {}",
+                                        tier_short_tag(mode, lang),
+                                        mode.label(lang)
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.ui_mode,
+                                        mode,
+                                        egui::RichText::new(row_label).color(tier_color(mode)),
+                                    )
+                                    .on_hover_text(mode.description(lang));
                                 }
                             })
                             .response
-                            .on_hover_text(tr(lang, "Tryb interfejsu", "Interface mode"));
-                        for (tab, label) in [
-                            (AppTab::Machine, tr(lang, "Maszyny", "Machines")),
-                            (AppTab::Tools, tr(lang, "Narzędzia", "Tools")),
+                            .on_hover_text(tr(
+                                lang,
+                                "Poziom widoczności funkcji: Standard (3 osie + flip), Zaawansowany (4 osie), Ekspert (5 osi).",
+                                "Feature visibility tier: Standard (3-axis + flip), Advanced (4-axis), Expert (5-axis).",
+                            ));
+                        for (tab, label, tip) in [
+                            (
+                                AppTab::Machine,
+                                tr(lang, "Maszyny", "Machines"),
+                                tr(
+                                    lang,
+                                    "Konfiguracja kontrolera, limitów osi, kinematyki i streamera CNC.",
+                                    "Controller post-processor, axis limits, kinematics, and CNC streamer.",
+                                ),
+                            ),
+                            (
+                                AppTab::Tools,
+                                tr(lang, "Narzędzia", "Tools"),
+                                tr(
+                                    lang,
+                                    "Biblioteka narzędzi, geometria frezów, presety i dane skrawania.",
+                                    "Tool library, cutter geometries, presets, and cutting data.",
+                                ),
+                            ),
                         ] {
-                            if ui.add(tab_button(label, self.active_tab == tab)).clicked() {
+                            if ui
+                                .add(tab_button(label, self.active_tab == tab))
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
                                 self.switch_workflow_tab(tab);
                             }
                         }
@@ -278,20 +380,58 @@ impl OpenMillApp {
                 });
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    for (tab, label) in [
-                        (AppTab::Setup, tr(lang, "Ustawienia", "Setup")),
-                        (AppTab::Design, tr(lang, "Projekt 2D", "2D Design")),
-                        (AppTab::Sculpt, tr(lang, "Relief 3D", "3D Relief")),
+                    for (tab, label, tip) in [
+                        (
+                            AppTab::Setup,
+                            tr(lang, "Ustawienia", "Setup"),
+                            tr(
+                                lang,
+                                "Półfabrykat, punkt zerowy WCS, model 3D i mocowania.",
+                                "Stock, WCS work origin, 3D model, and fixtures.",
+                            ),
+                        ),
+                        (
+                            AppTab::Design,
+                            tr(lang, "Projekt 2D", "2D Design"),
+                            tr(
+                                lang,
+                                "Rysunek 2D, napisy, trasowanie bitmap, nesting i obróbka dwustronna.",
+                                "2D drawing, lettering, bitmap tracing, nesting, and two-sided flip.",
+                            ),
+                        ),
+                        (
+                            AppTab::Sculpt,
+                            tr(lang, "Relief 3D", "3D Relief"),
+                            tr(
+                                lang,
+                                "Rzeźbienie i modelowanie płaskorzeźb wysokościowych 3D.",
+                                "3D heightfield relief sculpting and modeling.",
+                            ),
+                        ),
                         (
                             AppTab::Manufacturing,
                             tr(lang, "Obróbka CAM", "Manufacturing"),
+                            tr(
+                                lang,
+                                "Tworzenie operacji CAM, parametrów strategii i generowanie ścieżek.",
+                                "CAM operations, strategy parameters, and toolpath generation.",
+                            ),
                         ),
                         (
                             AppTab::Simulate,
                             tr(lang, "Symulacja i NC", "Simulation & NC"),
+                            tr(
+                                lang,
+                                "Symulacja usuwania materiału 3D, analiza odchyłek i podgląd G-code.",
+                                "3D material removal simulation, deviation map, and G-code inspection.",
+                            ),
                         ),
                     ] {
-                        if ui.add(tab_button(label, self.active_tab == tab)).clicked() {
+                        if ui
+                            .add(tab_button(label, self.active_tab == tab))
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
                             self.switch_workflow_tab(tab);
                         }
                     }

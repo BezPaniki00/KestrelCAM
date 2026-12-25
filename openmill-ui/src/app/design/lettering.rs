@@ -68,6 +68,11 @@ impl OpenMillApp {
     pub(super) fn lettering_controls(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         ui.collapsing(tr(lang, "Tekst i fonty", "Text and fonts"), |ui| {
+            ui.horizontal(|ui| {
+                theme::tier_badge(ui, theme::UiMode::Standard, lang);
+                ui.weak(tr(lang, "Liternictwo wektorowe", "Vector lettering"))
+                    .on_hover_text(tooltips::tip_for("design_lettering", lang));
+            });
             let selected = &self.design.selected;
             let entity = self
                 .job
@@ -93,7 +98,11 @@ impl OpenMillApp {
             }
             let mut file = None;
             ui.horizontal_wrapped(|ui| {
-                if ui.button(tr(lang, "Plik fontu…", "Font file…")).clicked() {
+                if ui
+                    .button(tr(lang, "Plik fontu…", "Font file…"))
+                    .on_hover_text(tooltips::tip_for("design_font_ttf_shx", lang))
+                    .clicked()
+                {
                     file = rfd::FileDialog::new()
                         .add_filter("TTF / OTF / SHX", &["ttf", "otf", "shx"])
                         .pick_file();
@@ -425,22 +434,34 @@ impl OpenMillApp {
             let id = state
                 .editing
                 .clone()
-                .ok_or_else(|| anyhow::anyhow!("No lettering selected"))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!(tr(self.lang, "Nie wybrano napisu.", "No lettering selected"))
+                })?;
             ensure!(
                 self.design.selected.as_slice() == std::slice::from_ref(&id),
-                "Selection changed"
+                tr(self.lang, "Zmieniono zaznaczenie.", "Selection changed")
             );
             let doc = &mut self.job.vectors;
             let entity = doc
                 .entities
                 .iter_mut()
                 .find(|e| e.id == id && e.source_text.is_some())
-                .ok_or_else(|| anyhow::anyhow!("Source lettering is unavailable"))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!(tr(
+                        self.lang,
+                        "Źródło napisu jest niedostępne.",
+                        "Source lettering is unavailable"
+                    ))
+                })?;
             ensure!(
                 doc.layers
                     .iter()
                     .any(|l| l.id == entity.layer_id && l.visible && !l.locked),
-                "Layer is locked or hidden"
+                tr(
+                    self.lang,
+                    "Warstwa jest zablokowana lub ukryta.",
+                    "Layer is locked or hidden"
+                )
             );
             for p in &paths {
                 p.flatten(doc.tolerance_mm, entity.transform)?;

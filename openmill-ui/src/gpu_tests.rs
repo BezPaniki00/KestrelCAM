@@ -225,6 +225,7 @@ fn gpu_stock_mesh_preserves_box_and_blind_drill_geometry() {
         dispatch_origin: [0; 4],
         sdf_min: [0.; 4],
         sdf_max: [0.; 4],
+        form_knots: [[0.0; 4]; 8],
     };
     queue.write_buffer(&volume.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     let mut read_surface = || {
@@ -329,6 +330,7 @@ fn gpu_partial_progress_stock_mesh_rewind_and_reimport_stl() {
         dispatch_origin: [0; 4],
         sdf_min: [0.; 4],
         sdf_max: [0.; 4],
+        form_knots: [[0.0; 4]; 8],
     };
     base_uniforms.set_cutter(
         &ToolShape::FlatEnd {
@@ -646,6 +648,7 @@ fn gpu_imported_model_stock_carves_and_resets_to_exact_solid_mask() {
         dispatch_origin: [0; 4],
         sdf_min: [0.; 4],
         sdf_max: [0.; 4],
+        form_knots: [[0.0; 4]; 8],
     };
     queue.write_buffer(&volume.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -750,6 +753,7 @@ fn validate_profiles(motions: &[TestMotion]) {
                 dispatch_origin: [0; 4],
                 sdf_min: [0.; 4],
                 sdf_max: [0.; 4],
+                form_knots: [[0.0; 4]; 8],
             };
             uniforms.set_cutter(shape, 0);
             let [sx, sy, sz] = uniforms.swept_region(volume.resolution).unwrap();
@@ -822,11 +826,22 @@ fn validate_profiles(motions: &[TestMotion]) {
     }
 }
 
-fn test_stock_profiles() -> [ToolShape; 11] {
+fn test_stock_profiles() -> [ToolShape; 13] {
     [
         ToolShape::Lollipop { diameter: 5., neck_diameter: 2., flute_length: 6. },
         ToolShape::Dovetail { diameter: 6., width: 2., angle: 35., flute_length: 6. },
         ToolShape::TaperedMill { tip_diameter: 1., taper_angle: 12., flute_length: 6. },
+        ToolShape::DiamondDrag {
+            included_angle_deg: 90.,
+            tip_radius_mm: 0.1,
+            spring_preload_mm: 2.0,
+            flute_length: 4.0,
+        },
+        ToolShape::FormTool {
+            name: "OgeeTest".into(),
+            profile: vec![(0.0, 0.5), (1.5, 2.2), (3.0, 1.4), (5.0, 3.0)],
+            flute_length: 5.0,
+        },
         ToolShape::FlatEnd {
             diameter: 6.,
             flute_length: 6.,
@@ -1042,6 +1057,7 @@ fn gpu_variable_axis_sweeps_match_cpu_profiles() {
             dispatch_origin: [0; 4],
             sdf_min: [0.; 4],
             sdf_max: [0.; 4],
+            form_knots: [[0.0; 4]; 8],
         };
         uniforms.set_cutter(shape, 0);
         let [sx, sy, sz] = uniforms.swept_region(volume.resolution).unwrap();
@@ -1241,6 +1257,7 @@ fn carve_toolpath_slice_cumulative(
             dispatch_origin: [0; 4],
             sdf_min: [0.0; 4],
             sdf_max: [0.0; 4],
+            form_knots: [[0.0; 4]; 8],
         };
         u.set_cutter(&tool.shape, op_id);
         let Some([sx, sy, sz]) = u.swept_region(volume.resolution) else {

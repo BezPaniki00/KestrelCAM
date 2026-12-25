@@ -34,8 +34,9 @@ pub use sketch_drag::{
 };
 pub use projected_vcarve::{ProjectedVCarve, ProjectedVCarveParams, RasterImage};
 pub use relief_cam::{
-    tool_tip_z_on_heightfield, ReliefFinishing, ReliefFinishingParams, ReliefRoughing,
-    ReliefRoughingParams, ReliefRoughingPattern,
+    analyze_relief_tool_residual, tool_tip_z_on_heightfield, ReliefFinishing,
+    ReliefFinishingParams, ReliefResidualReport, ReliefRoughing, ReliefRoughingParams,
+    ReliefRoughingPattern,
 };
 pub mod params;
 pub mod simultaneous_4axis;

@@ -1,4 +1,8 @@
-use super::{theme::tr, OpenMillApp, ViewMode};
+use super::{
+    theme::{tier_badge, tr, UiMode},
+    tooltips::tip_for,
+    OpenMillApp, ViewMode,
+};
 use anyhow::{ensure, Context, Result};
 use nalgebra::{Point3, Vector3};
 use openmill_core::sdf::{self, Deviation, DeviationReport, DistanceField};
@@ -83,21 +87,43 @@ impl OpenMillApp {
     }
 
     pub(super) fn begin_stock_comparison(&mut self, measure_stock: bool) -> Result<()> {
+        let lang = self.lang;
         ensure!(
             !self.deviation.busy(),
-            "A stock comparison is already running"
+            "{}",
+            tr(
+                lang,
+                "Porównanie materiału już trwa",
+                "A stock comparison is already running"
+            )
         );
         ensure!(
             self.view_mode == ViewMode::Simulation && self.stock_mask_task.is_none(),
-            "The simulation stock is still being prepared"
+            "{}",
+            tr(
+                lang,
+                "Materiał symulacji jest nadal przygotowywany",
+                "The simulation stock is still being prepared"
+            )
         );
         if measure_stock {
             ensure!(
                 self.stock_at_cursor() && !self.paths_are_stale(),
-                "Pause the simulation and wait for it to reach the selected point"
+                "{}",
+                tr(
+                    lang,
+                    "Zatrzymaj symulację i poczekaj, aż osiągnie wybrany punkt",
+                    "Pause the simulation and wait for it to reach the selected point"
+                )
             );
         }
-        let model = self.model.as_ref().context("No target model loaded")?;
+        let model = self.model.as_ref().with_context(|| {
+            tr(
+                lang,
+                "Brak wczytanego modelu docelowego",
+                "No target model loaded",
+            )
+        })?;
         let render = self.render_state.as_ref().context("Renderer unavailable")?;
         let viewport = self.viewport.as_ref().context("Viewport unavailable")?;
         let (min, max) = viewport.stock_bounds.context("Stock bounds unavailable")?;
@@ -216,12 +242,14 @@ impl OpenMillApp {
         let lang = self.lang;
         ui.separator();
         ui.horizontal_wrapped(|ui| {
+            tier_badge(ui, UiMode::Standard, lang);
             if ui
                 .add_enabled(
                     !self.deviation.busy()
                         && self.stock_at_cursor(),
                     egui::Button::new(tr(lang, "Porównaj z modelem", "Compare to target")),
                 )
+                .on_hover_text(tip_for("sim_deviation_tolerance", lang))
                 .on_disabled_hover_text(tr(
                     lang,
                     "Zatrzymaj symulację i poczekaj na przeliczenie materiału.",
@@ -243,7 +271,7 @@ impl OpenMillApp {
                             .prefix("±")
                             .suffix(" mm"),
                     )
-                    .on_hover_text(tr(lang, "Tolerancja porównania", "Comparison tolerance"))
+                    .on_hover_text(tip_for("sim_deviation_tolerance", lang))
                     .changed()
                 {
                     self.deviation.report = None;
@@ -267,15 +295,30 @@ impl OpenMillApp {
                 ui.colored_label(
                     egui::Color32::from_rgb(102, 184, 255),
                     tr(lang, "Naddatek", "Excess"),
-                );
+                )
+                .on_hover_text(tr(
+                    lang,
+                    "Niebieski: pozostały naddatek powyżej tolerancji.",
+                    "Blue: excess material remaining beyond tolerance.",
+                ));
                 ui.colored_label(
-                    egui::Color32::from_rgb(82, 214, 108),
+                    egui::Color32::from_rgb(218, 222, 228),
                     tr(lang, "W tolerancji", "In tolerance"),
-                );
+                )
+                .on_hover_text(tr(
+                    lang,
+                    "Srebrnoszary: powierzchnia mieści się w zadanej tolerancji.",
+                    "Silver-gray: surface is within the target tolerance.",
+                ));
                 ui.colored_label(
                     egui::Color32::from_rgb(255, 104, 92),
                     tr(lang, "Podcięcie", "Overcut"),
-                );
+                )
+                .on_hover_text(tr(
+                    lang,
+                    "Czerwony: nadmierne wybranie (podcięcie) poniżej tolerancji.",
+                    "Red: overcut gouge exceeding the tolerance.",
+                ));
             });
         }
         let Some(report) = self

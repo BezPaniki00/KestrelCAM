@@ -24,12 +24,26 @@ pub struct StepSolid {
     pub triangle_count: usize,
 }
 
+#[derive(Deserialize, Default)]
+struct StepFaceMeta {
+    #[serde(default)]
+    area_mm2: Option<f64>,
+    #[serde(default)]
+    axis_or_normal: Option<[f64; 3]>,
+    #[serde(default)]
+    origin_mm: Option<[f64; 3]>,
+    #[serde(default)]
+    radius_mm: Option<f64>,
+}
+
 #[derive(Deserialize)]
 struct StepTreeFile {
     #[serde(default)]
     solids: Vec<StepSolid>,
     #[serde(default)]
     face_colors: Vec<Option<[u8; 3]>>,
+    #[serde(default)]
+    face_meta: Vec<StepFaceMeta>,
 }
 
 #[derive(Clone, Debug)]
@@ -39,6 +53,10 @@ pub struct StepFace {
     pub surface: &'static str,
     pub color_rgb: Option<[u8; 3]>,
     pub triangles: std::ops::Range<usize>,
+    pub area_mm2: Option<f64>,
+    pub axis_or_normal: Option<[f64; 3]>,
+    pub origin_mm: Option<[f64; 3]>,
+    pub radius_mm: Option<f64>,
 }
 
 fn decode_faces(bytes: &[u8], retained: &[bool]) -> Result<Vec<StepFace>> {
@@ -67,6 +85,10 @@ fn decode_faces(bytes: &[u8], retained: &[bool]) -> Result<Vec<StepFace>> {
             surface,
             color_rgb: None,
             triangles: start..kept,
+            area_mm2: None,
+            axis_or_normal: None,
+            origin_mm: None,
+            radius_mm: None,
         });
     }
     ensure!(
@@ -84,6 +106,9 @@ pub struct StepImportOptions {
     /// Angular deflection in radians.
     pub angular_deflection: f64,
     pub max_triangles: u32,
+    /// Run Open CASCADE `ShapeFix_Shape` before tessellation and face extraction.
+    #[serde(default)]
+    pub heal_geometry: bool,
 }
 
 impl Default for StepImportOptions {
@@ -92,6 +117,7 @@ impl Default for StepImportOptions {
             linear_deflection: 0.05,
             angular_deflection: 0.2,
             max_triangles: 2_000_000,
+            heal_geometry: false,
         }
     }
 }
@@ -193,6 +219,7 @@ pub fn import_step_reader_cancellable(
         .arg(options.linear_deflection.to_string())
         .arg(options.angular_deflection.to_string())
         .arg(options.max_triangles.to_string())
+        .arg(if options.heal_geometry { "1" } else { "0" })
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     #[cfg(windows)]
@@ -269,8 +296,16 @@ pub fn import_step_reader_cancellable(
     let tree_path = mesh.with_extension("stl.tree.json");
     if let Ok(tree_bytes) = std::fs::read(&tree_path) {
         if let Ok(tree) = serde_json::from_slice::<StepTreeFile>(&tree_bytes) {
-            for (face, col) in faces.iter_mut().zip(tree.face_colors.into_iter()) {
-                face.color_rgb = col;
+            for (idx, face) in faces.iter_mut().enumerate() {
+                if let Some(col) = tree.face_colors.get(idx).copied().flatten() {
+                    face.color_rgb = Some(col);
+                }
+                if let Some(meta) = tree.face_meta.get(idx) {
+                    face.area_mm2 = meta.area_mm2;
+                    face.axis_or_normal = meta.axis_or_normal;
+                    face.origin_mm = meta.origin_mm;
+                    face.radius_mm = meta.radius_mm;
+                }
             }
             solids = tree.solids;
             for solid in &mut solids {
@@ -401,10 +436,15 @@ mod tests {
             linear_deflection: 0.01,
             angular_deflection: 0.1,
             max_triangles: 500_000,
+            heal_geometry: true,
         };
         let json = serde_json::to_string(&opts).unwrap();
         let back: StepImportOptions = serde_json::from_str(&json).unwrap();
         assert_eq!(opts, back);
         assert!(back.validate().is_ok());
+
+        let legacy: StepImportOptions =
+            serde_json::from_str(r#"{"linear_deflection":0.02,"angular_deflection":0.15,"max_triangles":100000}"#).unwrap();
+        assert!(!legacy.heal_geometry);
     }
 }

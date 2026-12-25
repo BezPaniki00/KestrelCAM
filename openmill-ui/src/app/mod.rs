@@ -15,6 +15,7 @@ mod smoke;
 mod strategy_params;
 mod tabs;
 mod theme;
+mod tooltips;
 mod viewcube;
 
 use strategy_params::{default_params_for, show_strategy_params};
@@ -196,6 +197,10 @@ pub struct OpenMillApp {
     /// has been imported, or if the model was loaded by re-deriving from
     /// a non-bundled source we can't preserve.
     imported_model: Option<ModelBlob>,
+    stock_blob: Option<ModelBlob>,
+    stock_mesh: Option<std::sync::Arc<parry3d::shape::TriMesh>>,
+    stock_mesh_error: Option<String>,
+    tool_library_doc: Option<ToolLibraryDocument>,
     model_sources: crate::model_sources::ModelSources,
     smoke_test: Option<smoke::SmokeTest>,
 
@@ -529,6 +534,10 @@ impl OpenMillApp {
             autosave: Autosave::new(&job),
             recovery_offer,
             imported_model: None,
+            stock_blob: None,
+            stock_mesh: None,
+            stock_mesh_error: None,
+            tool_library_doc: None,
             model_sources: Default::default(),
             smoke_test: None,
             generation: None,
@@ -772,10 +781,21 @@ impl eframe::App for OpenMillApp {
             ctx.request_repaint();
         }
         if self.smoke_test.is_none() {
-            match self.autosave.tick(&self.job, self.imported_model.as_ref()) {
-                Ok(Some(p)) => self.log.push(format!("Autosaved to {}", p.display())),
+            match self.autosave.tick_with_stock(
+                &self.job,
+                self.imported_model.as_ref(),
+                self.stock_blob.as_ref(),
+            ) {
+                Ok(Some(p)) => self.log.push(format!(
+                    "{} {}",
+                    theme::tr(self.lang, "Autozapisano do", "Autosaved to"),
+                    p.display()
+                )),
                 Ok(None) => {}
-                Err(error) => self.log.push(format!("Autosave failed: {error:#}")),
+                Err(error) => self.log.push(format!(
+                    "{}: {error:#}",
+                    theme::tr(self.lang, "Błąd autozapisu", "Autosave failed")
+                )),
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(autosave::INTERVAL_SECS));
         }
@@ -803,13 +823,34 @@ impl OpenMillApp {
                     &model.mesh,
                 );
             } else {
-                let blank = crate::generate::blank_stock_reference(&self.job.stock);
-                let origin_aabb = blank.unwrap_or_else(|| parry3d::bounding_volume::Aabb::new(
-                    nalgebra::Point3::origin(),
-                    nalgebra::Point3::origin(),
-                ));
-                let stock = self.job.stock.to_shape();
-                if self.view_mode == ViewMode::Simulation && blank.is_some() {
+                let (origin_aabb, stock, has_blank) = if matches!(self.job.stock, StockDef::MeshFile { .. }) {
+                    if let Some(mesh) = &self.stock_mesh {
+                        (
+                            *mesh.local_aabb(),
+                            StockShape::Mesh { mesh: mesh.clone() },
+                            true,
+                        )
+                    } else {
+                        (
+                            parry3d::bounding_volume::Aabb::new(
+                                nalgebra::Point3::origin(),
+                                nalgebra::Point3::origin(),
+                            ),
+                            self.job.stock.to_shape(),
+                            false,
+                        )
+                    }
+                } else {
+                    let blank = crate::generate::blank_stock_reference(&self.job.stock);
+                    let origin_aabb = blank.unwrap_or_else(|| {
+                        parry3d::bounding_volume::Aabb::new(
+                            nalgebra::Point3::origin(),
+                            nalgebra::Point3::origin(),
+                        )
+                    });
+                    (origin_aabb, self.job.stock.to_shape(), blank.is_some())
+                };
+                if self.view_mode == ViewMode::Simulation && has_blank {
                     vp.upload_blank_stock(&rs.device, &rs.queue, &origin_aabb, &stock);
                 } else {
                     vp.upload_stock_wireframe_only(&rs.device, &origin_aabb, &stock);
@@ -847,23 +888,47 @@ impl OpenMillApp {
                         Ok(()) => {
                             self.sim_op_idx = None;
                             self.sim_prev_progress = 0.0;
-                            self.log
-                                .push("Model stock mask initialized in background.".into());
+                            self.log.push(
+                                theme::tr(
+                                    self.lang,
+                                    "Zainicjowano maskę materiału modelu w tle.",
+                                    "Model stock mask initialized in background.",
+                                )
+                                .into(),
+                            );
                         }
                         Err(e) => {
-                            self.log
-                                .push(format!("Failed to apply model stock mask: {e:#}"));
+                            self.log.push(format!(
+                                "{}: {e:#}",
+                                theme::tr(
+                                    self.lang,
+                                    "Nie można zastosować maski materiału modelu",
+                                    "Failed to apply model stock mask",
+                                )
+                            ));
                         }
                     }
                 }
             }
             crate::stock_cache::StockMaskOutcome::Cancelled => {
-                self.log
-                    .push("Model stock mask initialization cancelled.".into());
+                self.log.push(
+                    theme::tr(
+                        self.lang,
+                        "Anulowano inicjalizację maski materiału modelu.",
+                        "Model stock mask initialization cancelled.",
+                    )
+                    .into(),
+                );
             }
             crate::stock_cache::StockMaskOutcome::Failed(error) => {
-                self.log
-                    .push(format!("Model stock mask failed: {error}"));
+                self.log.push(format!(
+                    "{}: {error}",
+                    theme::tr(
+                        self.lang,
+                        "Błąd maski materiału modelu",
+                        "Model stock mask failed",
+                    )
+                ));
             }
         }
     }
@@ -983,8 +1048,11 @@ impl OpenMillApp {
             if let Some(task) = self.generation.take() {
                 task.join();
             }
-            self.job_timing = file_actions::estimate_job_timing(
-                &self.job, self.model.as_ref(), &self.toolpaths,
+            self.job_timing = file_actions::estimate_job_timing_with_stock(
+                &self.job,
+                self.model.as_ref(),
+                &self.toolpaths,
+                self.stock_mesh.as_ref(),
             );
         } else {
             // Keep repainting while the worker is running so the progress
@@ -1038,7 +1106,13 @@ impl OpenMillApp {
             self.update_sim_gcode();
             self.update_sim_viewport();
         }
-        let task = GenerationTask::spawn_with_cached(&self.job, self.model.as_ref(), selected, &self.toolpaths);
+        let task = GenerationTask::spawn_with_cached_and_stock(
+            &self.job,
+            self.model.as_ref(),
+            selected,
+            &self.toolpaths,
+            self.stock_mesh.clone(),
+        );
         self.log
             .push(format!("{} {}", theme::tr(self.lang, "Liczba operacji do przeliczenia", "Operations to generate"), task.total));
         self.generation = Some(task);
@@ -1381,11 +1455,95 @@ fn step_sim_move_forward_during_catchup_never_rewinds_target() {
 }
 
 impl OpenMillApp {
+    pub(super) fn resolved_stock_shape(&self) -> StockShape {
+        if matches!(self.job.stock, StockDef::MeshFile { .. }) {
+            if let Some(mesh) = &self.stock_mesh {
+                return StockShape::Mesh { mesh: mesh.clone() };
+            }
+        }
+        self.job.stock.to_shape()
+    }
+
+    pub(super) fn on_active_machine_changed(&mut self) {
+        let lang = self.lang;
+        let has_linked = self.job.tools.iter().any(|t| t.library.is_some());
+        if has_linked {
+            if let Some(doc) = self.tool_library_doc.as_ref() {
+                match doc.apply_to_job(&mut self.job) {
+                    Ok(updated) if updated > 0 => {
+                        self.log.push(format!(
+                            "{} {} ({})",
+                            theme::tr(lang, "Zaktualizowano narzędzia dla maszyny:", "Updated linked tools for machine:"),
+                            self.job.machine.name,
+                            updated
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        self.log.push(format!(
+                            "{}: {err:#}",
+                            theme::tr(lang, "Konflikt przypisań narzędzi dla maszyny", "Machine tool assignment conflict")
+                        ));
+                    }
+                }
+            }
+        }
+        let mat_id = self.job.material_id.as_deref().unwrap_or("");
+        let machine_name = self.job.machine.name.as_str();
+        let mut preset_refreshed = 0usize;
+        for tool in &mut self.job.tools {
+            if tool.presets.is_empty() {
+                continue;
+            }
+            let best = tool
+                .presets
+                .iter()
+                .position(|p| {
+                    p.applies_to(machine_name)
+                        && !mat_id.is_empty()
+                        && (p.material.eq_ignore_ascii_case(mat_id)
+                            || p.name.eq_ignore_ascii_case(mat_id))
+                })
+                .or_else(|| {
+                    tool.presets.iter().position(|p| {
+                        p.cutting
+                            .as_ref()
+                            .is_some_and(|c| c.machine_id.as_deref() == Some(machine_name))
+                    })
+                })
+                .or_else(|| tool.presets.iter().position(|p| p.applies_to(machine_name)));
+            if let Some(idx) = best {
+                if tool.default_preset != Some(idx) {
+                    tool.default_preset = Some(idx);
+                    preset_refreshed += 1;
+                }
+            }
+        }
+        if preset_refreshed > 0 {
+            self.log.push(format!(
+                "{} {} ({preset_refreshed})",
+                theme::tr(lang, "Odświeżono domyślne presety narzędzi dla:", "Refreshed default tool presets for:"),
+                self.job.machine.name
+            ));
+        }
+    }
+
     fn replace_document(
+        &mut self,
+        job: Job,
+        model_blob: Option<ModelBlob>,
+        model: Option<WorkpieceModel>,
+    ) {
+        self.replace_document_with_stock(job, model_blob, model, None, None);
+    }
+
+    pub(super) fn replace_document_with_stock(
         &mut self,
         mut job: Job,
         model_blob: Option<ModelBlob>,
         model: Option<WorkpieceModel>,
+        stock_blob: Option<ModelBlob>,
+        stock_mesh: Option<std::sync::Arc<parry3d::shape::TriMesh>>,
     ) {
         if let Some(task) = self.model_import.take() {
             task.request_cancel();
@@ -1396,6 +1554,7 @@ impl OpenMillApp {
         self.selected_tool = None;
         self.selected_op = None;
         self.pick_face_mode = false;
+        self.stock_mesh_error = None;
         self.switch_workflow_tab(AppTab::Setup);
         self.model_sources = Default::default();
         if let (Some(blob), Some(model)) = (&model_blob, &model) {
@@ -1404,6 +1563,11 @@ impl OpenMillApp {
             }
             self.model_sources.remember(&mut job, blob, model);
         }
+        if let (Some(sblob), Some(smesh)) = (&stock_blob, &stock_mesh) {
+            self.model_sources.remember_stock(&mut job, sblob, smesh.clone());
+        }
+        self.stock_blob = stock_blob;
+        self.stock_mesh = stock_mesh;
         self.job = job;
         self.on_job_replaced();
         self.history.reset(&self.job);
@@ -1426,6 +1590,7 @@ impl OpenMillApp {
             if before.as_deref() == Some(target.toolpath_snapshot()?.as_slice()) {
                 return Ok(None);
             }
+            self.model_sources.restore_stock(target)?;
             self.model_sources.restore(target).map(Some)
         });
         let prepared = match step {
@@ -1445,7 +1610,11 @@ impl OpenMillApp {
             self.selected_fixture = None;
             self.placing_fixture = false;
         }
-        self.log.push(if redo { "Redo" } else { "Undo" }.into());
+        self.log.push(if redo {
+            theme::tr(self.lang, "Ponów", "Redo")
+        } else {
+            theme::tr(self.lang, "Cofnij", "Undo")
+        }.into());
     }
 
     fn invalidate_toolpaths(&mut self) {
@@ -1587,15 +1756,22 @@ impl OpenMillApp {
                 b'?' => streamer.query_status()?,
                 b'!' => {
                     streamer.feed_hold()?;
-                    Some("Hold sent (!)".into())
+                    Some(theme::tr(self.lang, "Wysłano Pauza (!)", "Hold sent (!)").into())
                 }
                 b'~' => {
                     streamer.cycle_start()?;
-                    Some("Resume sent (~)".into())
+                    Some(theme::tr(self.lang, "Wysłano Wznów (~)", "Resume sent (~)").into())
                 }
                 0x18 => {
                     streamer.soft_reset()?;
-                    Some("Soft-reset sent (Ctrl-X)".into())
+                    Some(
+                        theme::tr(
+                            self.lang,
+                            "Wysłano miękki reset (Ctrl-X)",
+                            "Soft-reset sent (Ctrl-X)",
+                        )
+                        .into(),
+                    )
                 }
                 _ => anyhow::bail!("Unsupported realtime byte 0x{byte:02x}"),
             }
@@ -1606,15 +1782,22 @@ impl OpenMillApp {
                 b'?' => streamer.query_status()?,
                 b'!' => {
                     streamer.feed_hold()?;
-                    Some("Loopback Hold (!)".into())
+                    Some(theme::tr(self.lang, "Loopback Pauza (!)", "Loopback Hold (!)").into())
                 }
                 b'~' => {
                     streamer.cycle_start()?;
-                    Some("Loopback Resume (~)".into())
+                    Some(theme::tr(self.lang, "Loopback Wznów (~)", "Loopback Resume (~)").into())
                 }
                 0x18 => {
                     streamer.soft_reset()?;
-                    Some("Loopback Soft-reset (Ctrl-X)".into())
+                    Some(
+                        theme::tr(
+                            self.lang,
+                            "Loopback miękki reset (Ctrl-X)",
+                            "Loopback Soft-reset (Ctrl-X)",
+                        )
+                        .into(),
+                    )
                 }
                 _ => anyhow::bail!("Unsupported realtime byte 0x{byte:02x}"),
             }
@@ -1696,6 +1879,7 @@ impl OpenMillApp {
         )?;
         let merge_report = local_pkg.merge_non_destructive(&incoming.library, &incoming.materials)?;
         let imported = tabs::import_assigned_tools(&mut self.job, &incoming.library)?;
+        self.tool_library_doc = Some(incoming.library);
         self.selected_tool = self.job.tools.iter().position(|t| t.library.is_some());
         let msg = format!(
             "{}: +{}/{} {} ({})",
@@ -1786,13 +1970,20 @@ impl OpenMillApp {
         }
         let report = worst.ok_or_else(|| anyhow::anyhow!("UV mapping produced no paths"))?;
         self.replace_mapped_paths(idx, mapped)?;
-        self.log.push(format!(
-            "{} #{}: stretch {:.2}x, anisotropy {:.2}x",
-            theme::tr(self.lang, "Mapowanie UV operacji", "UV-mapped operation"),
-            idx + 1,
-            report.max_stretch,
-            report.max_anisotropy
-        ));
+        self.log.push(match self.lang {
+            theme::Lang::Pl => format!(
+                "Mapowanie UV operacji #{}: rozciągnięcie {:.2}x, anizotropia {:.2}x",
+                idx + 1,
+                report.max_stretch,
+                report.max_anisotropy
+            ),
+            theme::Lang::En => format!(
+                "UV-mapped operation #{}: stretch {:.2}x, anisotropy {:.2}x",
+                idx + 1,
+                report.max_stretch,
+                report.max_anisotropy
+            ),
+        });
         Ok(report)
     }
 
@@ -1814,17 +2005,30 @@ impl OpenMillApp {
         }
         self.refresh_viewport_stock();
         self.invalidate_toolpaths();
-        self.log.push(format!(
-            "Mesh repair: welded {}, removed {}, flipped {} (boundary {} → {}, inverted {} → {}, watertight: {}).",
-            report.welded_vertices,
-            report.removed_degenerate,
-            report.flipped_triangles,
-            report.before.boundary_edges,
-            report.after.boundary_edges,
-            report.before.inverted_winding_edges,
-            report.after.inverted_winding_edges,
-            report.after.is_watertight,
-        ));
+        self.log.push(match self.lang {
+            theme::Lang::Pl => format!(
+                "Naprawa siatki: złączono {}, usunięto {}, odwrócono {} (krawędzie brzegowe {} → {}, odwrócone {} → {}, szczelna: {}).",
+                report.welded_vertices,
+                report.removed_degenerate,
+                report.flipped_triangles,
+                report.before.boundary_edges,
+                report.after.boundary_edges,
+                report.before.inverted_winding_edges,
+                report.after.inverted_winding_edges,
+                report.after.is_watertight,
+            ),
+            theme::Lang::En => format!(
+                "Mesh repair: welded {}, removed {}, flipped {} (boundary {} → {}, inverted {} → {}, watertight: {}).",
+                report.welded_vertices,
+                report.removed_degenerate,
+                report.flipped_triangles,
+                report.before.boundary_edges,
+                report.after.boundary_edges,
+                report.before.inverted_winding_edges,
+                report.after.inverted_winding_edges,
+                report.after.is_watertight,
+            ),
+        });
         Ok(report)
     }
 
@@ -1841,7 +2045,12 @@ impl OpenMillApp {
         }
         self.reset_playback();
         self.update_sim_gcode();
-        self.job_timing = file_actions::estimate_job_timing(&self.job, self.model.as_ref(), &self.toolpaths);
+        self.job_timing = file_actions::estimate_job_timing_with_stock(
+            &self.job,
+            self.model.as_ref(),
+            &self.toolpaths,
+            self.stock_mesh.as_ref(),
+        );
         if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
             vp.upload_toolpath(&rs.device, &self.toolpaths[idx], None, &[]);
         }
@@ -2009,16 +2218,26 @@ impl OpenMillApp {
                 }
                 Ok(_) => {}
                 Err(err) => {
-                    self.log.push(format!("Optimize rapids skipped for op #{}: {err:#}", idx + 1));
+                    self.log.push(match self.lang {
+                        theme::Lang::Pl => format!(
+                            "Pominięto optymalizację przejazdów dla operacji #{}: {err:#}",
+                            idx + 1
+                        ),
+                        theme::Lang::En => format!(
+                            "Optimize rapids skipped for op #{}: {err:#}",
+                            idx + 1
+                        ),
+                    });
                 }
             }
         }
         if any_changed {
             self.reset_playback();
-            self.job_timing = file_actions::estimate_job_timing(
+            self.job_timing = file_actions::estimate_job_timing_with_stock(
                 &self.job,
                 self.model.as_ref(),
                 &self.toolpaths,
+                self.stock_mesh.as_ref(),
             );
             self.update_sim_gcode();
             self.update_sim_viewport();
@@ -2272,7 +2491,14 @@ impl OpenMillApp {
     /// may now point to different (or removed) items.
     fn on_job_replaced(&mut self) {
         let scene = self.model_sources.restore(&self.job).unwrap_or_else(|error| {
-            self.log.push(format!("Cannot restore model: {error:#}"));
+            self.log.push(format!(
+                "{}: {error:#}",
+                theme::tr(
+                    self.lang,
+                    "Nie można odtworzyć modelu",
+                    "Cannot restore model",
+                )
+            ));
             None
         });
         self.install_restored_scene(scene);
@@ -2286,8 +2512,30 @@ impl OpenMillApp {
         self.active_heightfield = None;
         self.sculpt_pending = false;
         self.sculpt_mode = false;
+        self.stock_mesh_error = None;
         self.invalidate_toolpaths();
         (self.imported_model, self.model) = scene.unzip();
+        if matches!(self.job.stock, StockDef::MeshFile { .. }) {
+            match self.model_sources.restore_stock(&self.job) {
+                Ok(Some((sblob, smesh))) => {
+                    self.stock_blob = Some(sblob);
+                    self.stock_mesh = Some(smesh);
+                }
+                Ok(None) => {
+                    self.stock_blob = None;
+                    self.stock_mesh = None;
+                }
+                Err(error) => {
+                    self.log.push(format!(
+                        "{}: {error:#}",
+                        theme::tr(self.lang, "Nie można odtworzyć siatki półfabrykatu", "Cannot restore stock mesh")
+                    ));
+                }
+            }
+        } else {
+            self.stock_blob = None;
+            self.stock_mesh = None;
+        }
         if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
             vp.clear_model();
             if let Some(model) = &self.model {
@@ -2531,12 +2779,13 @@ impl OpenMillApp {
     }
 
     fn show_recovery_modal(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
         let mut decision: Option<bool> = None; // Some(true) = recover, Some(false) = discard
         let info = self.recovery_offer.as_ref().map(|r| {
             let when = r
                 .modified
                 .map(autosave::relative_age)
-                .unwrap_or_else(|| "unknown time".into());
+                .unwrap_or_else(|| theme::tr(lang, "nieznany czas", "unknown time").into());
             (
                 r.job.name.clone(),
                 r.job.operations.len(),
@@ -2545,22 +2794,36 @@ impl OpenMillApp {
             )
         });
         if let Some((name, n_ops, n_tools, when)) = info {
-            egui::Window::new("Recover unsaved job?")
+            egui::Window::new(theme::tr(lang, "Odzyskać niezapisany projekt?", "Recover unsaved job?"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .show(ctx, |ui| {
-                    ui.label("An autosave from a previous session was found:");
+                    ui.label(theme::tr(
+                        lang,
+                        "Znaleziono autozapis z poprzedniej sesji:",
+                        "An autosave from a previous session was found:",
+                    ));
                     ui.add_space(4.0);
-                    ui.label(format!("  Name: {}", name));
-                    ui.label(format!("  Ops:  {} / Tools: {}", n_ops, n_tools));
-                    ui.label(format!("  Last saved: {}", when));
+                    ui.label(format!("  {}: {}", theme::tr(lang, "Nazwa", "Name"), name));
+                    ui.label(format!(
+                        "  {}: {} / {}: {}",
+                        theme::tr(lang, "Operacje", "Ops"),
+                        n_ops,
+                        theme::tr(lang, "Narzędzia", "Tools"),
+                        n_tools
+                    ));
+                    ui.label(format!(
+                        "  {}: {}",
+                        theme::tr(lang, "Ostatni zapis", "Last saved"),
+                        when
+                    ));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Recover").clicked() {
+                        if ui.button(theme::tr(lang, "Odzyskaj", "Recover")).clicked() {
                             decision = Some(true);
                         }
-                        if ui.button("Discard").clicked() {
+                        if ui.button(theme::tr(lang, "Odrzuć", "Discard")).clicked() {
                             decision = Some(false);
                         }
                     });
@@ -2569,15 +2832,26 @@ impl OpenMillApp {
         match decision {
             Some(true) => {
                 if let Some(r) = self.recovery_offer.take() {
-                    self.replace_document(r.job, r.model_blob, r.model);
+                    self.replace_document_with_stock(
+                        r.job,
+                        r.model_blob,
+                        r.model,
+                        r.stock_blob,
+                        r.stock_mesh,
+                    );
                     self.autosave.mark_recovered(&self.job);
-                    self.log.push("Recovered job from autosave.".into());
+                    self.log.push(
+                        theme::tr(lang, "Odzyskano projekt z autozapisu.", "Recovered job from autosave.")
+                            .into(),
+                    );
                 }
             }
             Some(false) => {
                 self.autosave.clear();
                 self.recovery_offer = None;
-                self.log.push("Discarded autosave.".into());
+                self.log.push(
+                    theme::tr(lang, "Odrzucono autozapis.", "Discarded autosave.").into(),
+                );
             }
             None => {}
         }

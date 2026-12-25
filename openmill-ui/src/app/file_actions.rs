@@ -43,26 +43,35 @@ impl Drop for PendingNc {
 
 impl OpenMillApp {
     pub(super) fn action_open_job(&mut self) {
+        let lang = self.lang;
         let file = rfd::FileDialog::new()
-            .add_filter("OpenMill Job", &["json"])
-            .set_title("Open Job")
+            .add_filter(tr(lang, "Projekt OpenMill", "OpenMill Job"), &["json"])
+            .set_title(tr(lang, "Otwórz projekt (.json)", "Open Job"))
             .pick_file();
 
         let Some(path) = file else { return };
         match load_json_job(&path) {
             Ok(loaded) if self.confirm_replace_job() => {
                 self.open_project(loaded);
-                self.log.push(format!("Opened job from {}", path.display()));
+                self.log.push(format!(
+                    "{} {}",
+                    tr(lang, "Otwarto projekt z", "Opened job from"),
+                    path.display()
+                ));
             }
             Ok(_) => {}
-            Err(error) => self.log.push(format!("Failed to open job: {error:#}")),
+            Err(error) => self.log.push(format!(
+                "{}: {error:#}",
+                tr(lang, "Nie udało się otworzyć projektu", "Failed to open job")
+            )),
         }
     }
 
     pub(super) fn action_save_job(&mut self) {
+        let lang = self.lang;
         let file = rfd::FileDialog::new()
-            .add_filter("OpenMill Job", &["json"])
-            .set_title("Save Job")
+            .add_filter(tr(lang, "Projekt OpenMill", "OpenMill Job"), &["json"])
+            .set_title(tr(lang, "Zapisz projekt (.json)", "Save Job"))
             .set_file_name(&format!("{}.json", self.job.name))
             .save_file();
 
@@ -70,9 +79,16 @@ impl OpenMillApp {
         match save_json_job(&path, &self.job, self.imported_model.as_ref()) {
             Ok(()) => {
                 self.autosave.mark_saved(&self.job);
-                self.log.push(format!("Saved job to {}", path.display()));
+                self.log.push(format!(
+                    "{} {}",
+                    tr(lang, "Zapisano projekt do", "Saved job to"),
+                    path.display()
+                ));
             }
-            Err(error) => self.log.push(format!("Failed to save job: {error:#}")),
+            Err(error) => self.log.push(format!(
+                "{}: {error:#}",
+                tr(lang, "Nie udało się zapisać projektu", "Failed to save job")
+            )),
         }
     }
 
@@ -115,21 +131,27 @@ impl OpenMillApp {
     }
 
     pub(super) fn action_export_setup_sheet(&mut self) {
+        let lang = self.lang;
         if self.paths_are_stale() {
             self.invalidate_toolpaths();
         }
         let file = rfd::FileDialog::new()
-            .add_filter("HTML Document", &["html", "htm"])
-            .set_title("Save Setup Sheet")
+            .add_filter(tr(lang, "Dokument HTML", "HTML Document"), &["html", "htm"])
+            .set_title(tr(lang, "Zapisz kartę ustawczą", "Save Setup Sheet"))
             .set_file_name(&format!("{}_setup.html", self.job.name))
             .save_file();
         let Some(path) = file else { return };
         let html = crate::setup_sheet::render_html(&self.job, &self.toolpaths, &self.job_timing);
         match openmill_core::persistence::write_atomic(&path, html.as_bytes()) {
-            Ok(()) => self
-                .log
-                .push(format!("Setup sheet saved to {}", path.display())),
-            Err(e) => self.log.push(format!("Failed to write setup sheet: {e}")),
+            Ok(()) => self.log.push(format!(
+                "{} {}",
+                tr(lang, "Zapisano kartę ustawczą do", "Setup sheet saved to"),
+                path.display()
+            )),
+            Err(e) => self.log.push(format!(
+                "{}: {e}",
+                tr(lang, "Nie udało się zapisać karty ustawczej", "Failed to write setup sheet")
+            )),
         }
     }
 
@@ -144,7 +166,12 @@ impl OpenMillApp {
     fn ensure_stock_export_ready(&self) -> anyhow::Result<()> {
         if !self.stock_at_cursor() || self.sim_progress <= 0.0 || self.paths_are_stale() {
             anyhow::bail!(
-                "Pause the simulation and wait for the selected stock state before exporting STL."
+                "{}",
+                tr(
+                    self.lang,
+                    "Zatrzymaj symulację i poczekaj na przeliczenie materiału przed eksportem STL.",
+                    "Pause the simulation and wait for the selected stock state before exporting STL."
+                )
             );
         }
         Ok(())
@@ -169,64 +196,93 @@ impl OpenMillApp {
     }
 
     pub(super) fn action_export_carved_stock_stl(&mut self) {
+        let lang = self.lang;
         if let Err(error) = self.ensure_stock_export_ready() {
-            self.log.push(format!("STL export failed: {error:#}"));
+            self.log.push(format!(
+                "{}: {error:#}",
+                tr(lang, "Błąd eksportu STL", "STL export failed")
+            ));
             return;
         }
         let file = rfd::FileDialog::new()
-            .add_filter("STL mesh (binary)", &["stl"])
-            .set_title("Save Carved Stock as STL")
+            .add_filter(tr(lang, "Siatka STL (binarna)", "STL mesh (binary)"), &["stl"])
+            .set_title(tr(lang, "Zapisz obrobiony półfabrykat jako STL", "Save Carved Stock as STL"))
             .set_file_name(&format!("{}_stock.stl", self.job.name))
             .save_file();
         let Some(path) = file else { return };
         match self.export_carved_stock_to(&path) {
             Ok(tris) => self.log.push(format!(
-                "Carved stock saved to {} ({tris} triangles, {} kB)",
+                "{} {} ({tris} {}, {} kB)",
+                tr(lang, "Zapisano obrobiony półfabrykat do", "Carved stock saved to"),
                 path.display(),
+                tr(lang, "trójkątów", "triangles"),
                 std::fs::metadata(&path)
                     .map(|m| m.len() / 1024)
                     .unwrap_or(0),
             )),
-            Err(e) => self.log.push(format!("STL export failed: {e}")),
+            Err(e) => self.log.push(format!(
+                "{}: {e}",
+                tr(lang, "Błąd eksportu STL", "STL export failed")
+            )),
         }
     }
 
-    /// Save a single-file `.omp` project bundle: zipped job + model.
+    /// Save a single-file `.omp` project bundle: zipped job + model (+ optional stock mesh).
     pub(super) fn action_save_bundle(&mut self) {
+        let lang = self.lang;
         let file = rfd::FileDialog::new()
-            .add_filter("OpenMill Project", &["omp"])
-            .set_title("Save Project Bundle")
+            .add_filter(tr(lang, "Projekt OpenMill", "OpenMill Project"), &["omp"])
+            .set_title(tr(lang, "Zapisz paczkę projektu (.omp)", "Save Project Bundle"))
             .set_file_name(&format!("{}.omp", self.job.name))
             .save_file();
 
         let Some(path) = file else { return };
-        match bundle::save_bundle(&path, &self.job, self.imported_model.as_ref()) {
+        match bundle::save_bundle_with_stock(
+            &path,
+            &self.job,
+            self.imported_model.as_ref(),
+            self.stock_blob.as_ref(),
+        ) {
             Ok(()) => {
                 // The bundle is now the canonical on-disk copy — drop the
                 // autosave so the next launch doesn't offer a stale recovery.
                 self.autosave.mark_saved(&self.job);
-                self.log.push(format!("Saved bundle to {}", path.display()));
+                self.log.push(format!(
+                    "{} {}",
+                    tr(lang, "Zapisano paczkę projektu do", "Saved bundle to"),
+                    path.display()
+                ));
             }
-            Err(e) => self.log.push(format!("Failed to save bundle: {e:#}")),
+            Err(e) => self.log.push(format!(
+                "{}: {e:#}",
+                tr(lang, "Nie udało się zapisać paczki", "Failed to save bundle")
+            )),
         }
     }
 
-    /// Open a `.omp` bundle. Replaces the current job and model.
+    /// Open a `.omp` bundle. Replaces the current job, model, and stock mesh.
     pub(super) fn action_open_bundle(&mut self) {
+        let lang = self.lang;
         let file = rfd::FileDialog::new()
-            .add_filter("OpenMill Project", &["omp"])
-            .set_title("Open Project Bundle")
+            .add_filter(tr(lang, "Projekt OpenMill", "OpenMill Project"), &["omp"])
+            .set_title(tr(lang, "Otwórz paczkę projektu (.omp)", "Open Project Bundle"))
             .pick_file();
 
         let Some(path) = file else { return };
         match bundle::load_bundle(&path) {
             Ok(loaded) if self.confirm_replace_job() => {
                 self.open_project(loaded);
-                self.log
-                    .push(format!("Opened bundle from {}", path.display()));
+                self.log.push(format!(
+                    "{} {}",
+                    tr(lang, "Otwarto paczkę projektu z", "Opened bundle from"),
+                    path.display()
+                ));
             }
             Ok(_) => {}
-            Err(error) => self.log.push(format!("Failed to open bundle: {error:#}")),
+            Err(error) => self.log.push(format!(
+                "{}: {error:#}",
+                tr(lang, "Nie udało się otworzyć paczki", "Failed to open bundle")
+            )),
         }
     }
 
@@ -250,34 +306,54 @@ impl OpenMillApp {
     }
 
     fn open_project(&mut self, loaded: bundle::LoadedBundle) {
-        self.replace_document(loaded.job, loaded.model_blob, loaded.model);
+        self.replace_document_with_stock(
+            loaded.job,
+            loaded.model_blob,
+            loaded.model,
+            loaded.stock_blob,
+            loaded.stock_mesh,
+        );
         self.autosave.mark_saved(&self.job);
     }
 
     pub(super) fn action_import_model(&mut self) {
+        let lang = self.lang;
         if self.model_import.is_some() {
             self.log.push(
-                "A model import is already running; cancel it or wait for completion.".into(),
+                tr(
+                    lang,
+                    "Import modelu już trwa; anuluj go lub poczekaj na zakończenie.",
+                    "A model import is already running; cancel it or wait for completion.",
+                )
+                .into(),
             );
             return;
         }
         let file = rfd::FileDialog::new()
-            .add_filter("3D Models", &["stl", "3mf", "step", "stp"])
-            .set_title("Import Model")
+            .add_filter(tr(lang, "Modele 3D", "3D Models"), &["stl", "3mf", "step", "stp"])
+            .set_title(tr(lang, "Importuj model 3D", "Import Model"))
             .pick_file();
 
         if let Some(path) = file {
             if let Err(error) = self.job.stock.validate() {
-                self.log.push(format!("Import blocked: {error:#}"));
+                self.log.push(format!(
+                    "{}: {error:#}",
+                    tr(lang, "Import zablokowany", "Import blocked")
+                ));
                 return;
             }
             if let Err(error) = self.job.settings.step_import.validate() {
-                self.log
-                    .push(format!("Invalid STEP import settings: {error:#}"));
+                self.log.push(format!(
+                    "{}: {error:#}",
+                    tr(lang, "Nieprawidłowe ustawienia importu STEP", "Invalid STEP import settings")
+                ));
                 return;
             }
-            self.log
-                .push(format!("Importing {} in background...", path.display()));
+            self.log.push(format!(
+                "{} {}...",
+                tr(lang, "Importowanie w tle:", "Importing in background:"),
+                path.display()
+            ));
             self.model_import = Some(crate::import_task::ModelImportTask::spawn(
                 path,
                 self.job.stock.clone(),
@@ -287,6 +363,7 @@ impl OpenMillApp {
     }
 
     pub(super) fn poll_model_import(&mut self, ctx: &eframe::egui::Context) {
+        let lang = self.lang;
         let outcome = {
             let Some(task) = self.model_import.as_ref() else {
                 return;
@@ -301,24 +378,34 @@ impl OpenMillApp {
             let cancelling = task.is_cancelling();
             task.join();
             if cancelling {
-                self.log.push("Model import cancelled.".into());
+                self.log.push(
+                    tr(lang, "Anulowano import modelu.", "Model import cancelled.").into(),
+                );
                 return;
             }
         }
         match outcome {
             crate::import_task::ImportOutcome::Loaded { path, blob, model } => {
                 if let Err(error) = self.install_model(blob, model, &path, true) {
-                    self.log
-                        .push(format!("Cannot apply imported model: {error:#}"));
+                    self.log.push(format!(
+                        "{}: {error:#}",
+                        tr(lang, "Nie można zastosować zaimportowanego modelu", "Cannot apply imported model")
+                    ));
                 }
             }
             crate::import_task::ImportOutcome::Cancelled { path } => {
-                self.log
-                    .push(format!("Import cancelled: {}", path.display()));
+                self.log.push(format!(
+                    "{}: {}",
+                    tr(lang, "Anulowano import", "Import cancelled"),
+                    path.display()
+                ));
             }
             crate::import_task::ImportOutcome::Failed { path, error } => {
-                self.log
-                    .push(format!("Import failed ({}): {error}", path.display()));
+                self.log.push(format!(
+                    "{} ({}): {error}",
+                    tr(lang, "Błąd importu", "Import failed"),
+                    path.display()
+                ));
             }
         }
     }
@@ -330,8 +417,9 @@ impl OpenMillApp {
         path: &Path,
         focus: bool,
     ) -> anyhow::Result<()> {
+        let lang = self.lang;
         self.job.stock.validate()?;
-        model.stock = self.job.stock.to_shape();
+        model.stock = self.resolved_stock_shape();
         model.validate_stock()?;
         self.job.model_position = [0.0; 3];
         self.job.model_rotation_deg = [0.0; 3];
@@ -348,11 +436,13 @@ impl OpenMillApp {
         let aabb = &model.aabb;
         let size = aabb.maxs - aabb.mins;
         self.log.push(format!(
-            "Imported model: {:.1} x {:.1} x {:.1} mm, {} vertices",
+            "{}: {:.1} × {:.1} × {:.1} mm, {} {}",
+            tr(lang, "Zaimportowano model", "Imported model"),
             size.x,
             size.y,
             size.z,
             model.mesh.vertices().len(),
+            tr(lang, "wierzchołków", "vertices"),
         ));
 
         // Upload mesh to GPU and focus camera.
@@ -386,7 +476,14 @@ impl OpenMillApp {
 
     fn verify(&mut self, immediately: bool) -> bool {
         if self.nc_check.is_some() {
-            self.log.push("NC verification is already running.".into());
+            self.log.push(
+                tr(
+                    self.lang,
+                    "Weryfikacja NC jest już uruchomiona.",
+                    "NC verification is already running.",
+                )
+                .into(),
+            );
             return false;
         }
         if self.paths_are_stale() {
@@ -403,26 +500,49 @@ impl OpenMillApp {
             self.queue_nc_check(&name, NcAction::Verify);
             return false;
         }
-        let checked = build_named_nc(&name, &self.job, self.model.as_ref(), &self.toolpaths, None);
+        let checked = build_named_nc_with_stock(
+            &name,
+            &self.job,
+            self.model.as_ref(),
+            &self.toolpaths,
+            None,
+            self.stock_mesh.as_ref(),
+            self.lang,
+        );
         self.finish_verify(checked)
     }
 
     fn finish_verify(&mut self, checked: anyhow::Result<CheckedNcProgram>) -> bool {
+        let lang = self.lang;
         match checked {
             Ok(program) => {
-                self.log.push("Verify: checked posted motion against the configured geometry.".into());
+                self.log.push(
+                    tr(
+                        lang,
+                        "Weryfikacja: sprawdzono wygenerowane ruchy względem skonfigurowanej geometrii.",
+                        "Verify: checked posted motion against the configured geometry.",
+                    )
+                    .into(),
+                );
                 self.log.push(if self.job.machine_travel_reference.is_some() {
-                    tr(self.lang, "Sprawdzono skonfigurowane limity osi dla ruchów programu.",
+                    tr(lang, "Sprawdzono skonfigurowane limity osi dla ruchów programu.",
                         "Checked configured axis limits for posted moves.")
                 } else {
-                    tr(self.lang, "Ustaw odniesienie G53, aby sprawdzić limity liniowe w ruchach NC.",
+                    tr(lang, "Ustaw odniesienie G53, aby sprawdzić limity liniowe w ruchach NC.",
                         "Set a G53 reference to check linear travel of posted moves.")
                 }.into());
                 self.log_stock_audit(&program.stock);
                 false
             }
             Err(error) => {
-                self.log.push(format!("Verify: posted motion check failed. {error:#}"));
+                self.log.push(format!(
+                    "{}: {error:#}",
+                    tr(
+                        lang,
+                        "Weryfikacja: sprawdzenie ruchów NC nie powiodło się",
+                        "Verify: posted motion check failed"
+                    )
+                ));
                 self.set_verified_contact(Some(&error));
                 true
             }
@@ -430,18 +550,31 @@ impl OpenMillApp {
     }
 
     fn log_stock_audit(&mut self, audit: &StockAudit) {
+        let lang = self.lang;
         if let Some(reason) = &audit.unavailable {
-            self.log.push(format!("Stock replay incomplete after {} blocks. {reason}", audit.blocks));
+            self.log.push(format!(
+                "{} {} {}. {reason}",
+                tr(lang, "Analiza materiału niepełna po", "Stock replay incomplete after"),
+                audit.blocks,
+                tr(lang, "blokach", "blocks")
+            ));
         } else if let Some(cell) = audit.cell_size_mm {
-            let summary = format!(
-                "Stock replay checked {} blocks at {:.3} mm. {} blocks had unresolved clearance at this resolution.",
-                audit.blocks, cell, audit.uncertain_blocks,
-            );
+            let summary = match lang {
+                super::theme::Lang::Pl => format!(
+                    "Analiza materiału sprawdziła {} bloków z rozdzielczością {:.3} mm (niepewnych: {}).",
+                    audit.blocks, cell, audit.uncertain_blocks
+                ),
+                super::theme::Lang::En => format!(
+                    "Stock replay checked {} blocks at {:.3} mm. {} blocks had unresolved clearance at this resolution.",
+                    audit.blocks, cell, audit.uncertain_blocks
+                ),
+            };
             self.log.push(summary);
         }
     }
 
     pub(super) fn verify_paths(&mut self) -> bool {
+        let lang = self.lang;
         let all_paths: Vec<openmill_core::Toolpath> = self
             .toolpaths
             .iter()
@@ -450,7 +583,14 @@ impl OpenMillApp {
             .flat_map(|(paths, _)| paths.iter().cloned())
             .collect();
         if all_paths.is_empty() {
-            self.log.push("Verify: no toolpaths generated yet.".into());
+            self.log.push(
+                tr(
+                    lang,
+                    "Weryfikacja: brak wygenerowanych ścieżek narzędzia.",
+                    "Verify: no toolpaths generated yet.",
+                )
+                .into(),
+            );
             return false;
         }
         let mut issues = openmill_core::verify::verify_toolpath_data_for_job(
@@ -471,10 +611,16 @@ impl OpenMillApp {
                             dyn_violations += 1;
                             issues.push(openmill_core::verify::Issue {
                                 level: openmill_core::IssueLevel::Warning,
-                                message: format!(
-                                    "Joint dynamics {} exceeded at point {}: {} ({:.1} > {:.1})",
-                                    v.metric, v.point_index, v.axis, v.value, v.limit
-                                ),
+                                message: match lang {
+                                    super::theme::Lang::Pl => format!(
+                                        "Przekroczono dynamikę osi ({}) w punkcie {}: {} ({:.1} > {:.1})",
+                                        v.metric, v.point_index, v.axis, v.value, v.limit
+                                    ),
+                                    super::theme::Lang::En => format!(
+                                        "Joint dynamics {} exceeded at point {}: {} ({:.1} > {:.1})",
+                                        v.metric, v.point_index, v.axis, v.value, v.limit
+                                    ),
+                                },
                                 toolpath_idx: Some(tp_idx),
                                 point_idx: Some(v.point_index),
                             });
@@ -499,7 +645,14 @@ impl OpenMillApp {
             issues.push(budget_issue);
         }
         if issues.is_empty() {
-            self.log.push("Verify: ✓ no toolpath issues.".into());
+            self.log.push(
+                tr(
+                    lang,
+                    "Weryfikacja: ✓ brak problemów ze ścieżkami.",
+                    "Verify: ✓ no toolpath issues.",
+                )
+                .into(),
+            );
             return false;
         }
         let n_err = issues
@@ -507,13 +660,18 @@ impl OpenMillApp {
             .filter(|i| i.level == openmill_core::IssueLevel::Error)
             .count();
         let n_warn = issues.len() - n_err;
-        self.log.push(format!(
-            "Verify: {n_err} error(s), {n_warn} warning(s) — see below."
-        ));
+        self.log.push(match lang {
+            super::theme::Lang::Pl => format!(
+                "Weryfikacja: {n_err} błędów, {n_warn} ostrzeżeń — szczegóły poniżej."
+            ),
+            super::theme::Lang::En => format!(
+                "Verify: {n_err} error(s), {n_warn} warning(s) — see below."
+            ),
+        });
         for i in &issues {
             let prefix = match i.level {
-                openmill_core::IssueLevel::Error => "  ✗ ERROR:",
-                openmill_core::IssueLevel::Warning => "  ⚠ warn :",
+                openmill_core::IssueLevel::Error => tr(lang, "  ✗ BŁĄD:", "  ✗ ERROR:"),
+                openmill_core::IssueLevel::Warning => tr(lang, "  ⚠ ostrz.:", "  ⚠ warn :"),
             };
             self.log.push(format!("{prefix} {}", i.message));
         }
@@ -526,8 +684,16 @@ impl OpenMillApp {
     }
 
     pub(super) fn action_export_gcode(&mut self, controller: &str) {
+        let lang = self.lang;
         if self.nc_check.is_some() {
-            self.log.push("NC verification is already running.".into());
+            self.log.push(
+                tr(
+                    lang,
+                    "Weryfikacja NC jest już uruchomiona.",
+                    "NC verification is already running.",
+                )
+                .into(),
+            );
             return;
         }
         if let Err(error) = self.job.stock.validate() {
@@ -536,22 +702,43 @@ impl OpenMillApp {
         }
         if self.paths_are_stale() {
             self.invalidate_toolpaths();
-            self.log
-                .push("Job changed. Regenerate toolpaths before exporting.".into());
+            self.log.push(
+                tr(
+                    lang,
+                    "Projekt został zmieniony. Wygeneruj ścieżki ponownie przed eksportem.",
+                    "Job changed. Regenerate toolpaths before exporting.",
+                )
+                .into(),
+            );
             return;
         }
         if self.generation.is_some() {
-            self.log
-                .push("Export blocked: generation is still running.".into());
+            self.log.push(
+                tr(
+                    lang,
+                    "Eksport zablokowany: trwa generowanie ścieżek.",
+                    "Export blocked: generation is still running.",
+                )
+                .into(),
+            );
             return;
         }
         if self.model_import.is_some() {
-            self.log
-                .push("Export blocked: a model import is still running.".into());
+            self.log.push(
+                tr(
+                    lang,
+                    "Eksport zablokowany: trwa import modelu 3D.",
+                    "Export blocked: a model import is still running.",
+                )
+                .into(),
+            );
             return;
         }
-        if let Err(error) = verify_export_coverage(&self.job, &self.toolpaths) {
-            self.log.push(format!("Export blocked: {error:#}"));
+        if let Err(error) = verify_export_coverage(&self.job, &self.toolpaths, lang) {
+            self.log.push(format!(
+                "{}: {error:#}",
+                tr(lang, "Eksport zablokowany", "Export blocked")
+            ));
             return;
         }
 
@@ -560,7 +747,11 @@ impl OpenMillApp {
         // logged.
         if self.verify_paths() {
             self.log.push(
-                "Export aborted: verification reported errors. Fix them or use Verify menu to review."
+                tr(
+                    lang,
+                    "Eksport przerwany: weryfikacja zgłosiła błędy. Napraw je i spróbuj ponownie.",
+                    "Export aborted: verification reported errors. Fix them or use Verify menu to review.",
+                )
                 .into(),
             );
             return;
@@ -571,27 +762,43 @@ impl OpenMillApp {
     }
 
     fn queue_nc_check(&mut self, name: &str, action: NcAction) {
+        let lang = self.lang;
         if self.generation.is_some() || self.model_import.is_some() {
-            self.log.push("Wait for toolpath generation or model import to finish.".into());
+            self.log.push(
+                tr(
+                    lang,
+                    "Poczekaj na zakończenie generowania ścieżek lub importu modelu.",
+                    "Wait for toolpath generation or model import to finish.",
+                )
+                .into(),
+            );
             return;
         }
         let snapshot = match self.job.state_snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                self.log.push(format!("Cannot snapshot this job for NC verification: {error}"));
+                self.log.push(format!(
+                    "{}: {error}",
+                    tr(
+                        lang,
+                        "Nie można utworzyć migawki projektu do weryfikacji NC",
+                        "Cannot snapshot this job for NC verification"
+                    )
+                ));
                 return;
             }
         };
         let job = self.job.clone();
         let model = self.model.clone();
         let paths = self.toolpaths.clone();
+        let stock_mesh = self.stock_mesh.clone();
         let name = name.to_owned();
         let (sender, output) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let worker = std::thread::Builder::new().name("openmill-nc-check".into()).spawn(move || {
             let result = openmill_core::toolpath::cancellation::with_cancel_flag(worker_cancel.clone(), || {
-                build_named_nc(&name, &job, model.as_ref(), &paths, Some(&worker_cancel))
+                build_named_nc_with_stock(&name, &job, model.as_ref(), &paths, Some(&worker_cancel), stock_mesh.as_ref(), lang)
             });
             let _ = sender.send(result);
         });
@@ -600,7 +807,10 @@ impl OpenMillApp {
                 self.nc_check = Some(PendingNc { action, snapshot, output, cancel });
                 self.log.push(tr(self.lang, "Sprawdzam program NC…", "Checking the NC program…").into());
             }
-            Err(error) => self.log.push(format!("Cannot start NC verification: {error}")),
+            Err(error) => self.log.push(format!(
+                "{}: {error}",
+                tr(lang, "Nie można uruchomić weryfikacji NC", "Cannot start NC verification")
+            )),
         }
     }
 
@@ -636,20 +846,24 @@ impl OpenMillApp {
     }
 
     fn finish_export_gcode(&mut self, checked: anyhow::Result<CheckedNcProgram>) {
+        let lang = self.lang;
         let output = match checked {
             Ok(program) => {
                 self.log_stock_audit(&program.stock);
                 program.text
             }
             Err(error) => {
-                self.log.push(format!("Export blocked: {error:#}"));
+                self.log.push(format!(
+                    "{}: {error:#}",
+                    tr(lang, "Eksport zablokowany", "Export blocked")
+                ));
                 self.set_verified_contact(Some(&error));
                 return;
             }
         };
         let file = rfd::FileDialog::new()
             .add_filter("G-code", &["nc", "ngc", "gcode"])
-            .set_title("Export G-code")
+            .set_title(tr(lang, "Eksportuj G-code", "Export G-code"))
             .set_file_name("output.nc")
             .save_file();
 
@@ -658,12 +872,17 @@ impl OpenMillApp {
             Ok(()) => {
                 let lines = output.lines().count();
                 self.log.push(format!(
-                    "Exported {} lines of G-code to {}",
+                    "{} {} {} {}",
+                    tr(lang, "Wyeksportowano", "Exported"),
                     lines,
+                    tr(lang, "linii G-code do", "lines of G-code to"),
                     path.display()
                 ));
             }
-            Err(e) => self.log.push(format!("Failed to write G-code: {e}")),
+            Err(e) => self.log.push(format!(
+                "{}: {e}",
+                tr(lang, "Nie udało się zapisać pliku G-code", "Failed to write G-code")
+            )),
         }
     }
 
@@ -675,6 +894,7 @@ impl OpenMillApp {
     }
 
     pub(super) fn update_sim_gcode(&mut self) {
+        let lang = self.lang;
         self.sim_nc_seconds = None;
         self.sim_gcode.clear();
         self.nc_follow = Default::default();
@@ -690,7 +910,8 @@ impl OpenMillApp {
         let name = &self.job.machine.post_processor;
         if !openmill_post::POST_PROCESSOR_NAMES.contains(&name.as_str()) {
             self.log.push(format!(
-                "Cannot preview NC for unknown controller {name:?}."
+                "{} {name:?}.",
+                tr(lang, "Nie można podejrzeć NC dla nieznanego kontrolera", "Cannot preview NC for unknown controller")
             ));
             return;
         }
@@ -702,10 +923,13 @@ impl OpenMillApp {
             offsets.push(offset);
             offset += path.points.len();
         }
-        let (origin, machine) = match nc_coordinates(&self.job, self.model.as_ref()) {
+        let (origin, machine) = match nc_coordinates_with_stock(&self.job, self.model.as_ref(), self.stock_mesh.as_ref()) {
             Ok(frame) => frame,
             Err(error) => {
-                self.log.push(format!("Cannot preview NC: {error:#}"));
+                self.log.push(format!(
+                    "{}: {error:#}",
+                    tr(lang, "Nie można podejrzeć NC", "Cannot preview NC")
+                ));
                 return;
             }
         };
@@ -733,7 +957,10 @@ impl OpenMillApp {
                     self.sim_rotary_angles = openmill_post::rotary_angles_by_point(&self.sim_gcode, offset);
                 }
             }
-            Err(error) => self.log.push(format!("Post-processor error: {error:#}")),
+            Err(error) => self.log.push(format!(
+                "{}: {error:#}",
+                tr(lang, "Błąd postprocesora", "Post-processor error")
+            )),
         }
     }
 
@@ -748,7 +975,8 @@ impl OpenMillApp {
         // Resolve the stock envelope + tool radius for air-cut shading.
         // Without these the viewport falls back to plain move-type colors.
         let stock_aabb = self.model.as_ref().map(|m| m.stock_aabb()).or_else(|| {
-            crate::generate::blank_stock_model(&self.job.stock).map(|blank| blank.stock_aabb())
+            crate::generate::blank_stock_model_with_mesh(&self.job.stock, self.stock_mesh.as_ref())
+                .map(|blank| blank.stock_aabb())
         });
         if let (Some(rs), Some(vp)) = (&self.render_state, &mut self.viewport) {
             vp.upload_toolpath(&rs.device, paths, stock_aabb.as_ref(), &self.job.tools);
@@ -762,10 +990,19 @@ fn requires_rest_check(op: &Operation) -> bool {
         && op.params["surface_projection"]["finish"].is_object()
 }
 
-fn verify_export_coverage(job: &Job, toolpaths: &[Vec<Toolpath>]) -> anyhow::Result<()> {
+fn verify_export_coverage(
+    job: &Job,
+    toolpaths: &[Vec<Toolpath>],
+    lang: super::theme::Lang,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         job.operations.iter().any(|op| op.enabled),
-        "There are no enabled operations to export."
+        "{}",
+        tr(
+            lang,
+            "Brak włączonych operacji do eksportu.",
+            "There are no enabled operations to export."
+        )
     );
     let missing: Vec<_> = job
         .operations
@@ -781,13 +1018,30 @@ fn verify_export_coverage(job: &Job, toolpaths: &[Vec<Toolpath>]) -> anyhow::Res
         .collect();
     anyhow::ensure!(
         missing.is_empty(),
-        "Generate toolpaths for these enabled operations first: {}",
+        "{}: {}",
+        tr(
+            lang,
+            "Najpierw wygeneruj ścieżki dla włączonych operacji",
+            "Generate toolpaths for these enabled operations first"
+        ),
         missing.join(", ")
     );
     for (i, op) in job.operations.iter().enumerate().filter(|(_, op)| requires_rest_check(op)) {
         let result = toolpaths[i].iter().find_map(|p| p.projection_residual);
-        anyhow::ensure!(matches!(result, Some(openmill_core::surface::residual_finish::ProjectionResidual::Covered { .. })),
-            "Regenerate all paths to verify residual finishing in '{}'", op.name);
+        anyhow::ensure!(
+            matches!(result, Some(openmill_core::surface::residual_finish::ProjectionResidual::Covered { .. })),
+            "{}",
+            match lang {
+                super::theme::Lang::Pl => format!(
+                    "Wygeneruj ponownie wszystkie ścieżki, aby zweryfikować obróbkę resztek w '{}'",
+                    op.name
+                ),
+                super::theme::Lang::En => format!(
+                    "Regenerate all paths to verify residual finishing in '{}'",
+                    op.name
+                ),
+            }
+        );
     }
     Ok(())
 }
@@ -798,10 +1052,17 @@ pub(super) struct CheckedNcProgram {
     pub stock: StockAudit,
 }
 
-fn build_named_nc(name: &str, job: &Job, model: Option<&WorkpieceModel>,
-    toolpaths: &[Vec<Toolpath>], cancel: Option<&AtomicBool>) -> anyhow::Result<CheckedNcProgram> {
+fn build_named_nc_with_stock(
+    name: &str,
+    job: &Job,
+    model: Option<&WorkpieceModel>,
+    toolpaths: &[Vec<Toolpath>],
+    cancel: Option<&AtomicBool>,
+    stock_mesh: Option<&Arc<parry3d::shape::TriMesh>>,
+    lang: super::theme::Lang,
+) -> anyhow::Result<CheckedNcProgram> {
     anyhow::ensure!(openmill_post::POST_PROCESSOR_NAMES.contains(&name), "Unknown controller {name:?}");
-    build_nc_program_impl(get_post(name).as_ref(), job, model, toolpaths, cancel)
+    build_nc_program_impl(get_post(name).as_ref(), job, model, toolpaths, cancel, stock_mesh, lang)
 }
 
 pub(super) fn build_nc_program(
@@ -810,21 +1071,26 @@ pub(super) fn build_nc_program(
     model: Option<&WorkpieceModel>,
     toolpaths: &[Vec<Toolpath>],
 ) -> anyhow::Result<CheckedNcProgram> {
-    build_nc_program_impl(post, job, model, toolpaths, None)
+    build_nc_program_impl(post, job, model, toolpaths, None, None, super::theme::Lang::En)
 }
 
 fn build_nc_program_impl(
-    post: &dyn PostProcessor, job: &Job, model: Option<&WorkpieceModel>, toolpaths: &[Vec<Toolpath>],
+    post: &dyn PostProcessor,
+    job: &Job,
+    model: Option<&WorkpieceModel>,
+    toolpaths: &[Vec<Toolpath>],
     cancel: Option<&AtomicBool>,
+    stock_mesh: Option<&Arc<parry3d::shape::TriMesh>>,
+    lang: super::theme::Lang,
 ) -> anyhow::Result<CheckedNcProgram> {
-    verify_export_coverage(job, toolpaths)?;
-    let (origin, machine) = nc_coordinates(job, model)?;
+    verify_export_coverage(job, toolpaths, lang)?;
+    let (origin, machine) = nc_coordinates_with_stock(job, model, stock_mesh)?;
     let rotary_program = nc_program_uses_rotary(job, toolpaths);
     let mut output = post.header(&job.machine.post_config);
     let stock = if let Some(model) = model {
         Some(StockSweep::from_model(model, origin))
     } else {
-        crate::generate::blank_stock_model(&job.stock).map(|blank| {
+        crate::generate::blank_stock_model_with_mesh(&job.stock, stock_mesh).map(|blank| {
             let bounds = blank.stock_aabb();
             StockSweep::blank_box(bounds.mins.cast().into(), bounds.maxs.cast().into(), origin)
         })
@@ -839,7 +1105,7 @@ fn build_nc_program_impl(
     }
     if let Some(model) = model {
         checked_motion = checked_motion.with_target(model, origin);
-    } else if let Some(blank) = crate::generate::blank_stock_model(&job.stock) {
+    } else if let Some(blank) = crate::generate::blank_stock_model_with_mesh(&job.stock, stock_mesh) {
         let aabb = blank.stock_aabb();
         checked_motion = checked_motion.with_workpiece_stock(
             [aabb.mins.x as f64, aabb.mins.y as f64, aabb.mins.z as f64],
@@ -875,10 +1141,20 @@ fn build_nc_program_impl(
     Ok(CheckedNcProgram { text: output, stock })
 }
 
+#[cfg(test)]
 pub(super) fn estimate_job_timing(
     job: &Job,
     model: Option<&WorkpieceModel>,
     toolpaths: &[Vec<Toolpath>],
+) -> JobTiming {
+    estimate_job_timing_with_stock(job, model, toolpaths, None)
+}
+
+pub(super) fn estimate_job_timing_with_stock(
+    job: &Job,
+    model: Option<&WorkpieceModel>,
+    toolpaths: &[Vec<Toolpath>],
+    stock_mesh: Option<&Arc<parry3d::shape::TriMesh>>,
 ) -> JobTiming {
     let paths_for = |index: usize| {
         toolpaths.get(index).filter(|paths| paths.iter().any(|path| !path.is_empty()))
@@ -890,7 +1166,7 @@ pub(super) fn estimate_job_timing(
             "Unknown controller {name:?}"
         );
         let post = get_post(name);
-        let (origin, machine) = nc_coordinates(job, model)?;
+        let (origin, machine) = nc_coordinates_with_stock(job, model, stock_mesh)?;
         let rotary_program = nc_program_uses_rotary(job, toolpaths);
         let mut timer = openmill_post::ProgramTimer::new(post.as_ref(), &machine, rotary_program)?;
         let mut operations = Vec::with_capacity(job.operations.len());
@@ -938,14 +1214,26 @@ fn nc_program_uses_rotary(job: &Job, toolpaths: &[Vec<Toolpath>]) -> bool {
     )
 }
 
+#[cfg(test)]
 fn nc_coordinates<'a>(
     job: &'a Job,
     model: Option<&WorkpieceModel>,
 ) -> anyhow::Result<(nalgebra::Vector3<f64>, Cow<'a, MachineConfig>)> {
+    nc_coordinates_with_stock(job, model, None)
+}
+
+fn nc_coordinates_with_stock<'a>(
+    job: &'a Job,
+    model: Option<&WorkpieceModel>,
+    stock_mesh: Option<&Arc<parry3d::shape::TriMesh>>,
+) -> anyhow::Result<(nalgebra::Vector3<f64>, Cow<'a, MachineConfig>)> {
     let origin = if job.program_uses_work_origin && job.work_origin != WorkOriginPreset::ModelOrigin {
         let bounds = model
             .map(WorkpieceModel::stock_aabb)
-            .or_else(|| crate::generate::blank_stock_model(&job.stock).map(|blank| blank.stock_aabb()))
+            .or_else(|| {
+                crate::generate::blank_stock_model_with_mesh(&job.stock, stock_mesh)
+                    .map(|blank| blank.stock_aabb())
+            })
             .context("A valid stock is required to resolve the program origin")?;
         nalgebra::Vector3::from(
             job.work_origin.point_on_bounds(bounds.mins.into(), bounds.maxs.into()),
@@ -1159,10 +1447,10 @@ mod tests {
         path.points
             .push(ToolpathPoint::rapid(nalgebra::Point3::origin()));
         let paths = vec![vec![path]];
-        let error = verify_export_coverage(&job, &paths).unwrap_err();
+        let error = verify_export_coverage(&job, &paths, crate::app::theme::Lang::En).unwrap_err();
         assert!(error.to_string().contains("2 (\"Finish\")"));
         job.operations[1].enabled = false;
-        verify_export_coverage(&job, &paths).unwrap();
+        verify_export_coverage(&job, &paths, crate::app::theme::Lang::En).unwrap();
     }
 
     #[test]
