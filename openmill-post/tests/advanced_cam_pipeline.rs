@@ -243,6 +243,7 @@ fn relief_roughing_and_finishing_pipeline_verifies_and_posts_to_all_six_controll
     let finish_paths = ReliefFinishing {
         heightfield: hf,
         boundary: None,
+        previous_tool: None,
     }
     .generate(
         &model,

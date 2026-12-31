@@ -271,6 +271,9 @@ impl OpenMillApp {
     }
 
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.wizard.open {
+            return;
+        }
         // 1. Global Undo / Redo (works even inside numeric fields, routes to relief delta while sculpting)
         let (do_redo, do_undo) = ctx.input_mut(|i| {
             let redo =

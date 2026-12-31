@@ -103,6 +103,11 @@ pub enum ReliefSource {
         #[serde(default)]
         base_height_mm: f64,
     },
+    /// Constant-height zero/reference plane (Aspire Zero Plane) covering the entire relief domain.
+    ZeroPlane {
+        #[serde(default)]
+        z_mm: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -240,6 +245,9 @@ impl ReliefDocument {
                         "Invalid baked grid base height"
                     );
                 }
+                ReliefSource::ZeroPlane { z_mm } => {
+                    ensure!(z_mm.is_finite(), "ZeroPlane z_mm must be finite");
+                }
             }
         }
         Ok(())
@@ -285,6 +293,21 @@ impl ReliefDocument {
             pixel_size_mm: self.pixel_size_mm,
             z: grid,
         })
+    }
+
+    /// Add an Aspire-style Zero Plane component at `z_mm` covering the relief canvas.
+    pub fn add_zero_plane(&mut self, z_mm: f64) -> Result<()> {
+        ensure!(z_mm.is_finite(), "ZeroPlane z_mm must be finite");
+        self.components.push(ReliefComponent {
+            id: crate::job::new_entity_id(),
+            name: format!("Zero Plane (Z={z_mm:.2} mm)"),
+            enabled: true,
+            combine: CombineMode::MergeHigh,
+            source: ReliefSource::ZeroPlane { z_mm },
+            tilt_fade: TiltFade::default(),
+            z_scale: 1.0,
+        });
+        Ok(())
     }
 }
 
@@ -485,6 +508,27 @@ fn sample_component(
                         out[row * cols + col] =
                             Some(apply_tilt_fade(raw, x, y, bmin, (bmin, bmax), &comp.tilt_fade));
                     }
+                }
+            }
+        }
+        ReliefSource::ZeroPlane { z_mm } => {
+            let bmin = origin;
+            let bmax = [
+                origin[0] + cols.saturating_sub(1) as f64 * pixel_size,
+                origin[1] + rows.saturating_sub(1) as f64 * pixel_size,
+            ];
+            for row in 0..rows {
+                let y = origin[1] + row as f64 * pixel_size;
+                for col in 0..cols {
+                    let x = origin[0] + col as f64 * pixel_size;
+                    out[row * cols + col] = Some(apply_tilt_fade(
+                        *z_mm,
+                        x,
+                        y,
+                        bmin,
+                        (bmin, bmax),
+                        &comp.tilt_fade,
+                    ));
                 }
             }
         }

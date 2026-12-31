@@ -98,10 +98,164 @@ impl Default for Gizmo3DState {
     }
 }
 
-/// Draw a compact PrusaSlicer-style square tool icon button inside a floating HUD bar.
-pub(super) fn hud_tool_button(
+/// Crisp vector icons drawn directly via egui painter (zero font-glyph / tofu risk).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HudIcon {
+    Select,
+    Move,
+    Scale,
+    Rotate,
+    DropToBed,
+    Center,
+    Reset,
+    FlipH,
+    FlipV,
+}
+
+fn paint_hud_icon(painter: &egui::Painter, rect: egui::Rect, icon: HudIcon, color: Color32) {
+    let c = rect.center();
+    let r = (rect.width().min(rect.height()) * 0.30).max(6.0);
+    let stroke = Stroke::new(1.6_f32, color);
+    match icon {
+        HudIcon::Select => {
+            let pts = vec![
+                c + egui::vec2(-r * 0.55, -r * 0.85),
+                c + egui::vec2(-r * 0.55, r * 0.72),
+                c + egui::vec2(-r * 0.12, r * 0.32),
+                c + egui::vec2(r * 0.25, r * 0.85),
+                c + egui::vec2(r * 0.48, r * 0.72),
+                c + egui::vec2(r * 0.12, r * 0.20),
+                c + egui::vec2(r * 0.65, r * 0.12),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        HudIcon::Move => {
+            let arm = r * 0.90;
+            let tip = r * 0.32;
+            painter.line_segment([c - egui::vec2(arm, 0.0), c + egui::vec2(arm, 0.0)], stroke);
+            painter.line_segment([c - egui::vec2(0.0, arm), c + egui::vec2(0.0, arm)], stroke);
+            draw_arrowhead(painter, c + egui::vec2(arm, 0.0), egui::vec2(1.0, 0.0), color, tip);
+            draw_arrowhead(painter, c - egui::vec2(arm, 0.0), egui::vec2(-1.0, 0.0), color, tip);
+            draw_arrowhead(painter, c + egui::vec2(0.0, arm), egui::vec2(0.0, 1.0), color, tip);
+            draw_arrowhead(painter, c - egui::vec2(0.0, arm), egui::vec2(0.0, -1.0), color, tip);
+        }
+        HudIcon::Scale => {
+            let a = c + egui::vec2(-r * 0.78, r * 0.78);
+            let b = c + egui::vec2(r * 0.78, -r * 0.78);
+            painter.line_segment([a, b], stroke);
+            draw_arrowhead(painter, b, egui::vec2(1.0, -1.0), color, r * 0.46);
+            draw_arrowhead(painter, a, egui::vec2(-1.0, 1.0), color, r * 0.46);
+            let box_r = egui::Rect::from_center_size(
+                c + egui::vec2(-r * 0.32, r * 0.32),
+                egui::vec2(r * 0.55, r * 0.55),
+            );
+            painter.rect_stroke(box_r, Rounding::same(1.5), Stroke::new(1.1_f32, color));
+        }
+        HudIcon::Rotate => {
+            let rr = r * 0.76;
+            let start = -std::f32::consts::FRAC_PI_4;
+            let sweep = std::f32::consts::PI * 1.5;
+            let segs = 18;
+            let pts: Vec<Pos2> = (0..=segs)
+                .map(|i| {
+                    let t = start + sweep * (i as f32 / segs as f32);
+                    c + egui::vec2(t.cos() * rr, t.sin() * rr)
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts.clone(), stroke));
+            let last = pts[segs];
+            let prev = pts[segs - 1];
+            draw_arrowhead(painter, last, last - prev, color, r * 0.52);
+        }
+        HudIcon::DropToBed => {
+            let bed_y = c.y + r * 0.72;
+            painter.line_segment(
+                [egui::pos2(c.x - r * 0.85, bed_y), egui::pos2(c.x + r * 0.85, bed_y)],
+                Stroke::new(2.0_f32, color),
+            );
+            let top = egui::pos2(c.x, c.y - r * 0.85);
+            let tip = egui::pos2(c.x, bed_y - r * 0.24);
+            painter.line_segment([top, tip], stroke);
+            draw_arrowhead(painter, tip, egui::vec2(0.0, 1.0), color, r * 0.56);
+        }
+        HudIcon::Center => {
+            let rr = r * 0.58;
+            painter.circle_stroke(c, rr, stroke);
+            painter.circle_filled(c, 1.8, color);
+            for dir in [
+                egui::vec2(1.0, 0.0),
+                egui::vec2(-1.0, 0.0),
+                egui::vec2(0.0, 1.0),
+                egui::vec2(0.0, -1.0),
+            ] {
+                painter.line_segment([c + dir * (rr * 0.70), c + dir * (r * 0.96)], stroke);
+            }
+        }
+        HudIcon::Reset => {
+            let rr = r * 0.76;
+            let start = std::f32::consts::PI * 1.25;
+            let sweep = -std::f32::consts::PI * 1.5;
+            let segs = 18;
+            let pts: Vec<Pos2> = (0..=segs)
+                .map(|i| {
+                    let t = start + sweep * (i as f32 / segs as f32);
+                    c + egui::vec2(t.cos() * rr, t.sin() * rr)
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts.clone(), stroke));
+            let last = pts[segs];
+            let prev = pts[segs - 1];
+            draw_arrowhead(painter, last, last - prev, color, r * 0.52);
+        }
+        HudIcon::FlipH => {
+            let y0 = c.y - r * 0.82;
+            let y1 = c.y + r * 0.82;
+            for k in 0..4 {
+                let ya = y0 + (y1 - y0) * (k as f32 / 4.0);
+                let yb = ya + (y1 - y0) * 0.14;
+                painter.line_segment([egui::pos2(c.x, ya), egui::pos2(c.x, yb)], Stroke::new(1.3_f32, color));
+            }
+            let left = vec![
+                egui::pos2(c.x - r * 0.24, c.y - r * 0.62),
+                egui::pos2(c.x - r * 0.86, c.y + r * 0.62),
+                egui::pos2(c.x - r * 0.24, c.y + r * 0.62),
+            ];
+            let right = vec![
+                egui::pos2(c.x + r * 0.24, c.y - r * 0.62),
+                egui::pos2(c.x + r * 0.86, c.y + r * 0.62),
+                egui::pos2(c.x + r * 0.24, c.y + r * 0.62),
+            ];
+            painter.add(egui::Shape::convex_polygon(left, color, Stroke::NONE));
+            painter.add(egui::Shape::closed_line(right, Stroke::new(1.3_f32, color)));
+        }
+        HudIcon::FlipV => {
+            let x0 = c.x - r * 0.82;
+            let x1 = c.x + r * 0.82;
+            for k in 0..4 {
+                let xa = x0 + (x1 - x0) * (k as f32 / 4.0);
+                let xb = xa + (x1 - x0) * 0.14;
+                painter.line_segment([egui::pos2(xa, c.y), egui::pos2(xb, c.y)], Stroke::new(1.3_f32, color));
+            }
+            let top = vec![
+                egui::pos2(c.x - r * 0.62, c.y - r * 0.24),
+                egui::pos2(c.x + r * 0.62, c.y - r * 0.24),
+                egui::pos2(c.x + r * 0.62, c.y - r * 0.84),
+            ];
+            let bot = vec![
+                egui::pos2(c.x - r * 0.62, c.y + r * 0.24),
+                egui::pos2(c.x + r * 0.62, c.y + r * 0.24),
+                egui::pos2(c.x + r * 0.62, c.y + r * 0.84),
+            ];
+            painter.add(egui::Shape::convex_polygon(top, color, Stroke::NONE));
+            painter.add(egui::Shape::closed_line(bot, Stroke::new(1.3_f32, color)));
+        }
+    }
+}
+
+/// Draw a compact PrusaSlicer-style square vector-icon button inside a floating HUD bar.
+pub(super) fn hud_tool_button_icon(
     ui: &mut egui::Ui,
-    glyph: &str,
+    icon: HudIcon,
     active: bool,
     tooltip: &str,
 ) -> egui::Response {
@@ -126,19 +280,19 @@ pub(super) fn hud_tool_button(
         } else {
             Stroke::NONE
         };
-        let text_col = if active { INK_DARK } else { TEXT_PRIMARY };
+        let icon_col = if active {
+            INK_DARK
+        } else if ui.is_enabled() {
+            TEXT_PRIMARY
+        } else {
+            TEXT_MUTED
+        };
         let painter = ui.painter();
         painter.rect_filled(rect, Rounding::same(6.0), fill);
         if stroke != Stroke::NONE {
             painter.rect_stroke(rect, Rounding::same(6.0), stroke);
         }
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            glyph,
-            FontId::proportional(17.0),
-            text_col,
-        );
+        paint_hud_icon(painter, rect, icon, icon_col);
     }
     response.on_hover_text(tooltip)
 }
@@ -602,9 +756,9 @@ impl OpenMillApp {
                 hud_frame().show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "↖",
+                            HudIcon::Select,
                             self.manip3d.tool == ManipTool::Select,
                             tr(lang, "Obrót kamery / Wybór (Esc)", "Orbit / Select (Esc)"),
                         )
@@ -613,9 +767,9 @@ impl OpenMillApp {
                             self.manip3d.tool = ManipTool::Select;
                             self.manip3d.drag = None;
                         }
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "✥",
+                            HudIcon::Move,
                             self.manip3d.tool == ManipTool::Move,
                             tr(lang, "Przesuń obiekt 3D (M)", "Move 3D object (M)"),
                         )
@@ -624,9 +778,9 @@ impl OpenMillApp {
                             self.manip3d.tool = ManipTool::Move;
                             self.manip3d.drag = None;
                         }
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "⤢",
+                            HudIcon::Scale,
                             self.manip3d.tool == ManipTool::Scale,
                             tr(lang, "Skaluj obiekt 3D (S)", "Scale 3D object (S)"),
                         )
@@ -635,9 +789,9 @@ impl OpenMillApp {
                             self.manip3d.tool = ManipTool::Scale;
                             self.manip3d.drag = None;
                         }
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "↻",
+                            HudIcon::Rotate,
                             self.manip3d.tool == ManipTool::Rotate,
                             tr(lang, "Obróć obiekt 3D (R)", "Rotate 3D object (R)"),
                         )
@@ -647,9 +801,9 @@ impl OpenMillApp {
                             self.manip3d.drag = None;
                         }
                         ui.separator();
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "⏚",
+                            HudIcon::DropToBed,
                             false,
                             tr(lang, "Połóż na stole (Z = 0)", "Drop to bed (Z = 0)"),
                         )
@@ -657,9 +811,9 @@ impl OpenMillApp {
                         {
                             self.drop_model_to_bed();
                         }
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "⌖",
+                            HudIcon::Center,
                             false,
                             tr(lang, "Wyśrodkuj na XY (0, 0)", "Center on XY (0, 0)"),
                         )
@@ -667,9 +821,9 @@ impl OpenMillApp {
                         {
                             self.center_model_xy();
                         }
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "⟲",
+                            HudIcon::Reset,
                             false,
                             tr(lang, "Resetuj transformację", "Reset transform"),
                         )
@@ -766,9 +920,9 @@ impl OpenMillApp {
                                 ui.strong(tr(lang, "Skaluj 3D", "Scale 3D"));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let lock_label = if self.manip3d.uniform_scale {
-                                        tr(lang, "🔒 Proporcja", "🔒 Lock")
+                                        tr(lang, "Proporcja [Zabl.]", "Ratio [Locked]")
                                     } else {
-                                        tr(lang, "🔓 Swobodna", "🔓 Free")
+                                        tr(lang, "Skala swobodna", "Free Scale")
                                     };
                                     if ui
                                         .selectable_label(self.manip3d.uniform_scale, lock_label)
@@ -880,7 +1034,7 @@ impl OpenMillApp {
                                     }
                                 });
                             }
-                            if ui.small_button(tr(lang, "⟲ Reset 0°", "⟲ Reset 0°")).clicked() {
+                            if ui.small_button(tr(lang, "Reset 0°", "Reset 0°")).clicked() {
                                 rot = [0.0; 3];
                                 changed = true;
                             }

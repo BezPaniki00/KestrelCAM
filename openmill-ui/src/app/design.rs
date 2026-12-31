@@ -223,74 +223,93 @@ impl OpenMillApp {
             });
         let lang = self.lang;
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(tr(lang, "Dopasuj rysunek", "Fit drawing")).clicked() {
-                    self.design.fit = true;
-                }
-                if ui.button(tr(lang, "Zaznacz wszystko", "Select all")).clicked() {
-                    self.design.selected = self
-                        .job
-                        .vectors
-                        .entities
-                        .iter()
-                        .filter(|entity| {
-                            self.job
-                                .vectors
-                                .layers
-                                .iter()
-                                .any(|layer| layer.id == entity.layer_id && layer.visible)
-                        })
-                        .map(|e| e.id.clone())
-                        .collect();
-                }
-                ui.menu_button(tr(lang,"Wybierz","Select"),|ui| {
-                    for (mode,pl,en) in [(0,"Z otwartymi konturami","With open paths"),(1,"Tylko zamknięte","Closed only"),(2,"Bieżąca warstwa","Current layer")] {
-                        if ui.button(tr(lang,pl,en)).clicked() {
-                            let vectors = &self.job.vectors;
-                            self.design.selected = vectors.entities.iter().filter(|e| {
-                                vectors.layers.iter().any(|l| l.id == e.layer_id && l.visible)
-                                    && match mode {
-                                        0 => e.paths.iter().any(|p| !p.closed),
-                                        1 => e.paths.iter().all(|p| p.closed),
-                                        _ => e.layer_id == self.design.layer,
-                                    }
-                            }).map(|e|e.id.clone()).collect();
-                            ui.close_menu();
+            egui::Frame::none()
+                .fill(theme::BG_CARD)
+                .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                .rounding(egui::Rounding::same(7.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(tr(lang, "Dopasuj", "Fit"))
+                            .on_hover_text(tr(lang, "Dopasuj widok do rysunku (F)", "Fit view to drawing (F)"))
+                            .clicked()
+                        {
+                            self.design.fit = true;
                         }
-                    }
+                        ui.separator();
+                        if ui.button(tr(lang, "Wszystko", "All"))
+                            .on_hover_text(tr(lang, "Zaznacz wszystkie widoczne obiekty (Ctrl+A)", "Select all visible objects (Ctrl+A)"))
+                            .clicked()
+                        {
+                            self.design.selected = self
+                                .job
+                                .vectors
+                                .entities
+                                .iter()
+                                .filter(|entity| {
+                                    self.job
+                                        .vectors
+                                        .layers
+                                        .iter()
+                                        .any(|layer| layer.id == entity.layer_id && layer.visible)
+                                })
+                                .map(|e| e.id.clone())
+                                .collect();
+                        }
+                        ui.menu_button(tr(lang,"Wybierz","Select"),|ui| {
+                            for (mode,pl,en) in [(0,"Z otwartymi konturami","With open paths"),(1,"Tylko zamknięte","Closed only"),(2,"Bieżąca warstwa","Current layer")] {
+                                if ui.button(tr(lang,pl,en)).clicked() {
+                                    let vectors = &self.job.vectors;
+                                    self.design.selected = vectors.entities.iter().filter(|e| {
+                                        vectors.layers.iter().any(|l| l.id == e.layer_id && l.visible)
+                                            && match mode {
+                                                0 => e.paths.iter().any(|p| !p.closed),
+                                                1 => e.paths.iter().all(|p| p.closed),
+                                                _ => e.layer_id == self.design.layer,
+                                            }
+                                    }).map(|e|e.id.clone()).collect();
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                        if ui.button(tr(lang, "Wyczyść", "Clear"))
+                            .on_hover_text(tr(lang, "Odznacz wszystkie obiekty (Ctrl+Shift+A)", "Clear selection (Ctrl+Shift+A)"))
+                            .clicked()
+                        {
+                            self.design.selected.clear();
+                        }
+                        ui.separator();
+                        if !self.design.selected.is_empty() {
+                            ui.toggle_value(&mut self.design.edit_nodes, tr(lang, "Węzły", "Nodes"))
+                                .on_hover_text(tr(lang,"Przeciągnij węzeł lub uchwyt. Prawy przycisk otwiera operacje na węźle.", "Drag a node or handle. Right-click a node for more actions."));
+                        }
+                        let mut measuring = self.design.measure.is_some();
+                        if ui.toggle_value(&mut measuring, tr(lang, "Zmierz", "Measure"))
+                            .on_hover_text(tr(lang, "Wskaż dwa punkty. Esc kończy pomiar.", "Pick two points. Escape exits.")).changed() {
+                            self.design.measure = measuring.then(measure::Measure::default);
+                        }
+                        if measuring {
+                            ui.selectable_value(&mut self.design.measure_inches, false, "mm");
+                            ui.selectable_value(&mut self.design.measure_inches, true, "in");
+                            self.pin_dimension(ui);
+                        }
+                        ui.menu_button(tr(lang, "Prowadnice", "Guides"), |ui| self.annotation_controls(ui));
+                        ui.menu_button(tr(lang, "Przyciąganie", "Snapping"), |ui| {
+                            ui.checkbox(&mut self.design.snap_nodes, tr(lang, "Węzły i końce krzywych", "Nodes and curve endpoints"));
+                            ui.checkbox(&mut self.design.snap_edges, tr(lang, "Krawędzie konturów", "Contour edges"))
+                                .on_hover_text(tr(lang, "Na łukach obowiązuje tolerancja rysunku.", "Curve accuracy follows the drawing tolerance."));
+                            ui.checkbox(&mut self.design.snap_grid, tr(lang, "Siatka widoku", "View grid"));
+                            ui.weak(tr(lang, "Przytrzymaj Alt, aby rysować swobodnie.", "Hold Alt to move freely."));
+                        });
+                        ui.menu_button(tr(lang, "Sterowanie", "Controls"), |ui| {
+                            ui.label(tr(lang,"Przeciągnij ramkę wokół obiektów poza trybem edycji węzłów.", "Drag a box around objects with node editing off."));
+                            ui.label(tr(lang, "Kółko myszy powiększa widok", "Scroll to zoom"));
+                            ui.label(tr(lang, "Środkowy przycisk przesuwa widok", "Drag with the middle button to pan"));
+                            ui.label(tr(lang, "Ctrl + klik wybiera wiele obiektów", "Ctrl-click to extend the selection"));
+                        });
+                    });
                 });
-                if ui.button(tr(lang, "Wyczyść zaznaczenie", "Clear selection")).clicked() {
-                    self.design.selected.clear();
-                }
-                if !self.design.selected.is_empty() {
-                    ui.toggle_value(&mut self.design.edit_nodes, tr(lang, "Edytuj węzły", "Edit nodes"))
-                        .on_hover_text(tr(lang,"Przeciągnij węzeł lub uchwyt. Prawy przycisk otwiera operacje na węźle.", "Drag a node or handle. Right-click a node for more actions."));
-                }
-                let mut measuring = self.design.measure.is_some();
-                if ui.toggle_value(&mut measuring, tr(lang, "Zmierz", "Measure"))
-                    .on_hover_text(tr(lang, "Wskaż dwa punkty. Esc kończy pomiar.", "Pick two points. Escape exits.")).changed() {
-                    self.design.measure = measuring.then(measure::Measure::default);
-                }
-                if measuring {
-                    ui.selectable_value(&mut self.design.measure_inches, false, "mm");
-                    ui.selectable_value(&mut self.design.measure_inches, true, "in");
-                    self.pin_dimension(ui);
-                }
-                ui.menu_button(tr(lang, "Prowadnice i wymiary", "Guides and dimensions"), |ui| self.annotation_controls(ui));
-                ui.menu_button(tr(lang, "Przyciąganie", "Snapping"), |ui| {
-                    ui.checkbox(&mut self.design.snap_nodes, tr(lang, "Węzły i końce krzywych", "Nodes and curve endpoints"));
-                    ui.checkbox(&mut self.design.snap_edges, tr(lang, "Krawędzie konturów", "Contour edges"))
-                        .on_hover_text(tr(lang, "Na łukach obowiązuje tolerancja rysunku.", "Curve accuracy follows the drawing tolerance."));
-                    ui.checkbox(&mut self.design.snap_grid, tr(lang, "Siatka widoku", "View grid"));
-                    ui.weak(tr(lang, "Przytrzymaj Alt, aby rysować swobodnie.", "Hold Alt to move freely."));
-                });
-                ui.menu_button(tr(lang, "Sterowanie", "Controls"), |ui| {
-                    ui.label(tr(lang,"Przeciągnij ramkę wokół obiektów poza trybem edycji węzłów.", "Drag a box around objects with node editing off."));
-                    ui.label(tr(lang, "Kółko myszy powiększa widok", "Scroll to zoom"));
-                    ui.label(tr(lang, "Środkowy przycisk przesuwa widok", "Drag with the middle button to pan"));
-                    ui.label(tr(lang, "Ctrl + klik wybiera wiele obiektów", "Ctrl-click to extend the selection"));
-                });
-            });
+            ui.add_space(4.0);
             if let Some(error) = &self.design.error {
                 ui.colored_label(egui::Color32::RED, error);
             }

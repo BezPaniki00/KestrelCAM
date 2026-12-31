@@ -7,11 +7,13 @@
 
 use eframe::egui::{self, Color32, FontId, Rounding, Stroke, TextStyle, Vec2};
 
-pub const BG_VIEWPORT: Color32 = Color32::from_rgb(20, 22, 26); // #14161A
-pub const BG_PANEL: Color32 = Color32::from_rgb(28, 31, 36); // #1C1F24
-pub const BG_CARD: Color32 = Color32::from_rgb(36, 40, 47); // #24282F
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(46, 51, 60); // #2E333C
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(62, 68, 79); // #3E444F
+pub const BG_VIEWPORT: Color32 = Color32::from_rgb(19, 21, 26); // #13151A
+pub const BG_HEADER_TOP: Color32 = Color32::from_rgb(22, 25, 31); // #16191F
+pub const BG_PANEL: Color32 = Color32::from_rgb(27, 30, 36); // #1B1E24
+pub const BG_CARD: Color32 = Color32::from_rgb(35, 39, 48); // #232730
+pub const BG_ELEVATED: Color32 = Color32::from_rgb(45, 51, 64); // #2D3340
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(56, 63, 77); // #383F4D
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(76, 85, 102); // #4C5566
 
 pub const ACCENT_ORANGE: Color32 = Color32::from_rgb(249, 115, 22); // #F97316
 pub const ACCENT_ORANGE_HOVER: Color32 = Color32::from_rgb(251, 146, 60); // #FB923C
@@ -135,16 +137,26 @@ pub(super) fn tier_badge(ui: &mut egui::Ui, tier: UiMode, lang: Lang) -> egui::R
     let resp = egui::Frame::none()
         .fill(bg)
         .stroke(Stroke::new(1.0_f32, fg))
-        .rounding(Rounding::same(3.0))
-        .inner_margin(egui::Margin::symmetric(4.0, 1.0))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(egui::Margin::symmetric(5.0, 1.5))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(tag).color(fg).size(10.0).strong());
+            ui.label(egui::RichText::new(tag).color(fg).size(9.5).strong());
         })
         .response;
     resp.on_hover_text(tier_hover_hint(tier, lang))
 }
 
-/// Renders `[tier badge] + [label]` with a bilingual hover tooltip.
+/// Renders a sleek PrusaSlicer-style vertical colored tier accent bar beside a setting label.
+pub(super) fn tier_bar(ui: &mut egui::Ui, tier: UiMode, lang: Lang) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(4.0, 14.0), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(2.0), tier_color(tier));
+    }
+    resp.on_hover_text(tier_hover_hint(tier, lang))
+}
+
+/// Renders `[tier bar] + [label]` with a bilingual hover tooltip.
 pub(super) fn setting_label_with_tier(
     ui: &mut egui::Ui,
     tier: UiMode,
@@ -153,8 +165,8 @@ pub(super) fn setting_label_with_tier(
     tip: &str,
 ) -> egui::Response {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        tier_badge(ui, tier, lang);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        tier_bar(ui, tier, lang);
         let resp = ui.label(label);
         if tip.is_empty() {
             resp
@@ -165,7 +177,7 @@ pub(super) fn setting_label_with_tier(
     .inner
 }
 
-/// Maps each of the 31 CAM strategy identifiers to its visibility tier.
+/// Maps each of the 32 CAM strategy identifiers to its visibility tier.
 #[allow(dead_code)]
 pub(super) fn strategy_tier(strategy: &str) -> UiMode {
     match strategy {
@@ -237,7 +249,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     let mut style = egui::Style::default();
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-    style.spacing.button_padding = Vec2::new(10.0, 5.0);
+    style.spacing.button_padding = Vec2::new(10.0, 5.5);
     style.spacing.window_margin = egui::Margin::same(10.0);
     style.spacing.indent = 14.0;
     style.spacing.slider_width = 140.0;
@@ -265,9 +277,9 @@ pub fn apply_theme(ctx: &egui::Context) {
     vis.faint_bg_color = BG_CARD;
     vis.code_bg_color = BG_ELEVATED;
 
-    vis.window_rounding = Rounding::same(8.0);
-    vis.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    vis.menu_rounding = Rounding::same(6.0);
+    vis.window_rounding = Rounding::same(9.0);
+    vis.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+    vis.menu_rounding = Rounding::same(7.0);
     vis.popup_shadow = egui::Shadow {
         offset: [0.0, 6.0].into(),
         blur: 16.0,
@@ -275,8 +287,8 @@ pub fn apply_theme(ctx: &egui::Context) {
         color: Color32::from_black_alpha(150),
     };
 
-    vis.selection.bg_fill = Color32::from_rgb(89, 54, 35);
-    vis.selection.stroke = Stroke::new(1.2_f32, TEXT_PRIMARY);
+    vis.selection.bg_fill = Color32::from_rgb(112, 58, 22);
+    vis.selection.stroke = Stroke::new(1.2_f32, ACCENT_ORANGE);
     vis.hyperlink_color = ACCENT_ORANGE_HOVER;
     vis.warn_fg_color = ACCENT_YELLOW;
     vis.error_fg_color = ACCENT_DANGER;
@@ -285,29 +297,29 @@ pub fn apply_theme(ctx: &egui::Context) {
     vis.widgets.noninteractive.weak_bg_fill = BG_PANEL;
     vis.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     vis.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    vis.widgets.noninteractive.rounding = Rounding::same(5.0);
+    vis.widgets.noninteractive.rounding = Rounding::same(6.0);
 
     vis.widgets.inactive.bg_fill = BG_ELEVATED;
     vis.widgets.inactive.weak_bg_fill = BG_CARD;
     vis.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     vis.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    vis.widgets.inactive.rounding = Rounding::same(5.0);
+    vis.widgets.inactive.rounding = Rounding::same(6.0);
 
-    vis.widgets.hovered.bg_fill = Color32::from_rgb(56, 62, 74);
-    vis.widgets.hovered.weak_bg_fill = Color32::from_rgb(48, 53, 63);
-    vis.widgets.hovered.bg_stroke = Stroke::new(1.2_f32, ACCENT_ORANGE_HOVER);
+    vis.widgets.hovered.bg_fill = Color32::from_rgb(56, 63, 78);
+    vis.widgets.hovered.weak_bg_fill = Color32::from_rgb(48, 54, 66);
+    vis.widgets.hovered.bg_stroke = Stroke::new(1.1_f32, ACCENT_ORANGE_HOVER);
     vis.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, TEXT_PRIMARY);
-    vis.widgets.hovered.rounding = Rounding::same(5.0);
+    vis.widgets.hovered.rounding = Rounding::same(6.0);
 
     vis.widgets.active.bg_fill = ACCENT_ORANGE_DEEP;
     vis.widgets.active.weak_bg_fill = ACCENT_ORANGE_DEEP;
     vis.widgets.active.bg_stroke = Stroke::new(1.5_f32, ACCENT_YELLOW);
     vis.widgets.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-    vis.widgets.active.rounding = Rounding::same(5.0);
+    vis.widgets.active.rounding = Rounding::same(6.0);
 
     vis.widgets.open.bg_fill = BG_ELEVATED;
     vis.widgets.open.bg_stroke = Stroke::new(1.2_f32, ACCENT_ORANGE);
-    vis.widgets.open.rounding = Rounding::same(5.0);
+    vis.widgets.open.rounding = Rounding::same(6.0);
 
     style.visuals = vis;
     ctx.set_style_of(egui::Theme::Dark, style);
@@ -318,17 +330,23 @@ pub fn card_frame() -> egui::Frame {
     egui::Frame::none()
         .fill(BG_CARD)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .rounding(Rounding::same(6.0))
-        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(egui::Margin::symmetric(12.0, 10.0))
 }
 
 /// Translucent floating HUD panel over 3D viewport.
 pub fn hud_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(Color32::from_rgba_unmultiplied(24, 27, 32, 232))
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+        .fill(Color32::from_rgba_unmultiplied(20, 23, 29, 238))
+        .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+        .shadow(egui::Shadow {
+            offset: [0.0, 4.0].into(),
+            blur: 14.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(120),
+        })
 }
 
 /// Primary safety-orange action button.
@@ -336,7 +354,7 @@ pub fn primary_button<'a>(text: impl Into<egui::WidgetText>) -> egui::Button<'a>
     egui::Button::new(text.into().color(INK_DARK).strong())
         .fill(ACCENT_ORANGE)
         .stroke(Stroke::new(1.0_f32, ACCENT_ORANGE_HOVER))
-        .rounding(Rounding::same(5.0))
+        .rounding(Rounding::same(6.0))
 }
 
 /// Secondary highlighted warm-yellow action button.
@@ -344,7 +362,7 @@ pub fn gold_button<'a>(text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
     egui::Button::new(text.into().color(INK_DARK).strong())
         .fill(ACCENT_YELLOW)
         .stroke(Stroke::new(1.0_f32, ACCENT_AMBER))
-        .rounding(Rounding::same(5.0))
+        .rounding(Rounding::same(6.0))
 }
 
 #[cfg(test)]
@@ -372,7 +390,7 @@ mod tests {
                 UiMode::Expert => counts[2] += 1,
             }
         }
-        assert_eq!(counts, [23, 2, 6]);
+        assert_eq!(counts, [24, 2, 6]);
     }
 
     #[test]
@@ -429,12 +447,14 @@ mod tests {
             ("deviation.rs", include_str!("deviation.rs")),
             ("fixtures.rs", include_str!("fixtures.rs")),
             ("gizmo.rs", include_str!("gizmo.rs")),
+            ("design/manip.rs", include_str!("design/manip.rs")),
             ("viewcube.rs", include_str!("viewcube.rs")),
             ("contacts.rs", include_str!("contacts.rs")),
             ("projection_face.rs", include_str!("projection_face.rs")),
             ("machine_geometry.rs", include_str!("machine_geometry.rs")),
             ("smoke.rs", include_str!("smoke.rs")),
             ("tooltips.rs", include_str!("tooltips.rs")),
+            ("workflow_wizard.rs", include_str!("workflow_wizard.rs")),
             ("viewport.rs", include_str!("../viewport.rs")),
             ("marching_cubes.rs", include_str!("../marching_cubes.rs")),
             ("voxel_render.wgsl", include_str!("../voxel_render.wgsl")),

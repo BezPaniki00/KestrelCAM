@@ -5,7 +5,7 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rounding, Stroke, Vec2};
 use openmill_core::geometry2d::{entity_bounds, Affine2, Point2};
 
 use super::super::gizmo::{
-    hud_tool_button, paint_drag_badge, ManipTool, AXIS_X_COLOR, AXIS_Y_COLOR,
+    hud_tool_button_icon, paint_drag_badge, HudIcon, ManipTool, AXIS_X_COLOR, AXIS_Y_COLOR,
 };
 use super::super::theme::{
     hud_frame, tr, ACCENT_ORANGE, ACCENT_YELLOW, INK_DARK, TEXT_MUTED,
@@ -577,9 +577,9 @@ impl OpenMillApp {
                 hud_frame().show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "↖",
+                            HudIcon::Select,
                             self.design.manip.tool == ManipTool::Select,
                             super::super::tooltips::tip_for("design_select", lang),
                         )
@@ -587,9 +587,9 @@ impl OpenMillApp {
                         {
                             self.set_2d_manip_tool(ManipTool::Select);
                         }
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "✥",
+                            HudIcon::Move,
                             self.design.manip.tool == ManipTool::Move,
                             tr(lang, "Przesuń zaznaczenie 2D (M)", "Move 2D selection (M)"),
                         )
@@ -598,9 +598,9 @@ impl OpenMillApp {
                         {
                             self.set_2d_manip_tool(ManipTool::Move);
                         }
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "⤢",
+                            HudIcon::Scale,
                             self.design.manip.tool == ManipTool::Scale,
                             tr(lang, "Skaluj zaznaczenie 2D (S)", "Scale 2D selection (S)"),
                         )
@@ -609,9 +609,9 @@ impl OpenMillApp {
                         {
                             self.set_2d_manip_tool(ManipTool::Scale);
                         }
-                        if hud_tool_button(
+                        if hud_tool_button_icon(
                             ui,
-                            "↻",
+                            HudIcon::Rotate,
                             self.design.manip.tool == ManipTool::Rotate,
                             tr(lang, "Obróć zaznaczenie 2D (R)", "Rotate 2D selection (R)"),
                         )
@@ -623,9 +623,9 @@ impl OpenMillApp {
                         ui.separator();
                         if ui
                             .add_enabled_ui(has_editable, |ui| {
-                                hud_tool_button(
+                                hud_tool_button_icon(
                                     ui,
-                                    "⌖",
+                                    HudIcon::Center,
                                     false,
                                     tr(lang, "Wyśrodkuj na (0, 0)", "Center at (0, 0)"),
                                 )
@@ -637,9 +637,9 @@ impl OpenMillApp {
                         }
                         if ui
                             .add_enabled_ui(has_editable, |ui| {
-                                hud_tool_button(
+                                hud_tool_button_icon(
                                     ui,
-                                    "⇄",
+                                    HudIcon::FlipH,
                                     false,
                                     tr(lang, "Odbij poziomo (X)", "Flip horizontally (X)"),
                                 )
@@ -651,9 +651,9 @@ impl OpenMillApp {
                         }
                         if ui
                             .add_enabled_ui(has_editable, |ui| {
-                                hud_tool_button(
+                                hud_tool_button_icon(
                                     ui,
-                                    "⇅",
+                                    HudIcon::FlipV,
                                     false,
                                     tr(lang, "Odbij pionowo (Y)", "Flip vertically (Y)"),
                                 )

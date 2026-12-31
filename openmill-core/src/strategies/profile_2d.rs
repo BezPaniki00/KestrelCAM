@@ -56,6 +56,9 @@ pub struct TabConfig {
     pub width_mm: f64,
     /// Height of the tab measured upward from the final cut bottom [mm].
     pub height_mm: f64,
+    /// Ramp smoothly up to the tab peak and back down (Aspire 3D Tabs) instead of vertical steps.
+    #[serde(default)]
+    pub three_d_tabs: bool,
 }
 
 impl Default for TabConfig {
@@ -64,6 +67,7 @@ impl Default for TabConfig {
             count: 4,
             width_mm: 4.0,
             height_mm: 1.5,
+            three_d_tabs: false,
         }
     }
 }
@@ -281,10 +285,11 @@ impl ToolpathStrategy for Profile2D {
 
                 // Active tabs for this Z pass (computed before ramp so ramping
                 // never gouges holding tabs).
+                let three_d_tabs = p.tabs.is_some_and(|t| t.three_d_tabs);
                 let tab_top_z = p.tabs.map(|t| bottom_z + t.height_mm);
                 let active_tabs = match tab_top_z {
                     Some(tz) if pass_z < tz - 1e-9 && !tab_spans.is_empty() => {
-                        Some((tz, &tab_spans[..]))
+                        Some((tz, three_d_tabs, &tab_spans[..]))
                     }
                     _ => None,
                 };
@@ -612,6 +617,32 @@ fn compute_tab_spans(perimeter: f64, tabs: TabConfig, cutter_diameter: f64) -> R
     Ok(intervals)
 }
 
+fn tab_z_at(
+    s: f64,
+    base_z: f64,
+    active_tabs: Option<(f64, bool, &[(f64, f64)])>,
+) -> f64 {
+    let Some((tz, three_d, spans)) = active_tabs else {
+        return base_z;
+    };
+    if tz <= base_z {
+        return base_z;
+    }
+    for &(ta, tb) in spans {
+        if s >= ta - 1e-12 && s <= tb + 1e-12 {
+            if three_d {
+                let len = (tb - ta).max(1e-12);
+                let u = ((s - ta) / len).clamp(0.0, 1.0);
+                let tri = 1.0 - (2.0 * u - 1.0).abs();
+                return base_z + (tz - base_z) * tri;
+            } else {
+                return tz;
+            }
+        }
+    }
+    base_z
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_ramp(
     out: &mut Vec<ToolpathPoint>,
@@ -619,7 +650,7 @@ fn emit_ramp(
     z_start: f64,
     z_end: f64,
     ramp_dist: f64,
-    active_tabs: Option<(f64, &[(f64, f64)])>,
+    active_tabs: Option<(f64, bool, &[(f64, f64)])>,
     feed_rate: f64,
     plunge_rate: f64,
 ) {
@@ -641,10 +672,16 @@ fn emit_ramp(
         }
         let clip_b = seg_b.min(ramp_dist);
         let mut breaks = vec![seg_a, clip_b];
-        if let Some((tz, spans)) = active_tabs {
+        if let Some((tz, three_d, spans)) = active_tabs {
             for &(ta, tb) in spans {
                 if ta > seg_a + 1e-12 && ta < clip_b - 1e-12 {
                     breaks.push(ta);
+                }
+                if three_d {
+                    let tm = 0.5 * (ta + tb);
+                    if tm > seg_a + 1e-12 && tm < clip_b - 1e-12 {
+                        breaks.push(tm);
+                    }
                 }
                 if tb > seg_a + 1e-12 && tb < clip_b - 1e-12 {
                     breaks.push(tb);
@@ -664,14 +701,21 @@ fn emit_ramp(
 
         for sub in breaks.windows(2) {
             let mid_s = 0.5 * (sub[0] + sub[1]);
-            let tab_z = active_tabs.and_then(|(tz, spans)| {
-                spans
-                    .iter()
-                    .any(|&(ta, tb)| mid_s >= ta && mid_s <= tb)
-                    .then_some(tz)
-            });
-            let z0 = tab_z.map_or_else(|| nom_z(sub[0]), |tz| nom_z(sub[0]).max(tz));
-            let z1 = tab_z.map_or_else(|| nom_z(sub[1]), |tz| nom_z(sub[1]).max(tz));
+            let (z0, z1) = match active_tabs {
+                Some((_, true, _)) => (
+                    tab_z_at(sub[0], nom_z(sub[0]), active_tabs),
+                    tab_z_at(sub[1], nom_z(sub[1]), active_tabs),
+                ),
+                Some((tz, false, spans)) => {
+                    let in_tab = spans.iter().any(|&(ta, tb)| mid_s >= ta && mid_s <= tb);
+                    if in_tab {
+                        (nom_z(sub[0]).max(tz), nom_z(sub[1]).max(tz))
+                    } else {
+                        (nom_z(sub[0]), nom_z(sub[1]))
+                    }
+                }
+                None => (nom_z(sub[0]), nom_z(sub[1])),
+            };
             let t0 = ((sub[0] - seg_a) / seg_len).clamp(0.0, 1.0);
             let t1 = ((sub[1] - seg_a) / seg_len).clamp(0.0, 1.0);
             let xy0 = lerp(pair[0], pair[1], t0);
@@ -735,7 +779,7 @@ fn emit_contour_range(
     s_from: f64,
     s_to: f64,
     pass_z: f64,
-    active_tabs: Option<(f64, &[(f64, f64)])>,
+    active_tabs: Option<(f64, bool, &[(f64, f64)])>,
     feed_rate: f64,
     plunge_rate: f64,
 ) {
@@ -760,10 +804,16 @@ fn emit_contour_range(
 
         // Collect tab split events strictly within (clip_a, clip_b)
         let mut breaks = vec![clip_a, clip_b];
-        if let Some((_, spans)) = active_tabs {
+        if let Some((_, three_d, spans)) = active_tabs {
             for &(ta, tb) in spans {
                 if ta > clip_a + 1e-12 && ta < clip_b - 1e-12 {
                     breaks.push(ta);
+                }
+                if three_d {
+                    let tm = 0.5 * (ta + tb);
+                    if tm > clip_a + 1e-12 && tm < clip_b - 1e-12 {
+                        breaks.push(tm);
+                    }
                 }
                 if tb > clip_a + 1e-12 && tb < clip_b - 1e-12 {
                     breaks.push(tb);
@@ -775,11 +825,20 @@ fn emit_contour_range(
 
         for sub in breaks.windows(2) {
             let mid_s = 0.5 * (sub[0] + sub[1]);
-            let target_z = match active_tabs {
-                Some((tab_z, spans)) if spans.iter().any(|&(ta, tb)| mid_s >= ta && mid_s <= tb) => {
-                    tab_z
+            let (z0, z1) = match active_tabs {
+                Some((_, true, _)) => (
+                    tab_z_at(sub[0], pass_z, active_tabs),
+                    tab_z_at(sub[1], pass_z, active_tabs),
+                ),
+                Some((tab_z, false, spans)) => {
+                    let tz = if spans.iter().any(|&(ta, tb)| mid_s >= ta && mid_s <= tb) {
+                        tab_z
+                    } else {
+                        pass_z
+                    };
+                    (tz, tz)
                 }
-                _ => pass_z,
+                None => (pass_z, pass_z),
             };
             let t0 = ((sub[0] - seg_a) / seg_len).clamp(0.0, 1.0);
             let t1 = ((sub[1] - seg_a) / seg_len).clamp(0.0, 1.0);
@@ -787,20 +846,20 @@ fn emit_contour_range(
             let xy1 = lerp(pair[0], pair[1], t1);
 
             if let Some(prev) = out.last() {
-                if (prev.position.z - target_z).abs() > 1e-9 {
-                    let rate = if target_z < prev.position.z {
+                if (prev.position.z - z0).abs() > 1e-9 {
+                    let rate = if z0 < prev.position.z {
                         plunge_rate
                     } else {
                         feed_rate
                     };
                     out.push(pt_linear(
-                        Point3::new(xy0[0], xy0[1], target_z),
+                        Point3::new(xy0[0], xy0[1], z0),
                         rate,
                     ));
                 }
             }
             out.push(pt_linear(
-                Point3::new(xy1[0], xy1[1], target_z),
+                Point3::new(xy1[0], xy1[1], z1),
                 feed_rate,
             ));
         }
@@ -967,6 +1026,7 @@ mod tests {
                 count: 4,
                 width_mm: 4.0,
                 height_mm: 1.5,
+                three_d_tabs: false,
             }),
             ..Default::default()
         };
@@ -1046,6 +1106,7 @@ mod tests {
                 count: 10,
                 width_mm: 8.0,
                 height_mm: 1.0,
+                three_d_tabs: false,
             }),
             ..Default::default()
         };
@@ -1070,6 +1131,7 @@ mod tests {
             count: 4,
             width_mm: 4.0,
             height_mm: 1.5,
+            three_d_tabs: false,
         };
         let params = Profile2DParams {
             side: ProfileSide::Outside,

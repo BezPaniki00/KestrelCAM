@@ -1360,6 +1360,7 @@ fn gpu_cumulative_roughing_then_finishing_and_curved_relief_audit() {
     let finish_tp = ReliefFinishing {
         heightfield: curved_hf.clone(),
         boundary: None,
+        previous_tool: None,
     }
     .generate(
         &model,
@@ -1544,6 +1545,7 @@ fn audit_external_stl_relief_planar_and_curved() {
     let planar_finish = ReliefFinishing {
         heightfield: hf.clone(),
         boundary: None,
+        previous_tool: None,
     }
     .generate(
         &model,
@@ -1627,6 +1629,7 @@ fn audit_external_stl_relief_planar_and_curved() {
     let curved_finish = ReliefFinishing {
         heightfield: curved_hf.clone(),
         boundary: None,
+        previous_tool: None,
     }
     .generate(
         &model,

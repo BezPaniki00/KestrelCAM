@@ -123,7 +123,7 @@ fn e9_3_relief_roughing_and_finishing_respect_allowance_and_export_nc() {
     let rough = ReliefRoughing { heightfield: hf.clone(), boundary: None }
         .generate(&model, &flat, &machine, &rough_params)
         .unwrap();
-    let finish = ReliefFinishing { heightfield: hf, boundary: None }
+    let finish = ReliefFinishing { heightfield: hf, boundary: None, previous_tool: None }
         .generate(&model, &ball, &machine, &finish_params)
         .unwrap();
     assert!(!rough.is_empty() && !finish.is_empty());

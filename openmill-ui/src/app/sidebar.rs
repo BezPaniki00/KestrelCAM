@@ -52,6 +52,7 @@ const STRATEGY_CATEGORIES: &[(&str, &str, &[&str])] = &[
             "Sketch Carve",
             "Quick Engrave",
             "Diamond Drag",
+            "Texture",
             "Prism Carving",
         ],
     ),
@@ -256,8 +257,8 @@ impl OpenMillApp {
                                 &mut self.sculpt_mode,
                                 tr(
                                     lang,
-                                    "🖌 Pędzel aktywny (maluj LPM w 3D)",
-                                    "🖌 Brush Active (drag LMB in 3D)",
+                                    "Pędzel aktywny (maluj LPM w 3D)",
+                                    "Brush Active (drag LMB in 3D)",
                                 ),
                             );
                             ui.weak(tr(
@@ -275,10 +276,11 @@ impl OpenMillApp {
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
                                 for (kind, pl, en) in [
-                                    (SculptBrushKind::Raise, "▲ Wypukl", "▲ Raise"),
-                                    (SculptBrushKind::Lower, "▼ Wgłęb", "▼ Lower"),
-                                    (SculptBrushKind::Smooth, "≈ Wygładź", "≈ Smooth"),
-                                    (SculptBrushKind::Flatten, "▬ Spłaszcz", "▬ Flatten"),
+                                    (SculptBrushKind::Raise, "Wypukl", "Raise"),
+                                    (SculptBrushKind::Lower, "Wgłęb", "Lower"),
+                                    (SculptBrushKind::Smooth, "Wygładź", "Smooth"),
+                                    (SculptBrushKind::Flatten, "Spłaszcz", "Flatten"),
+                                    (SculptBrushKind::Smudge, "Rozmaż", "Smudge"),
                                 ] {
                                     let sel = self.sculpt_kind == kind;
                                     let btn = egui::Button::new(
@@ -289,6 +291,7 @@ impl OpenMillApp {
                                     if ui.add(btn).clicked() {
                                         self.sculpt_kind = kind;
                                         self.sculpt_mode = true;
+                                        self.sculpt_last_xy = None;
                                     }
                                 }
                             });
@@ -301,6 +304,19 @@ impl OpenMillApp {
                                 egui::Slider::new(&mut self.sculpt_strength, 0.05..=2.0)
                                     .text(tr(lang, "Siła pędzla", "Strength")),
                             );
+                            ui.checkbox(
+                                &mut self.sculpt_preserve_zero,
+                                tr(
+                                    lang,
+                                    "Zachowaj płaszczyznę Z=0",
+                                    "Preserve zero plane",
+                                ),
+                            )
+                            .on_hover_text(tr(
+                                lang,
+                                "Blokuje punkty tła na najniższym poziomie Z podczas rzeźbienia (Aspire Preserve Transparency).",
+                                "Locks background cells at minimum Z while sculpting (Aspire Preserve Transparency).",
+                            ));
                             ui.add_space(4.0);
                             if ui
                                 .button(tr(
@@ -335,7 +351,7 @@ impl OpenMillApp {
                                     .add_enabled(
                                         self.relief_history.can_undo(),
                                         egui::Button::new(format!(
-                                            "↶ {} ({})",
+                                            "{} ({})",
                                             tr(lang, "Cofnij", "Undo"),
                                             self.relief_history.undo_len()
                                         )),
@@ -357,7 +373,7 @@ impl OpenMillApp {
                                     .add_enabled(
                                         self.relief_history.can_redo(),
                                         egui::Button::new(format!(
-                                            "↷ {} ({})",
+                                            "{} ({})",
                                             tr(lang, "Ponów", "Redo"),
                                             self.relief_history.redo_len()
                                         )),
@@ -378,6 +394,186 @@ impl OpenMillApp {
                             });
                         });
 
+                        ui.add_space(8.0);
+                        card_frame().show(ui, |ui| {
+                            ui.strong(tr(lang, "Narzędzia reliefu (Aspire)", "Relief Tools (Aspire)"));
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button(tr(lang, "Dodaj Zero Plane", "Add Zero Plane")).clicked() {
+                                    if let Err(e) = self.job.relief.add_zero_plane(0.0) {
+                                        self.log.push(format!("ZeroPlane: {e:#}"));
+                                    } else {
+                                        self.log.push(tr(lang, "Dodano płaszczyznę zero (Z=0 mm).", "Added Zero Plane (Z=0 mm).").into());
+                                    }
+                                }
+                                if ui.button(tr(lang, "Odwróć Z (Negatyw)", "Invert Z (Mold)")).clicked() {
+                                    if let Some(mut hf) = self.active_heightfield.clone() {
+                                        let before = hf.clone();
+                                        let res = openmill_core::invert_heightfield(&mut hf).and_then(|_| {
+                                            let delta = openmill_core::diff_heightfields(&before, &hf)?;
+                                            self.relief_history.record(delta);
+                                            self.apply_relief_model(hf, true)
+                                        });
+                                        if let Err(e) = res {
+                                            self.log.push(format!("Invert: {e:#}"));
+                                        }
+                                    }
+                                }
+                                if ui.button(tr(lang, "Obrys → Wektor 2D", "Boundary → 2D Vector")).clicked() {
+                                    if let Some(hf) = self.active_heightfield.clone() {
+                                        let (z_min, _) = hf.z_range();
+                                        match openmill_core::extract_relief_boundary_vectors(&hf, z_min + 0.05, 0.15) {
+                                            Ok(paths) if !paths.is_empty() => {
+                                                let layer_id = self.job.vectors.layers.first().map(|l| l.id.clone()).unwrap_or_else(|| "default".into());
+                                                self.job.vectors.entities.push(openmill_core::geometry2d::VectorEntity {
+                                                    id: openmill_core::job::new_entity_id(),
+                                                    name: "Relief Boundary".into(),
+                                                    layer_id,
+                                                    paths,
+                                                    transform: openmill_core::geometry2d::Affine2::default(),
+                                                    revision: 1,
+                                                    fill_rule: Default::default(),
+                                                    source_image_id: None,
+                                                    source_trace: None,
+                                                    source_text: None,
+                                                });
+                                                self.log.push(tr(lang, "Utworzono wektor obrysu reliefu w Projekcie 2D.", "Created relief boundary vector in 2D Design.").into());
+                                            }
+                                            Ok(_) => self.log.push(tr(lang, "Nie znaleziono obrysu powyżej płaszczyzny bazowej.", "No boundary contour above base plane.").into()),
+                                            Err(e) => self.log.push(format!("Boundary extract: {e:#}")),
+                                        }
+                                    }
+                                }
+                            });
+                            ui.separator();
+                            ui.label(egui::RichText::new(tr(lang, "Pozycja w materiale", "Position in Material")).size(12.0).color(TEXT_MUTED));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(egui::DragValue::new(&mut self.relief_gap_above_mm).range(0.0..=200.0).speed(0.2).prefix(tr(lang, "Luka: ", "Gap: ")).suffix(" mm"));
+                                ui.add(egui::DragValue::new(&mut self.relief_target_thickness_mm).range(0.1..=500.0).speed(0.5).prefix("H: ").suffix(" mm"));
+                                if ui.small_button(tr(lang, "Ustaw", "Apply")).clicked() {
+                                    let stock_h = match self.job.stock {
+                                        StockDef::FixedBox { height, .. } => height,
+                                        StockDef::Cylinder { height, .. } => height,
+                                        _ => self.relief_gap_above_mm + self.relief_target_thickness_mm,
+                                    };
+                                    if let Some(mut hf) = self.active_heightfield.clone() {
+                                        let before = hf.clone();
+                                        let res = openmill_core::position_relief_in_stock(
+                                            &mut hf,
+                                            stock_h,
+                                            self.relief_gap_above_mm,
+                                            Some(self.relief_target_thickness_mm),
+                                        )
+                                        .and_then(|_| {
+                                            let delta = openmill_core::diff_heightfields(&before, &hf)?;
+                                            self.relief_history.record(delta);
+                                            self.apply_relief_model(hf, true)
+                                        });
+                                        if let Err(e) = res {
+                                            self.log.push(format!("Position in stock: {e:#}"));
+                                        }
+                                    }
+                                }
+                            });
+                            ui.separator();
+                            ui.label(egui::RichText::new(tr(lang, "Podłoże krzywoliniowe (Draping)", "Curved Substrate Draping")).size(12.0).color(TEXT_MUTED));
+                            ui.horizontal_wrapped(|ui| {
+                                let label = match self.curved_kind_idx {
+                                    1 => tr(lang, "Łuk Y", "Arch Y"),
+                                    2 => tr(lang, "Kopuła", "Dome"),
+                                    _ => tr(lang, "Łuk X", "Arch X"),
+                                };
+                                egui::ComboBox::from_id_salt("curved_substrate_kind")
+                                    .width(92.0)
+                                    .selected_text(label)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut self.curved_kind_idx, 0, tr(lang, "Łuk X", "Arch X"));
+                                        ui.selectable_value(&mut self.curved_kind_idx, 1, tr(lang, "Łuk Y", "Arch Y"));
+                                        ui.selectable_value(&mut self.curved_kind_idx, 2, tr(lang, "Kopuła", "Dome"));
+                                    });
+                                ui.add(egui::DragValue::new(&mut self.curved_radius_mm).range(10.0..=5000.0).speed(5.0).prefix("R ").suffix(" mm"));
+                                if ui.small_button(tr(lang, "Nałóż", "Drape")).clicked() {
+                                    let kind = match self.curved_kind_idx {
+                                        1 => CurvedSubstrateKind::ArchY { radius_mm: self.curved_radius_mm },
+                                        2 => CurvedSubstrateKind::Dome { radius_mm: self.curved_radius_mm },
+                                        _ => CurvedSubstrateKind::ArchX { radius_mm: self.curved_radius_mm },
+                                    };
+                                    if let Some(hf) = self.active_heightfield.as_ref() {
+                                        match openmill_core::drape_heightfield_onto_curved_surface(hf, kind) {
+                                            Ok(draped) => {
+                                                let before = hf.clone();
+                                                if let Ok(delta) = openmill_core::diff_heightfields(&before, &draped) {
+                                                    self.relief_history.record(delta);
+                                                }
+                                                if let Err(e) = self.apply_relief_model(draped, true) {
+                                                    self.log.push(format!("Drape: {e:#}"));
+                                                }
+                                            }
+                                            Err(e) => self.log.push(format!("Drape: {e:#}")),
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    }
+
+                    if !self.job.relief.components.is_empty() {
+                        ui.add_space(8.0);
+                        card_frame().show(ui, |ui| {
+                            ui.strong(tr(lang, "Komponenty reliefu", "Relief Components"));
+                            ui.add_space(4.0);
+                            for (ci, comp) in self.job.relief.components.iter_mut().enumerate() {
+                                ui.push_id(ci, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(&mut comp.enabled, &comp.name);
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        let cm_label = match comp.combine {
+                                            CombineMode::Add => tr(lang, "Dodaj", "Add"),
+                                            CombineMode::Subtract => tr(lang, "Odejmij", "Subtract"),
+                                            CombineMode::MergeHigh => tr(lang, "Łącz (wyższe)", "Merge High"),
+                                            CombineMode::MergeLow => tr(lang, "Łącz (niższe)", "Merge Low"),
+                                            CombineMode::Multiply => tr(lang, "Mnóż", "Multiply"),
+                                        };
+                                        egui::ComboBox::from_id_salt("combine_mode")
+                                            .width(105.0)
+                                            .selected_text(cm_label)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut comp.combine, CombineMode::Add, tr(lang, "Dodaj", "Add"));
+                                                ui.selectable_value(&mut comp.combine, CombineMode::Subtract, tr(lang, "Odejmij", "Subtract"));
+                                                ui.selectable_value(&mut comp.combine, CombineMode::MergeHigh, tr(lang, "Łącz (wyższe)", "Merge High"));
+                                                ui.selectable_value(&mut comp.combine, CombineMode::MergeLow, tr(lang, "Łącz (niższe)", "Merge Low"));
+                                                ui.selectable_value(&mut comp.combine, CombineMode::Multiply, tr(lang, "Mnóż", "Multiply"));
+                                            });
+                                        ui.add(
+                                            egui::DragValue::new(&mut comp.z_scale)
+                                                .range(-10.0..=10.0)
+                                                .speed(0.05)
+                                                .prefix("Z×"),
+                                        );
+                                    });
+                                    ui.collapsing(tr(lang, "Pochylenie i zanikanie (Tilt/Fade)", "Tilt & Fade"), |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.add(egui::DragValue::new(&mut comp.tilt_fade.tilt_x_deg).range(-45.0..=45.0).speed(0.5).prefix("TX ").suffix("°"));
+                                            ui.add(egui::DragValue::new(&mut comp.tilt_fade.tilt_y_deg).range(-45.0..=45.0).speed(0.5).prefix("TY ").suffix("°"));
+                                        });
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.add(egui::Slider::new(&mut comp.tilt_fade.fade_strength, 0.0..=1.0).text(tr(lang, "Zanik", "Fade")));
+                                            ui.add(egui::DragValue::new(&mut comp.tilt_fade.fade_angle_deg).range(-180.0..=180.0).speed(5.0).suffix("°"));
+                                        });
+                                    });
+                                    ui.separator();
+                                });
+                            }
+                            if ui.button(tr(lang, "Wypiecz komponenty do 3D", "Bake Components to 3D")).clicked() {
+                                if let Err(error) = self.bake_relief_model() {
+                                    self.log.push(format!("Bake: {error:#}"));
+                                }
+                            }
+                        });
+                    }
+
+                    if self.active_heightfield.is_some() {
                         ui.add_space(10.0);
                         if ui
                             .add_sized(
@@ -885,7 +1081,7 @@ impl OpenMillApp {
                 }
                 if let Some(part_mm) = part_dims_mm {
                     if ui
-                        .small_button(tr(lang, "⌖ Dopasuj do 3D", "⌖ Fit to 3D"))
+                        .small_button(tr(lang, "Dopasuj do 3D", "Fit to 3D"))
                         .clicked()
                     {
                         self.job.stock = StockDef::FixedBox {
@@ -1326,7 +1522,7 @@ impl OpenMillApp {
                         rot_deg[2] = (rot_deg[2] + 90.0) % 360.0;
                         xform_changed = true;
                     }
-                    if ui.button("⟲ Reset").clicked() {
+                    if ui.button("Reset").clicked() {
                         rot_deg = [0.0, 0.0, 0.0];
                         xform_changed = true;
                     }
@@ -1366,17 +1562,17 @@ impl OpenMillApp {
                         .changed();
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(tr(lang, "⬇ Dół Z=0", "⬇ Bottom Z=0")).clicked() {
+                    if ui.button(tr(lang, "Dół Z=0", "Bottom Z=0")).clicked() {
                         let shift_z = -(model.aabb.mins.z as f64);
                         pos_disp[2] = (model.position.z + shift_z) / to_mm;
                         xform_changed = true;
                     }
-                    if ui.button(tr(lang, "⬆ Góra Z=0", "⬆ Top Z=0")).clicked() {
+                    if ui.button(tr(lang, "Góra Z=0", "Top Z=0")).clicked() {
                         let shift_z = -(model.aabb.maxs.z as f64);
                         pos_disp[2] = (model.position.z + shift_z) / to_mm;
                         xform_changed = true;
                     }
-                    if ui.button(tr(lang, "⌖ Środek XY", "⌖ Centre XY")).clicked() {
+                    if ui.button(tr(lang, "Środek XY", "Centre XY")).clicked() {
                         let s = model.aabb.maxs - model.aabb.mins;
                         let cx =
                             (model.aabb.mins.x as f64 + s.x as f64 * 0.5) - model.position.x;
@@ -1386,7 +1582,7 @@ impl OpenMillApp {
                         pos_disp[1] = -cy / to_mm;
                         xform_changed = true;
                     }
-                    if ui.button(tr(lang, "⌖ Środek XYZ", "⌖ Centre XYZ")).clicked() {
+                    if ui.button(tr(lang, "Środek XYZ", "Centre XYZ")).clicked() {
                         let s = model.aabb.maxs - model.aabb.mins;
                         let cx =
                             (model.aabb.mins.x as f64 + s.x as f64 * 0.5) - model.position.x;
@@ -1397,7 +1593,7 @@ impl OpenMillApp {
                         pos_disp = [-cx / to_mm, -cy / to_mm, -cz / to_mm];
                         xform_changed = true;
                     }
-                    if ui.button(tr(lang, "⌖ Wyśrodkuj w Stocku", "⌖ Center in Stock")).clicked() {
+                    if ui.button(tr(lang, "Wyśrodkuj w Stocku", "Center in Stock")).clicked() {
                         let s = model.aabb.maxs - model.aabb.mins;
                         let cx = (model.aabb.mins.x as f64 + s.x as f64 * 0.5) - model.position.x;
                         let cy = (model.aabb.mins.y as f64 + s.y as f64 * 0.5) - model.position.y;
@@ -1409,7 +1605,7 @@ impl OpenMillApp {
                         ];
                         xform_changed = true;
                     }
-                    if ui.button("⟲ Reset").clicked() {
+                    if ui.button("Reset").clicked() {
                         pos_disp = [0.0, 0.0, 0.0];
                         xform_changed = true;
                     }
@@ -1481,7 +1677,7 @@ impl OpenMillApp {
                             xform_changed = true;
                         }
                     }
-                    if ui.button(tr(lang, "⟲ Reset 100%", "⟲ Reset 100%")).clicked() {
+                    if ui.button(tr(lang, "Reset 100%", "Reset 100%")).clicked() {
                         scale = [1.0, 1.0, 1.0];
                         xform_changed = true;
                     }
@@ -1593,8 +1789,8 @@ impl OpenMillApp {
                     && ui
                         .button(tr(
                             lang,
-                            "⚡ Auto 3-Axis (Zgrubna + Wykańczająca)",
-                            "⚡ Auto 3-Axis (Rough + Finish)",
+                            "Auto 3-Axis (Zgrubna + Wykańczająca)",
+                            "Auto 3-Axis (Rough + Finish)",
                         ))
                         .clicked()
                 {
@@ -1630,14 +1826,14 @@ impl OpenMillApp {
                 let op_tier = strategy_tier(&op.strategy);
                 let tool_badge = format!("T{}", op.tool_id);
                 let row_fill = if selected {
-                    Color32::from_rgb(55, 42, 34)
+                    Color32::from_rgb(48, 36, 28)
                 } else {
                     BG_CARD
                 };
                 egui::Frame::none()
                     .fill(row_fill)
                     .stroke(Stroke::new(
-                        1.0_f32,
+                        if selected { 1.4_f32 } else { 1.0_f32 },
                         if selected {
                             ACCENT_ORANGE
                         } else if op_tier > self.ui_mode {
@@ -1646,8 +1842,8 @@ impl OpenMillApp {
                             BORDER_SUBTLE
                         },
                     ))
-                    .rounding(Rounding::same(6.0))
-                    .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+                    .rounding(Rounding::same(7.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut op.enabled, "");
@@ -2413,10 +2609,11 @@ impl OpenMillApp {
             let op = &mut self.job.operations[idx];
             if matches!(
                 op.strategy.as_str(),
-                "Outline V-Carve" | "Chamfer 2D" | "Quick Engrave" | "Profile Inlay"
+                "Outline V-Carve" | "Chamfer 2D" | "Quick Engrave" | "Profile Inlay" | "Texture" | "Relief Roughing" | "Relief Finishing"
             ) {
                 let selection_count = self.design.selected.len();
-                let needs_region = matches!(op.strategy.as_str(), "Outline V-Carve" | "Profile Inlay");
+                let is_relief_boundary = matches!(op.strategy.as_str(), "Relief Roughing" | "Relief Finishing");
+                let needs_region = matches!(op.strategy.as_str(), "Outline V-Carve" | "Profile Inlay" | "Texture") || is_relief_boundary;
                 if ui.add_enabled(selection_count > 0, egui::Button::new(tr(
                     lang, "Użyj zaznaczonych konturów", "Use selected outlines",
                 ))).clicked() {
@@ -2434,7 +2631,12 @@ impl OpenMillApp {
                     if let Err(error) = check {
                         self.generation_problem = Some(error.to_string());
                     } else if let Some(params) = op.params.as_object_mut() {
-                        params.insert("vector_ids".into(), serde_json::json!(&self.design.selected));
+                        if is_relief_boundary {
+                            params.insert("boundary_vector_ids".into(), serde_json::json!(&self.design.selected));
+                            params.insert("boundary_mode".into(), serde_json::json!("selected_vectors"));
+                        } else {
+                            params.insert("vector_ids".into(), serde_json::json!(&self.design.selected));
+                        }
                         self.generation_problem = None;
                     }
                 }
@@ -2729,7 +2931,7 @@ impl OpenMillApp {
                                 ));
                                 if let Some(b) = solid_aabb {
                                     if ui
-                                        .small_button("⌖")
+                                        .small_button(tr(lang, "Wyśr.", "Focus"))
                                         .on_hover_text(tr(
                                             lang,
                                             "Zbliż kamerę na tę bryłę STEP",
@@ -2829,7 +3031,7 @@ impl OpenMillApp {
             ui.horizontal(|ui| {
                 let was_on = self.pick_face_mode;
                 if ui
-                    .toggle_value(&mut self.pick_face_mode, tr(lang, "🎯 Wskaż ścianę", "🎯 Pick Face"))
+                    .toggle_value(&mut self.pick_face_mode, tr(lang, "Wskaż ścianę", "Pick Face"))
                     .changed()
                     && !self.pick_face_mode
                     && was_on
@@ -2839,12 +3041,12 @@ impl OpenMillApp {
                     }
                 }
                 ui.add_enabled_ui(self.model.is_some(), |ui| {
-                    if ui.small_button(tr(lang, "🔍 Otwory", "🔍 Holes")).clicked() {
+                    if ui.small_button(tr(lang, "Wykryj otwory", "Holes")).clicked() {
                         if let Some(model) = &self.model {
                             self.merge_detected_features(detect_holes(&model.mesh));
                         }
                     }
-                    if ui.small_button(tr(lang, "🔍 Kieszenie", "🔍 Pockets")).clicked() {
+                    if ui.small_button(tr(lang, "Wykryj kieszenie", "Pockets")).clicked() {
                         if let Some(model) = &self.model {
                             self.merge_detected_features(detect_pockets(&model.mesh));
                         }
@@ -2886,7 +3088,7 @@ impl OpenMillApp {
                 ui.group(|ui| {
                     ui.horizontal(|ui| {
                         ui.strong(format!("[{}] #{}", f.type_label(), f.id));
-                        if ui.small_button("🗑").clicked() {
+                        if ui.small_button("×").clicked() {
                             to_delete = Some(idx);
                         }
                     });
@@ -2998,15 +3200,24 @@ impl OpenMillApp {
             return;
         };
         let hit = ray.point_at(toi);
-        if let Ok(delta) = openmill_core::apply_sculpt_brush_with_delta(
+        let hit_xy = [f64::from(hit.x), f64::from(hit.y)];
+        let prev_xy = self.sculpt_last_xy.replace(hit_xy);
+        let before = hf.clone();
+        if let Ok(changed) = openmill_core::sculpt_brush_ex(
             hf,
             self.sculpt_kind,
-            [f64::from(hit.x), f64::from(hit.y)],
+            hit_xy,
+            prev_xy,
             self.sculpt_radius_mm,
             self.sculpt_strength,
+            self.sculpt_preserve_zero,
         ) {
-            self.relief_history.record(delta);
-            self.sculpt_pending = true;
+            if changed > 0 {
+                if let Ok(delta) = openmill_core::diff_heightfields(&before, hf) {
+                    self.relief_history.record(delta);
+                }
+                self.sculpt_pending = true;
+            }
             // Keep the brush surface pickable while dragging. Commit one
             // model revision after release, so a stroke is one undo step.
             let (min_z, _) = hf.z_range();
@@ -3022,6 +3233,7 @@ impl OpenMillApp {
     }
 
     pub(super) fn finish_sculpt_stroke(&mut self) {
+        self.sculpt_last_xy = None;
         if !std::mem::take(&mut self.sculpt_pending) {
             return;
         }

@@ -7,7 +7,7 @@
 
 use eframe::egui;
 use openmill_core::*;
-use super::theme::{should_show_setting, tier_badge, tier_color, tr, Lang, UiMode, ACCENT_AMBER};
+use super::theme::{should_show_setting, tier_badge, tier_bar, tier_color, tr, Lang, UiMode, ACCENT_AMBER};
 use super::tooltips::{strategy_tip, tip_for};
 
 pub(super) fn default_params_for(strategy: &str) -> serde_json::Value {
@@ -27,6 +27,7 @@ pub(super) fn default_params_for(strategy: &str) -> serde_json::Value {
         "Moulding" => serde_json::to_value(MouldingParams::default()).unwrap(),
         "Photo V-Carve" => serde_json::to_value(PhotoVCarveParams::default()).unwrap(),
         "Sketch Carve" => serde_json::to_value(SketchCarveParams::default()).unwrap(),
+        "Texture" => serde_json::to_value(TextureParams::default()).unwrap(),
         "Diamond Drag" => serde_json::to_value(DiamondDragParams::default()).unwrap(),
         "Laser Cut / Engrave" => serde_json::to_value(LaserProcessParams::default()).unwrap(),
         "3+2 Indexed" => serde_json::to_value(ThreePlusTwoParams::default()).unwrap(),
@@ -96,7 +97,7 @@ pub(super) fn show_strategy_params(
             ));
             let mut changed = false;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Strona profilu", "Profile side"))
                     .selected_text(match p.side {
                         ProfileSide::Outside => tr(lang, "Na zewnątrz", "Outside"),
@@ -130,7 +131,7 @@ pub(super) fn show_strategy_params(
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Prześwit nad materiałem", "Clearance above stock"), tip_for("settings_clearance_z", lang), &mut p.clearance_mm, 0.5, "mm");
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Tolerancja", "Tolerance"), tip_for("settings_tolerance", lang), &mut p.tolerance_mm, 0.001, "mm");
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Kierunek frezowania", "Cut direction"))
                     .selected_text(match p.cut_direction {
                         CutDirection::Climb => tr(lang, "Współbieżny (Climb)", "Climb"),
@@ -154,7 +155,7 @@ pub(super) fn show_strategy_params(
             });
             let mut tabs_enabled = p.tabs.is_some();
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 if ui
                     .checkbox(&mut tabs_enabled, tr(lang, "Mostki utrzymujące (Tabs)", "Holding tabs (bridges)"))
                     .on_hover_text(tr(lang, "Pozostawia cienkie mostki trzymające wycięty detal w arkuszu.", "Leaves thin bridges holding cut parts inside the sheet."))
@@ -172,6 +173,20 @@ pub(super) fn show_strategy_params(
                 }
                 changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Szerokość mostka", "Tab width"), tr(lang, "Szerokość każdego mostka [mm].", "Width of each holding tab [mm]."), &mut tabs.width_mm, 0.2, "mm");
                 changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Wysokość mostka", "Tab height"), tr(lang, "Grubość pozostawionego mostka nad dnem cięcia [mm].", "Remaining bridge thickness above cut floor [mm]."), &mut tabs.height_mm, 0.1, "mm");
+                ui.horizontal(|ui| {
+                    tier_bar(ui, UiMode::Standard, lang);
+                    changed |= ui
+                        .checkbox(
+                            &mut tabs.three_d_tabs,
+                            tr(lang, "Mostki 3D (rampowe)", "3D Ramped Tabs"),
+                        )
+                        .on_hover_text(tr(
+                            lang,
+                            "Płynny najazd Z w górę i w dół nad mostkiem (bez pionowego schodka, jak w Aspire).",
+                            "Smooth triangular Z ramp over holding tabs instead of vertical steps (Aspire 3D Tabs).",
+                        ))
+                        .changed();
+                });
             }
             if changed {
                 op.params = serde_json::to_value(&p).unwrap();
@@ -193,7 +208,7 @@ pub(super) fn show_strategy_params(
             ));
             let mut changed = false;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Wzór wybierania", "Clearing pattern"))
                     .selected_text(match p.pattern {
                         Pocket2DPattern::Offset => tr(lang, "Koncentryczny (Offset)", "Offset (concentric)"),
@@ -227,14 +242,14 @@ pub(super) fn show_strategy_params(
                 changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Kąt rastra", "Raster angle"), tr(lang, "Kierunek równoległych linii rastra w stopniach.", "Raster pass orientation in degrees."), &mut p.raster_angle_deg, 1.0, "deg");
             }
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 changed |= ui
                     .checkbox(&mut p.final_profile_pass, tr(lang, "Końcowe przejście po obrysie", "Final profile cleanup pass"))
                     .on_hover_text(tr(lang, "Wygładza ścianki kieszeni jednym czystym przejściem obrysowym.", "Runs a clean perimeter pass around walls and islands."))
                     .changed();
             });
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Kierunek przejść", "Loop direction"))
                     .selected_text(match p.cut_direction {
                         CutDirection::Climb => tr(lang, "Współbieżny (Climb)", "Climb"),
@@ -278,7 +293,7 @@ pub(super) fn show_strategy_params(
             let mut changed = false;
             if flat_tip.is_some() && !projected || p.allow_partial_outline {
                 ui.horizontal(|ui| {
-                    tier_badge(ui, UiMode::Standard, lang);
+                    tier_bar(ui, UiMode::Standard, lang);
                     changed |= ui.checkbox(&mut p.allow_partial_outline, tr(lang,
                         "Obrabiaj tylko dostępne miejsca", "Cut reachable areas only")).changed();
                 });
@@ -312,7 +327,7 @@ pub(super) fn show_strategy_params(
             }
             let mut flat_enabled = p.flat_bottom.is_some();
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 if ui.checkbox(&mut flat_enabled, tr(lang, "Płaskie dno", "Flat bottom"))
                     .on_hover_text(strat_tip.tip(lang))
                     .changed()
@@ -339,7 +354,7 @@ pub(super) fn show_strategy_params(
                     .collect();
                 let mut clearing_enabled = flat.clearing.is_some();
                 ui.horizontal(|ui| {
-                    tier_badge(ui, UiMode::Standard, lang);
+                    tier_bar(ui, UiMode::Standard, lang);
                     if ui
                         .add_enabled(
                             !eligible.is_empty() || clearing_enabled,
@@ -461,7 +476,7 @@ pub(super) fn show_strategy_params(
                 if should_show_setting(mode, UiMode::Advanced, sp.finish.is_some()) {
                     let mut enabled = sp.finish.is_some();
                     ui.horizontal(|ui| {
-                        tier_badge(ui, UiMode::Advanced, lang);
+                        tier_bar(ui, UiMode::Advanced, lang);
                         if ui.add_enabled(enabled || !eligible.is_empty(), egui::Checkbox::new(&mut enabled, tr(lang,
                             "Wykończ resztki drugim frezem V", "Finish residuals with a second V-bit")))
                             .on_hover_text(tip_for("strategy_outline_accuracy", lang))
@@ -550,7 +565,7 @@ pub(super) fn show_strategy_params(
             ));
             let mut changed = false;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Strona fazowania", "Chamfer side"))
                     .selected_text(match p.side {
                         ProfileSide::Outside => tr(lang, "Na zewnątrz", "Outside"),
@@ -575,7 +590,7 @@ pub(super) fn show_strategy_params(
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Szerokość fazy", "Chamfer width"), tr(lang, "Szerokość ścięcia fazy mierzona w płaszczyźnie XY.", "Horizontal chamfer width in XY."), &mut p.chamfer_width_mm, 0.1, "mm");
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Odsunięcie od czubka", "Tip clearance"), tr(lang, "Dodatkowe zagłębienie czubka freza poza krawędź fazy.", "Extra tip clearance below the chamfer edge."), &mut p.tip_clearance_mm, 0.05, "mm");
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Kierunek", "Cut direction"))
                     .selected_text(match p.cut_direction {
                         CutDirection::Climb => tr(lang, "Współbieżny (Climb)", "Climb"),
@@ -612,7 +627,7 @@ pub(super) fn show_strategy_params(
             ));
             let mut changed = false;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Wzór", "Pattern"))
                     .selected_text(match p.pattern {
                         QuickEngravePattern::Outline => tr(lang, "Obrys (Outline)", "Outline"),
@@ -658,7 +673,7 @@ pub(super) fn show_strategy_params(
             ));
             let mut changed = false;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Część intarsji", "Inlay part"))
                     .selected_text(match p.part {
                         InlayPart::FemaleSocket => tr(lang, "Gniazdo (Female)", "Female socket"),
@@ -692,7 +707,7 @@ pub(super) fn show_strategy_params(
             } else {
                 let mut use_tabs = p.tabs.is_some();
                 ui.horizontal(|ui| {
-                    tier_badge(ui, UiMode::Standard, lang);
+                    tier_bar(ui, UiMode::Standard, lang);
                     if ui.checkbox(&mut use_tabs, tr(lang, "Mostki (Tabs)", "Holding tabs")).changed() {
                         p.tabs = use_tabs.then_some(TabConfig::default());
                         changed = true;
@@ -723,14 +738,15 @@ pub(super) fn show_strategy_params(
             ui.weak(tr(
                 lang,
                 "Zgrubna obróbka warstwowa komponentów reliefu 3D lub górnej powierzchni modelu.",
-                "Z-level roughing across Job 3D Relief components (or loaded mesh top).",
+                "Z-level / 3D Raster roughing across Job 3D Relief components (or loaded mesh top).",
             ));
             let mut changed = false;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_id_salt("relief_roughing_pattern")
                     .selected_text(match p.pattern {
                         ReliefRoughingPattern::ZLevelOffset => tr(lang, "Warstwy Z-Offset (wydajny)", "Z-Level Offset (efficient)"),
+                        ReliefRoughingPattern::ThreeDRaster => tr(lang, "3D Raster (po modelu)", "3D Raster (model draped)"),
                         ReliefRoughingPattern::SmartRaster => tr(lang, "Inteligentny raster (przycięty)", "Smart Raster (trimmed)"),
                         ReliefRoughingPattern::LegacyRaster => tr(lang, "Klasyczny raster (zygzak)", "Legacy Raster (zigzag)"),
                     })
@@ -740,6 +756,13 @@ pub(super) fn show_strategy_params(
                                 &mut p.pattern,
                                 ReliefRoughingPattern::ZLevelOffset,
                                 tr(lang, "Warstwy Z-Offset (wydajny)", "Z-Level Offset (efficient)"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .selectable_value(
+                                &mut p.pattern,
+                                ReliefRoughingPattern::ThreeDRaster,
+                                tr(lang, "3D Raster (po modelu)", "3D Raster (model draped)"),
                             )
                             .changed();
                         changed |= ui
@@ -760,6 +783,28 @@ pub(super) fn show_strategy_params(
                     .response
                     .on_hover_text(strat_tip.tip(lang));
             });
+            ui.horizontal(|ui| {
+                tier_bar(ui, UiMode::Standard, lang);
+                egui::ComboBox::from_id_salt("relief_roughing_boundary")
+                    .selected_text(match p.boundary_mode {
+                        ReliefBoundaryMode::MaterialBoundary => tr(lang, "Granica: Półfabrykat", "Limit: Material"),
+                        ReliefBoundaryMode::ModelBoundary => tr(lang, "Granica: Obrys modelu", "Limit: Model"),
+                        ReliefBoundaryMode::SelectedVectors => tr(lang, "Granica: Wektory", "Limit: Vectors"),
+                    })
+                    .show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(&mut p.boundary_mode, ReliefBoundaryMode::MaterialBoundary, tr(lang, "Półfabrykat (Material)", "Material Boundary")).changed();
+                        changed |= ui.selectable_value(&mut p.boundary_mode, ReliefBoundaryMode::ModelBoundary, tr(lang, "Obrys modelu (Model)", "Model Boundary")).changed();
+                        changed |= ui.selectable_value(&mut p.boundary_mode, ReliefBoundaryMode::SelectedVectors, tr(lang, "Wybrane wektory (Vectors)", "Selected Vectors")).changed();
+                    });
+            });
+            if p.boundary_mode == ReliefBoundaryMode::SelectedVectors {
+                ui.weak(format!(
+                    "{}: {}",
+                    tr(lang, "Kontury granicy", "Boundary vectors"),
+                    p.boundary_vector_ids.len()
+                ));
+            }
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Odsunięcie granicy", "Boundary offset"), tr(lang, "Rozszerzenie (+) lub zwężenie (−) granicy obróbki [mm].", "Expand (+) or inset (−) machining limit boundary [mm]."), &mut p.boundary_offset_mm, 0.2, "mm");
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Krok boczny", "Step-over"), tr(lang, "Odstęp boczny przejść zgrubnych [mm].", "Lateral step-over distance [mm]."), &mut p.step_over, 0.1, "mm");
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Zejście na warstwę", "Step-down"), tr(lang, "Grubość warstwy Z.", "Axial depth per level."), &mut p.step_down, 0.1, "mm");
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Długość rampy", "Ramp length"), tr(lang, "Długość łagodnego zejścia w materiał.", "Ramp entry length."), &mut p.ramp_length_mm, 0.5, "mm");
@@ -779,21 +824,131 @@ pub(super) fn show_strategy_params(
             };
             ui.weak(tr(
                 lang,
-                "Dokładne wykańczanie rastrowe powierzchni reliefu lub góry modelu.",
-                "Full-cutter contact raster finishing on Job Relief or mesh top.",
+                "Wykańczanie Raster / Offset / Rest Machining (jak w Vectric Aspire).",
+                "Raster / Concentric Offset / Rest Machining finishing (Vectric Aspire parity).",
             ));
             let mut changed = false;
-            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Krok boczny", "Step-over"), tr(lang, "Odstęp pomiędzy liniami wykańczającymi [mm].", "Lateral finishing step-over [mm]."), &mut p.step_over, 0.05, "mm");
-            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Naddatek na wykończenie", "Stock to leave"), tip_for("op_stock_to_leave", lang), &mut p.stock_to_leave, 0.02, "mm");
-            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Kąt rastra", "Raster angle"), tr(lang, "Kierunek głównego rastra.", "Primary raster pass angle."), &mut p.raster_angle_deg, 1.0, "deg");
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
-                changed |= ui
-                    .checkbox(&mut p.cross_hatch, tr(lang, "Drugie przejście krzyżowe (90°)", "Cross-hatch second pass"))
-                    .on_hover_text(tr(lang, "Dodaje drugie przejście wykańczające prostopadle do pierwszego.", "Adds a perpendicular second finishing pass."))
-                    .changed();
+                tier_bar(ui, UiMode::Standard, lang);
+                egui::ComboBox::from_id_salt("relief_finish_strategy")
+                    .selected_text(match p.strategy {
+                        ReliefFinishStrategy::Raster => tr(lang, "Strategia: Raster", "Strategy: Raster"),
+                        ReliefFinishStrategy::OffsetClimb => tr(lang, "Strategia: Offset (Współbieżny)", "Strategy: Offset (Climb)"),
+                        ReliefFinishStrategy::OffsetConventional => tr(lang, "Strategia: Offset (Przeciwbieżny)", "Strategy: Offset (Conventional)"),
+                    })
+                    .show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(&mut p.strategy, ReliefFinishStrategy::Raster, tr(lang, "Raster", "Raster")).changed();
+                        changed |= ui.selectable_value(&mut p.strategy, ReliefFinishStrategy::OffsetClimb, tr(lang, "Offset (Współbieżny / Climb)", "Offset (Climb)")).changed();
+                        changed |= ui.selectable_value(&mut p.strategy, ReliefFinishStrategy::OffsetConventional, tr(lang, "Offset (Przeciwbieżny / Conv.)", "Offset (Conventional)")).changed();
+                    });
             });
+            ui.horizontal(|ui| {
+                tier_bar(ui, UiMode::Standard, lang);
+                egui::ComboBox::from_id_salt("relief_finish_boundary")
+                    .selected_text(match p.boundary_mode {
+                        ReliefBoundaryMode::MaterialBoundary => tr(lang, "Granica: Półfabrykat", "Limit: Material"),
+                        ReliefBoundaryMode::ModelBoundary => tr(lang, "Granica: Obrys modelu", "Limit: Model"),
+                        ReliefBoundaryMode::SelectedVectors => tr(lang, "Granica: Wektory", "Limit: Vectors"),
+                    })
+                    .show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(&mut p.boundary_mode, ReliefBoundaryMode::MaterialBoundary, tr(lang, "Półfabrykat (Material)", "Material Boundary")).changed();
+                        changed |= ui.selectable_value(&mut p.boundary_mode, ReliefBoundaryMode::ModelBoundary, tr(lang, "Obrys modelu (Model)", "Model Boundary")).changed();
+                        changed |= ui.selectable_value(&mut p.boundary_mode, ReliefBoundaryMode::SelectedVectors, tr(lang, "Wybrane wektory (Vectors)", "Selected Vectors")).changed();
+                    });
+            });
+            if p.boundary_mode == ReliefBoundaryMode::SelectedVectors {
+                ui.weak(format!(
+                    "{}: {}",
+                    tr(lang, "Kontury granicy", "Boundary vectors"),
+                    p.boundary_vector_ids.len()
+                ));
+            }
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Odsunięcie granicy", "Boundary offset"), tr(lang, "Rozszerzenie (+) lub zwężenie (−) granicy obróbki [mm].", "Expand (+) or inset (−) machining limit boundary [mm]."), &mut p.boundary_offset_mm, 0.2, "mm");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Krok boczny", "Step-over"), tr(lang, "Odstęp pomiędzy liniami wykańczającymi [mm].", "Lateral finishing step-over [mm]."), &mut p.step_over, 0.05, "mm");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Wycofanie na kroku", "Stepover retract"), tr(lang, "Dodatkowe uniesienie Z podczas przejścia bocznego między liniami/pierścieniami.", "Extra Z lift on lateral stepover transitions between rows/rings."), &mut p.stepover_retract_mm, 0.1, "mm");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Naddatek na wykończenie", "Stock to leave"), tip_for("op_stock_to_leave", lang), &mut p.stock_to_leave, 0.02, "mm");
+            if p.strategy == ReliefFinishStrategy::Raster {
+                changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Kąt rastra", "Raster angle"), tr(lang, "Kierunek głównego rastra.", "Primary raster pass angle."), &mut p.raster_angle_deg, 1.0, "deg");
+                ui.horizontal(|ui| {
+                    tier_bar(ui, UiMode::Standard, lang);
+                    changed |= ui
+                        .checkbox(&mut p.one_way_raster, tr(lang, "Raster jednokierunkowy", "One-way raster"))
+                        .on_hover_text(tr(lang, "Prowadzi każde przejście w tym samym kierunku z wycofaniem na Safe Z.", "Cuts every raster row in the same direction with rapid retract."))
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    tier_bar(ui, UiMode::Standard, lang);
+                    changed |= ui
+                        .checkbox(&mut p.cross_hatch, tr(lang, "Drugie przejście krzyżowe (90°)", "Cross-hatch second pass"))
+                        .on_hover_text(tr(lang, "Dodaje drugie przejście wykańczające prostopadle do pierwszego.", "Adds a perpendicular second finishing pass."))
+                        .changed();
+                });
+            }
+            ui.separator();
+            ui.strong(tr(lang, "Obróbka resztek (Rest Machining)", "Rest Machining"));
+            ui.horizontal(|ui| {
+                tier_bar(ui, UiMode::Standard, lang);
+                let prev_label = p
+                    .rest_previous_tool_id
+                    .and_then(|id| tools.iter().find(|t| t.id == id))
+                    .map(|t| format!("T{} {}", t.id, t.name))
+                    .unwrap_or_else(|| tr(lang, "(Brak — cały obszar)", "(None — full area)").to_string());
+                egui::ComboBox::from_id_salt("relief_rest_prev_tool")
+                    .selected_text(prev_label)
+                    .show_ui(ui, |ui| {
+                        changed |= ui
+                            .selectable_value(&mut p.rest_previous_tool_id, None, tr(lang, "(Brak — cały obszar)", "(None — full area)"))
+                            .changed();
+                        for t in tools {
+                            changed |= ui
+                                .selectable_value(&mut p.rest_previous_tool_id, Some(t.id), format!("T{} {}", t.id, t.name))
+                                .changed();
+                        }
+                    });
+            });
+            if p.rest_previous_tool_id.is_some() {
+                changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Próg resztek", "Rest threshold"), tr(lang, "Minimalna grubość pozostawionego materiału przez większy frez [mm].", "Minimum leftover thickness from the larger previous tool [mm]."), &mut p.rest_threshold_mm, 0.01, "mm");
+                changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Margines przejścia", "Rest margin"), tr(lang, "Rozszerzenie obszaru doobróbki wokół wykrytych resztek [mm].", "Overlap margin around detected residual zones [mm]."), &mut p.rest_margin_mm, 0.1, "mm");
+            }
+            ui.separator();
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Krok próbkowania", "Sample step"), tr(lang, "Rozdzielczość próbkowania wzdłuż linii.", "Sampling step along each pass."), &mut p.sample_step_mm, 0.02, "mm");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Posuw roboczy", "Cutting feed"), tip_for("op_feed", lang), &mut p.feed_rate, 10.0, "mm/min");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Posuw zagłębiania", "Plunge feed"), tip_for("op_plunge", lang), &mut p.plunge_rate, 10.0, "mm/min");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Bezpieczne Z", "Safe Z"), tip_for("settings_safe_z", lang), &mut p.safe_z, 0.5, "mm");
+            if changed {
+                op.params = serde_json::to_value(&p).unwrap();
+            }
+        }
+        "Texture" => {
+            let Some(mut p) = read_params::<TextureParams>(ui, &op.params, lang) else {
+                return;
+            };
+            ui.weak(tr(
+                lang,
+                "Proceduralna tekstura ręcznego dłutowania (Aspire Texture Toolpath).",
+                "Procedural hand-carved gouge texture (Aspire Texture Toolpath).",
+            ));
+            ui.label(format!(
+                "{}: {}",
+                tr(lang, "Kontury granicy (0 = cały stock)", "Boundary vectors (0 = full stock)"),
+                p.vector_ids.len()
+            ));
+            let mut changed = false;
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Powierzchnia Z", "Surface Z"), tr(lang, "Poziom górnej powierzchni materiału.", "Top material surface Z."), &mut p.surface_z, 0.1, "mm");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Maks. głębokość", "Max cut depth"), tr(lang, "Maksymalna głębokość pojedynczego żłobka.", "Maximum depth of each gouge stroke."), &mut p.max_cut_depth_mm, 0.1, "mm");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Min. udział głębokości", "Min depth ratio"), tr(lang, "Minimalny stosunek głębokości (0.1..1.0).", "Minimum depth ratio (0.1..1.0)."), &mut p.min_depth_ratio, 0.05, "");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Maks. długość ruchu", "Max cut length"), tr(lang, "Maksymalna długość pojedynczego śladu.", "Maximum stroke length."), &mut p.max_cut_length_mm, 1.0, "mm");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Min. udział długości", "Min length ratio"), tr(lang, "Minimalny stosunek długości (0.2..1.0).", "Minimum length ratio (0.2..1.0)."), &mut p.min_length_ratio, 0.05, "");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Maks. zachodzenie", "Max overlap"), tr(lang, "Maksymalne zachodzenie śladów (%).", "Maximum stroke overlap (%)."), &mut p.max_overlap_pct, 2.0, "%");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Krok boczny", "Step-over"), tr(lang, "Bazowy odstęp między rzędami tekstury.", "Base row spacing."), &mut p.step_over_mm, 0.2, "mm");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Zmienność kroku", "Step-over variation"), tr(lang, "Losowe odchylenie odstępu rzędów (%).", "Random variation in row spacing (%)."), &mut p.step_over_variation_pct, 2.0, "%");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Kąt tekstury", "Texture angle"), tr(lang, "Obrót kierunku śladów.", "Stroke orientation angle."), &mut p.angle_deg, 1.0, "deg");
+            changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Odsunięcie granicy", "Boundary offset"), tr(lang, "Rozszerzenie (+) lub zwężenie (−) granicy.", "Expand (+) or inset (−) boundary."), &mut p.boundary_offset_mm, 0.2, "mm");
+            let mut seed_f = p.seed as f64;
+            if drag_t(ui, UiMode::Standard, lang, tr(lang, "Ziarno losowe (Seed)", "Random seed"), tr(lang, "Zapewnia powtarzalność wzoru.", "Deterministic pattern seed."), &mut seed_f, 1.0, "") {
+                p.seed = seed_f.max(0.0).round() as u64;
+                changed = true;
+            }
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Posuw roboczy", "Cutting feed"), tip_for("op_feed", lang), &mut p.feed_rate, 10.0, "mm/min");
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Posuw zagłębiania", "Plunge feed"), tip_for("op_plunge", lang), &mut p.plunge_rate, 10.0, "mm/min");
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Bezpieczne Z", "Safe Z"), tip_for("settings_safe_z", lang), &mut p.safe_z, 0.5, "mm");
@@ -812,7 +967,7 @@ pub(super) fn show_strategy_params(
             ));
             let mut changed = false;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Tryb rampy", "Ramp mode"))
                     .selected_text(match p.ramp_mode {
                         FluteRampMode::RampAtStart => tr(lang, "Rampa na początku", "Ramp at start"),
@@ -842,7 +997,7 @@ pub(super) fn show_strategy_params(
                     .on_hover_text(strat_tip.tip(lang));
             });
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Kształt rampy", "Ramp shape"))
                     .selected_text(match p.ramp_type {
                         FluteRampType::Linear => tr(lang, "Liniowa", "Linear"),
@@ -882,7 +1037,7 @@ pub(super) fn show_strategy_params(
             ));
             let mut changed = false;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Część intarsji", "Inlay part"))
                     .selected_text(match p.part {
                         InlayPart::FemaleSocket => tr(lang, "Gniazdo (Female)", "Female Socket"),
@@ -963,7 +1118,7 @@ pub(super) fn show_strategy_params(
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Krok próbkowania", "Sample step"), tr(lang, "Odstęp punktów wzdłuż prowadnicy.", "Sampling step along drive rail."), &mut p.sample_step_mm, 0.1, "mm");
             let mut flip = p.side_sign < 0.0;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 if ui.checkbox(&mut flip, tr(lang, "Przeciągnij po przeciwnej stronie szyny", "Sweep opposite rail side")).changed() {
                     p.side_sign = if flip { -1.0 } else { 1.0 };
                     changed = true;
@@ -996,7 +1151,7 @@ pub(super) fn show_strategy_params(
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Maks. głębokość", "Max depth"), tr(lang, "Głębokość cięcia dla najciemniejszych pikseli.", "Maximum groove depth for darkest pixels."), &mut p.max_depth_mm, 0.05, "mm");
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Powierzchnia Z", "Start Z"), tr(lang, "Poziom powierzchni materiału.", "Material top Z."), &mut p.start_z, 0.1, "mm");
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 changed |= ui.checkbox(&mut p.invert, tr(lang, "Odwróć jasność", "Invert brightness")).changed();
             });
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Bezpieczne Z", "Safe Z"), tip_for("settings_safe_z", lang), &mut p.safe_z, 0.1, "mm");
@@ -1020,7 +1175,7 @@ pub(super) fn show_strategy_params(
             }
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Powierzchnia Z", "Surface Z"), tr(lang, "Poziom powierzchni materiału.", "Surface Z height."), &mut p.surface_z, 0.1, "mm");
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 changed |= ui.add(egui::Slider::new(&mut p.edge_threshold, 0.05..=0.95)
                     .text(tr(lang, "Próg krawędzi", "Edge threshold"))).changed();
             });
@@ -1029,12 +1184,12 @@ pub(super) fn show_strategy_params(
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Głębokość kresek", "Hatch depth"), tr(lang, "Głębokość linii wypełnienia cieni.", "Depth of shadow hatch strokes."), &mut p.hatch_depth_mm, 0.05, "mm");
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Kąt kresek", "Hatch angle"), tr(lang, "Kąt linii kreskowania.", "Hatch line angle."), &mut p.crosshatch_angle_deg, 1., "°");
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 changed |= ui.add(egui::Slider::new(&mut p.darkness_threshold, 0.0..=1.0)
                     .text(tr(lang, "Próg cieni", "Shadow threshold"))).changed();
             });
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 changed |= ui.checkbox(&mut p.crosshatch, tr(lang, "Kreskowanie krzyżowe", "Crosshatch")).changed();
             });
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Bezpieczne Z", "Safe Z"), tip_for("settings_safe_z", lang), &mut p.safe_z, 0.1, "mm");
@@ -1063,7 +1218,7 @@ pub(super) fn show_strategy_params(
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Posuw zagłębiania", "Plunge rate"), tip_for("op_plunge", lang), &mut p.plunge_rate, 10.0, "mm/min");
             let mut lift = p.corner_lift_angle_deg.is_some();
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 if ui.checkbox(&mut lift, tr(lang, "Unieś w ostrych narożach", "Corner lift on sharp turns")).changed() {
                     p.corner_lift_angle_deg = if lift { Some(45.0) } else { None };
                     changed = true;
@@ -1092,7 +1247,7 @@ pub(super) fn show_strategy_params(
             ));
             let mut changed = false;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 egui::ComboBox::from_label(tr(lang, "Tryb lasera", "Laser mode"))
                     .selected_text(match p.mode {
                         LaserMode::Cut => tr(lang, "Cięcie (z korekcją kerf)", "Cut (with optional kerf)"),
@@ -1140,7 +1295,7 @@ pub(super) fn show_strategy_params(
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Moc", "Power"), tr(lang, "Moc lasera w procentach skali S.", "Laser power percentage of max S-value."), &mut p.power_percent, 1.0, "%");
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Maks. wartość S ($30)", "Max S-value ($30)"), tr(lang, "Maksymalne słowo S skonfigurowane w kontrolerze.", "Maximum S-word value matching controller $30."), &mut p.max_s_value, 10.0, "");
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 changed |= ui
                     .checkbox(&mut p.dynamic_power_m4, tr(lang, "Dynamiczna moc lasera (M4)", "Dynamic laser mode (M4)"))
                     .on_hover_text(tr(lang, "Skaluje moc proporcjonalnie do prędkości posuwu w narożach.", "Modulates laser power with instantaneous speed in corners."))
@@ -1197,7 +1352,7 @@ pub(super) fn show_strategy_params(
                     changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Szerokość", "Width"), tr(lang, "Szerokość grawerowanego obrazu.", "Image width."), width_mm, 1.0, "mm");
                     changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Wysokość", "Height"), tr(lang, "Wysokość grawerowanego obrazu.", "Image height."), height_mm, 1.0, "mm");
                     ui.horizontal(|ui| {
-                        tier_badge(ui, UiMode::Standard, lang);
+                        tier_bar(ui, UiMode::Standard, lang);
                         changed |= ui
                             .add(egui::Slider::new(threshold, 0..=255).text(tr(lang, "Próg", "Threshold")))
                             .changed();
@@ -1221,7 +1376,7 @@ pub(super) fn show_strategy_params(
                 p.width_mm = w;
             }
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 changed |= ui.selectable_value(&mut p.project_on_model, false,
                     tr(lang, "Płaszczyzna 2D", "2D plane")).changed();
                 changed |= ui.selectable_value(&mut p.project_on_model, true,
@@ -1232,12 +1387,12 @@ pub(super) fn show_strategy_params(
             [p.origin_x, p.origin_y] = origin;
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Obrót", "Rotation"), tr(lang, "Obrót bitmapy w płaszczyźnie XY.", "Bitmap rotation angle in XY."), &mut p.rotation_deg, 1., "°");
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 changed |= ui.add(egui::Slider::new(&mut p.threshold, 0..=255)
                     .text(tr(lang, "Próg jasności", "Threshold"))).changed();
             });
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 changed |= ui.checkbox(&mut p.invert, tr(lang, "Odwróć obraz", "Invert image")).changed();
             });
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Maks. głębokość", "Max depth"), tr(lang, "Maksymalna głębokość wierszy V-Carve.", "Maximum groove depth."), &mut p.max_depth, 0.05, "mm");
@@ -1253,7 +1408,7 @@ pub(super) fn show_strategy_params(
             if should_show_setting(mode, UiMode::Advanced, has_custom_raster) {
                 let mut accuracy = |ui: &mut egui::Ui| {
                     ui.horizontal(|ui| {
-                        tier_badge(ui, UiMode::Advanced, lang);
+                        tier_bar(ui, UiMode::Advanced, lang);
                         changed |= ui.add(egui::DragValue::new(&mut p.row_step).range(1..=1024)
                             .prefix(tr(lang, "Krok wiersza w pikselach  ", "Row step in pixels  ")))
                             .on_hover_text(tip_for("strategy_projected_raster", lang))
@@ -1412,7 +1567,7 @@ pub(super) fn show_strategy_params(
             let mut changed = false;
 
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Expert, lang);
+                tier_bar(ui, UiMode::Expert, lang);
                 ui.label(tr(lang, "Wzór przejść:", "Pattern:"))
                     .on_hover_text(strat_tip.tip(lang));
                 egui::ComboBox::from_id_salt("5axis_pattern")
@@ -1481,7 +1636,7 @@ pub(super) fn show_strategy_params(
             changed |= drag_t(ui, UiMode::Expert, lang, tr(lang, "Zejście na warstwę", "Step-down"), tr(lang, "Zejście osiowe na warstwę.", "Axial step-down per pass."), &mut p.step_down, 0.1, "mm");
             changed |= drag_t(ui, UiMode::Expert, lang, tr(lang, "Posuw roboczy", "Feed rate"), tip_for("op_feed", lang), &mut p.feed_rate, 10.0, "mm/min");
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Expert, lang);
+                tier_bar(ui, UiMode::Expert, lang);
                 changed |= ui
                     .checkbox(&mut p.overhang_compensation, tr(lang, "Kompensacja nawisów", "Overhang compensation"))
                     .on_hover_text(tr(lang, "Koryguje kontakt na ścianach z nawisem zapobiegając podcięciu.", "Adjusts flank contact on overhanging ruled faces to prevent gouging."))
@@ -1549,7 +1704,7 @@ pub(super) fn show_strategy_params(
 
             ui.separator();
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 ui.label(tr(lang, "Cykl:", "Cycle:"));
                 egui::ComboBox::from_id_salt("drill_cycle")
                     .selected_text(match p.cycle {
@@ -1654,7 +1809,7 @@ pub(super) fn show_strategy_params(
             );
             changed |= drag_t(ui, UiMode::Standard, lang, tr(lang, "Postój na dnie", "Dwell at bottom"), tr(lang, "Postój przed zmianą kierunku obrotów.", "Dwell before spindle reversal."), &mut p.dwell, 0.1, "s");
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 ui.label(tr(lang, "Kierunek gwintu:", "Hand:"));
                 changed |= ui
                     .selectable_value(
@@ -1672,7 +1827,7 @@ pub(super) fn show_strategy_params(
                     .changed();
             });
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 ui.label(tr(lang, "Tryb:", "Mode:"));
                 changed |= ui.selectable_value(&mut p.tap_mode, TapMode::Rigid, tr(lang, "Sztywny (Rigid)", "Rigid"))
                     .on_hover_text(tip_for("machine_rigid_tapping", lang))
@@ -1704,7 +1859,7 @@ pub(super) fn show_strategy_params(
             };
             let mut changed = false;
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 ui.label(tr(lang, "Typ gwintu:", "Thread type:"));
                 changed |= ui.selectable_value(&mut p.internal, true, tr(lang, "Wewnętrzny (otwór)", "Internal (bore)")).changed();
                 changed |= ui.selectable_value(&mut p.internal, false, tr(lang, "Zewnętrzny (wałek)", "External (boss)")).changed();
@@ -1732,7 +1887,7 @@ pub(super) fn show_strategy_params(
                 changed = true;
             }
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 ui.label(tr(lang, "Frezowanie:", "Cut:"));
                 if ui.selectable_label(p.climb, tr(lang, "Współbieżne", "Climb")).clicked() && !p.climb {
                     p.climb = true;
@@ -1744,7 +1899,7 @@ pub(super) fn show_strategy_params(
                 }
             });
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 ui.label(tr(lang, "Gwint:", "Hand:"));
                 changed |= ui
                     .selectable_value(&mut p.thread_direction, ThreadDirection::RightHand, tr(lang, "Prawy", "Right"))
@@ -1841,7 +1996,7 @@ pub(super) fn show_strategy_params(
             ui.separator();
             ui.weak(tr(lang, "Próbkowanie orientacji (korzysta z limitów osi A/C maszyny):", "Orientation sampling (uses machine A/C travel limits):"));
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Expert, lang);
+                tier_bar(ui, UiMode::Expert, lang);
                 ui.label(tr(lang, "Próbki A:", "A samples:"));
                 let mut a_steps = p.a_steps as f64;
                 if ui.add(egui::DragValue::new(&mut a_steps).speed(1.0).range(1.0..=11.0))
@@ -1910,7 +2065,7 @@ fn depth_controls(
     ui.separator();
     ui.collapsing(tr(lang, "Głębokość i naddatki", "Depth & skin"), |ui| {
         ui.horizontal(|ui| {
-            tier_badge(ui, UiMode::Advanced, lang);
+            tier_bar(ui, UiMode::Advanced, lang);
             ui.weak(tr(lang, "Naddatki na dno/ściany i przebicie", "Wall/floor skin & break-through"))
                 .on_hover_text(tip_for("cam_depth_controls", lang));
         });
@@ -1928,7 +2083,7 @@ fn depth_controls(
 
         let mut has_floor = floor_stock_mm.is_some();
         ui.horizontal(|ui| {
-            tier_badge(ui, UiMode::Advanced, lang);
+            tier_bar(ui, UiMode::Advanced, lang);
             if ui
                 .checkbox(&mut has_floor, tr(lang, "Naddatek na dnie (mm)", "Floor skin (mm)"))
                 .on_hover_text(tip_for("cam_floor_stock_mm", lang))
@@ -1959,7 +2114,7 @@ fn depth_controls(
 
         let mut has_wall = wall_stock_mm.is_some();
         ui.horizontal(|ui| {
-            tier_badge(ui, UiMode::Advanced, lang);
+            tier_bar(ui, UiMode::Advanced, lang);
             if ui
                 .checkbox(&mut has_wall, tr(lang, "Naddatek na ścianach (mm)", "Wall skin (mm)"))
                 .on_hover_text(tip_for("cam_wall_stock_mm", lang))
@@ -2005,7 +2160,7 @@ fn entry_mode_picker(
     let mut changed = false;
     ui.separator();
     ui.horizontal(|ui| {
-        tier_badge(ui, UiMode::Advanced, lang);
+        tier_bar(ui, UiMode::Advanced, lang);
         ui.weak(tr(lang, "Tryb wejścia w materiał:", "Entry mode:"))
             .on_hover_text(tip_for("cam_entry_mode", lang));
     });
@@ -2063,7 +2218,7 @@ fn edit_holes(
     let mut changed = false;
 
     ui.horizontal(|ui| {
-        tier_badge(ui, UiMode::Standard, lang);
+        tier_bar(ui, UiMode::Standard, lang);
         ui.label(format!("{}: {}", tr(lang, "Otwory", "Holes"), holes.len()))
             .on_hover_text(tip_for("cam_hole_vertical", lang));
         if ui.button(tr(lang, "Dodaj otwór", "Add Hole")).clicked() {
@@ -2096,13 +2251,13 @@ fn edit_holes(
             ui.horizontal(|ui| {
                 ui.strong(format!("{} {}", tr(lang, "Otwór", "Hole"), h_idx + 1));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("🗑").clicked() {
+                    if ui.small_button("×").clicked() {
                         remove_hole = Some(h_idx);
                     }
                 });
             });
             ui.horizontal(|ui| {
-                tier_badge(ui, UiMode::Standard, lang);
+                tier_bar(ui, UiMode::Standard, lang);
                 ui.label(tr(lang, "Poz.:", "Pos:"))
                     .on_hover_text(tip_for("cam_hole_vertical", lang));
                 if ui
@@ -2139,7 +2294,7 @@ fn edit_holes(
             let is_tilted = hole.axis.x.abs() > 1e-6 || hole.axis.y.abs() > 1e-6;
             if should_show_setting(mode, UiMode::Expert, is_tilted) {
                 ui.horizontal(|ui| {
-                    tier_badge(ui, UiMode::Expert, lang);
+                    tier_bar(ui, UiMode::Expert, lang);
                     ui.label(if inward_axis {
                         tr(lang, "Oś do wewnątrz:", "Inward axis:")
                     } else {
@@ -2351,7 +2506,7 @@ fn drag_t(
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        tier_badge(ui, tier, lang);
+        tier_bar(ui, tier, lang);
         let lbl = ui.label(format!("{label}:"));
         if !tip.is_empty() {
             lbl.on_hover_text(tip);
@@ -2432,7 +2587,7 @@ fn common_strategy_controls(
     let mut has_top = z_range.top_mm.is_some();
     let mut has_bot = z_range.bottom_mm.is_some();
     ui.horizontal(|ui| {
-        tier_badge(ui, UiMode::Advanced, lang);
+        tier_bar(ui, UiMode::Advanced, lang);
         if ui
             .checkbox(&mut has_top, tr(lang, "Górne Z", "Top Z"))
             .on_hover_text(tip_for("cam_z_range", lang))
@@ -2483,7 +2638,7 @@ fn common_strategy_controls(
     });
 
     ui.horizontal(|ui| {
-        tier_badge(ui, UiMode::Advanced, lang);
+        tier_bar(ui, UiMode::Advanced, lang);
         if ui
             .checkbox(&mut spring_pass.enabled, tr(lang, "Przejście wygładzające", "Spring pass"))
             .on_hover_text(tip_for("cam_spring_pass", lang))
@@ -2524,7 +2679,7 @@ fn cusp_height_control(
     let mut changed = false;
     let mut enabled = cusp_mm.is_some();
     ui.horizontal(|ui| {
-        tier_badge(ui, UiMode::Advanced, lang);
+        tier_bar(ui, UiMode::Advanced, lang);
         if ui
             .checkbox(&mut enabled, tr(lang, "Użyj wysokości grzebienia", "Use cusp height"))
             .on_hover_text(tip_for("cam_cusp_height", lang))

@@ -39,6 +39,8 @@ impl OpenMillApp {
             self.model_sources.remember(&mut self.job, blob, model);
         }
         self.recovery_offer = None;
+        self.wizard.open = false;
+        self.wizard.active_guide = None;
         self.on_job_replaced();
         if let Some(model) = &self.model {
             self.camera

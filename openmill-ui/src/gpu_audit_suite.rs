@@ -904,7 +904,7 @@ fn audit_block_a_relief_tool_combinations() {
             .remove(0)
     };
     let gen_fin = |hf: &Heightfield, tool: &Tool, step_over: f64, sample: f64, angle: f64| {
-        ReliefFinishing { heightfield: hf.clone(), boundary: None }
+        ReliefFinishing { heightfield: hf.clone(), boundary: None, previous_tool: None }
             .generate(&model, tool, &machine, &ReliefFinishingParams {
                 step_over,
                 sample_step_mm: sample,
@@ -1338,7 +1338,7 @@ fn audit_block_c_special_bits() {
         }
     }
     let c1_hf = Heightfield { cols: 41, rows: 41, origin: [-20.0, -20.0], pixel_size_mm: 1.0, z: c1_z };
-    let c1_tp = ReliefFinishing { heightfield: c1_hf.clone(), boundary: None }
+    let c1_tp = ReliefFinishing { heightfield: c1_hf.clone(), boundary: None, previous_tool: None }
         .generate(&box_model, &t_taper, &machine, &ReliefFinishingParams { step_over: 1.0, sample_step_mm: 0.75, ..Default::default() })
         .unwrap().remove(0);
     assert_eq!(count_gouges_on_hf(&c1_hf, &t_taper, &c1_tp, 0.0), 0);
@@ -1351,7 +1351,7 @@ fn audit_block_c_special_bits() {
 
     // C2: BullNose (Ø8, R2)
     let t_bull = mk_tool(21, "BullNose Ø8 R2", ToolShape::BullNose { diameter: 8.0, corner_radius: 2.0, flute_length: 20.0 }, 8.0);
-    let c2_tp = ReliefFinishing { heightfield: c1_hf.clone(), boundary: None }
+    let c2_tp = ReliefFinishing { heightfield: c1_hf.clone(), boundary: None, previous_tool: None }
         .generate(&box_model, &t_bull, &machine, &ReliefFinishingParams { step_over: 1.5, sample_step_mm: 0.8, ..Default::default() })
         .unwrap().remove(0);
     assert_eq!(count_gouges_on_hf(&c1_hf, &t_bull, &c2_tp, 0.0), 0);
@@ -1591,7 +1591,7 @@ fn audit_block_d_multipart_and_multiop() {
     let op0 = ReliefRoughing { heightfield: d1_hf.clone(), boundary: Some(Region2::new(vec![rect_ring(-36.0, -18.0, 36.0, 36.0)], 0.01).unwrap()) }
         .generate(&d1_model, &t_flat6, &machine, &ReliefRoughingParams { step_over: 2.5, step_down: 2.5, stock_to_leave: 0.5, pattern: ReliefRoughingPattern::ZLevelOffset, ..Default::default() })
         .unwrap();
-    let op1 = ReliefFinishing { heightfield: d1_hf.clone(), boundary: Some(Region2::new(vec![rect_ring(-36.0, -18.0, 36.0, 36.0)], 0.01).unwrap()) }
+    let op1 = ReliefFinishing { heightfield: d1_hf.clone(), boundary: Some(Region2::new(vec![rect_ring(-36.0, -18.0, 36.0, 36.0)], 0.01).unwrap()), previous_tool: None }
         .generate(&d1_model, &t_ball1, &machine, &ReliefFinishingParams { step_over: 0.9, sample_step_mm: 0.75, ..Default::default() })
         .unwrap();
     let op2 = OutlineVCarve { region: Region2::new(vec![star_ring(22.0, 0.0, 14.0, 6.0, 6)], 0.01).unwrap() }
@@ -1617,7 +1617,7 @@ fn audit_block_d_multipart_and_multiop() {
             start_z: 5.0,
             cut_depth_mm: 13.5,
             step_down_mm: 4.5,
-            tabs: Some(TabConfig { count: 4, width_mm: 5.0, height_mm: 2.0 }),
+            tabs: Some(TabConfig { count: 4, width_mm: 5.0, height_mm: 2.0, three_d_tabs: false }),
             ..Default::default()
         })
         .unwrap();
@@ -1736,7 +1736,7 @@ fn audit_block_d_multipart_and_multiop() {
     let p1_rough = ReliefRoughing { heightfield: med_hf.clone(), boundary: None }
         .generate(&d2_model, &t_flat4, &machine, &ReliefRoughingParams { step_over: 2.0, step_down: 2.0, stock_to_leave: 0.4, ..Default::default() })
         .unwrap();
-    let p1_fin = ReliefFinishing { heightfield: med_hf, boundary: None }
+    let p1_fin = ReliefFinishing { heightfield: med_hf, boundary: None, previous_tool: None }
         .generate(&d2_model, &t_ball1, &machine, &ReliefFinishingParams { step_over: 1.2, sample_step_mm: 1.0, ..Default::default() })
         .unwrap();
     let p2_vcarve = OutlineVCarve { region: Region2::new(vec![star_ring(0.0, 0.0, 20.0, 9.0, 8)], 0.01).unwrap() }
@@ -1761,7 +1761,7 @@ fn audit_block_d_multipart_and_multiop() {
     let p3_cut = Profile2D { source: Profile2DSource::Region(Region2::new(vec![rect_ring(30.0, -32.0, 40.0, 64.0)], 0.01).unwrap()) }
         .generate(&d2_model, &t_flat4, &machine, &Profile2DParams {
             side: ProfileSide::Outside, cut_depth_mm: 11.5, step_down_mm: 4.0,
-            tabs: Some(TabConfig { count: 4, width_mm: 4.0, height_mm: 1.5 }), ..Default::default()
+            tabs: Some(TabConfig { count: 4, width_mm: 4.0, height_mm: 1.5, three_d_tabs: false }), ..Default::default()
         })
         .unwrap();
 

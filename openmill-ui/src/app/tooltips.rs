@@ -1703,6 +1703,13 @@ pub(super) fn strategy_tip(strategy: &str) -> SettingTip {
             "Kreskuje ciemne strefy bitmapy adaptacyjnym odstępem linii.",
             "Hatches dark bitmap regions with adaptive spacing to reproduce tonal sketches.",
         ),
+        "Texture" => tip(
+            tier,
+            "Tekstura (Texture)",
+            "Texture",
+            "Generuje proceduralną teksturę ręcznego dłutowania (nakładające się żłobki o zmiennej głębokości i długości).",
+            "Generates procedural hand-carved gouge textures with overlapping varied depth and length strokes.",
+        ),
         "Prism Carving" => tip(
             tier,
             "Rzeźba pryzmatyczna",
@@ -1904,7 +1911,7 @@ mod tests {
             assert_ne!(entry.tip(Lang::Pl), entry.tip(Lang::En));
         }
 
-        assert_eq!(super::super::STRATEGIES.len(), 31);
+        assert_eq!(super::super::STRATEGIES.len(), 32);
         for strategy in super::super::STRATEGIES {
             let st = strategy_tip(strategy);
             assert_eq!(st.tier, strategy_tier(strategy));

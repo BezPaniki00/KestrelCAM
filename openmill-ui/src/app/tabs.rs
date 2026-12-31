@@ -1418,7 +1418,7 @@ impl OpenMillApp {
                                     ),
                                     |ui| {
                                         ui.horizontal(|ui| {
-                                            if ui.button(tr(lang, "➕ Dodaj pusty", "➕ Add Empty")).clicked() {
+                                            if ui.button(tr(lang, "+ Dodaj pusty", "+ Add Empty")).clicked() {
                                                 tool.presets.push(FeedSpeedPreset {
                                                     name: tr(lang, "Nowy preset", "New Preset").into(),
                                                     material: String::new(),
@@ -1435,7 +1435,7 @@ impl OpenMillApp {
                                                 ge_changed = true;
                                             }
                                             if ui
-                                                .button(tr(lang, "✨ Zestaw startowy", "✨ Load Starter Set"))
+                                                .button(tr(lang, "Zestaw startowy", "Load Starter Set"))
                                                 .on_hover_text(tr(
                                                     lang,
                                                     "Zastępuje presety zestawem wyliczonym ze średnicy i liczby ostrzy.",
@@ -1448,7 +1448,7 @@ impl OpenMillApp {
                                                 ge_changed = true;
                                             }
                                             if !tool.presets.is_empty()
-                                                && ui.button(tr(lang, "🗑 Wyczyść", "🗑 Clear All")).clicked()
+                                                && ui.button(tr(lang, "Wyczyść", "Clear All")).clicked()
                                             {
                                                 tool.presets.clear();
                                                 tool.default_preset = None;
@@ -1472,7 +1472,7 @@ impl OpenMillApp {
                                                     }
                                                     ge_changed |= ui.text_edit_singleline(&mut preset.name).changed();
                                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                        if ui.small_button("🗑").clicked() {
+                                                        if ui.small_button("×").clicked() {
                                                             to_remove = Some(p_idx);
                                                         }
                                                     });

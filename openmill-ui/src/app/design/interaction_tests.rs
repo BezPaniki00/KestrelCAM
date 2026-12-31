@@ -1612,11 +1612,11 @@ fn r2_strategy_picker_and_settings_visibility_across_tiers() {
         "Simultaneous 5-Axis Roughing",
     ];
 
-    // 1. Strategy picker modal filtering across Standard (23), Advanced (25), Expert (31).
+    // 1. Strategy picker modal filtering across Standard (24), Advanced (26), Expert (32).
     for (mode, expected_count) in [
-        (UiMode::Standard, 23usize),
-        (UiMode::Advanced, 25usize),
-        (UiMode::Expert, 31usize),
+        (UiMode::Standard, 24usize),
+        (UiMode::Advanced, 26usize),
+        (UiMode::Expert, 32usize),
     ] {
         let mut app = OpenMillApp::initial_state(None, None);
         app.ui_mode = mode;

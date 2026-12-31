@@ -17,6 +17,7 @@ mod tabs;
 mod theme;
 mod tooltips;
 mod viewcube;
+mod workflow_wizard;
 
 use strategy_params::{default_params_for, show_strategy_params};
 
@@ -65,6 +66,7 @@ const STRATEGIES: &[&str] = &[
     "Photo V-Carve",
     "Sketch Carve",
     "Diamond Drag",
+    "Texture",
     "Laser Cut / Engrave",
 ];
 
@@ -155,6 +157,12 @@ pub struct OpenMillApp {
     sculpt_kind: openmill_core::SculptBrushKind,
     sculpt_radius_mm: f64,
     sculpt_strength: f64,
+    sculpt_preserve_zero: bool,
+    sculpt_last_xy: Option<[f64; 2]>,
+    curved_kind_idx: usize,
+    curved_radius_mm: f64,
+    relief_gap_above_mm: f64,
+    relief_target_thickness_mm: f64,
     relief_history: openmill_core::ReliefDeltaHistory,
     tile_axis: openmill_core::TileAxis,
     tile_size_mm: f64,
@@ -243,6 +251,8 @@ pub struct OpenMillApp {
     command_script_status: Option<String>,
     /// Internal clipboard for 3D fixtures, operations, or model transform (Ctrl+C/X/V).
     clipboard_3d: Option<shortcuts::Clipboard3D>,
+    /// Startup workflow decision-tree wizard & dismissible next-step guide.
+    wizard: workflow_wizard::WizardState,
 }
 
 #[derive(Debug, Clone)]
@@ -515,6 +525,10 @@ impl OpenMillApp {
         app.autosave = Autosave::new(&app.job);
         app.recovery_offer = app.autosave.load_recovery(&mut app.log);
         app.refresh_viewport_stock();
+        let wizard_prefs = workflow_wizard::load_prefs();
+        app.wizard.show_on_startup = wizard_prefs.show_on_startup;
+        app.wizard.sync_from_job(&app.job);
+        app.wizard.open = wizard_prefs.show_on_startup && app.recovery_offer.is_none();
         if let Some(vp) = &app.viewport {
             if let Some((bmin, bmax)) = vp.stock_bounds {
                 app.camera.focus_on_aabb(bmin, bmax);
@@ -561,6 +575,7 @@ impl OpenMillApp {
             command_script_text: String::new(),
             command_script_status: None,
             clipboard_3d: None,
+            wizard: workflow_wizard::WizardState::new_closed(),
             job,
             model: None,
             toolpaths: Vec::new(),
@@ -611,6 +626,12 @@ impl OpenMillApp {
             sculpt_kind: openmill_core::SculptBrushKind::Raise,
             sculpt_radius_mm: 8.0,
             sculpt_strength: 0.35,
+            sculpt_preserve_zero: false,
+            sculpt_last_xy: None,
+            curved_kind_idx: 0,
+            curved_radius_mm: 180.0,
+            relief_gap_above_mm: 1.0,
+            relief_target_thickness_mm: 12.0,
             relief_history: openmill_core::ReliefDeltaHistory::new(64),
             tile_axis: openmill_core::TileAxis::AlongX,
             tile_size_mm: 200.0,
@@ -723,6 +744,7 @@ impl eframe::App for OpenMillApp {
         }
 
         self.show_top_header(ctx);
+        self.show_workflow_guide_banner(ctx);
         self.sync_projection_face();
 
         match self.active_tab {
@@ -761,6 +783,9 @@ impl eframe::App for OpenMillApp {
         }
         if self.show_add_op_modal {
             self.show_strategy_picker_modal(ctx);
+        }
+        if self.wizard.open {
+            self.show_workflow_wizard_modal(ctx);
         }
 
         if self.paths_are_stale() {

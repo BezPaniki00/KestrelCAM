@@ -87,6 +87,7 @@ fn profile_2d_with_tabs_and_ramping_verifies_across_all_six_posts() {
             count: 4,
             width_mm: 3.0,
             height_mm: 1.2,
+            three_d_tabs: false,
         }),
         feed_rate: 500.0,
         plunge_rate: 120.0,

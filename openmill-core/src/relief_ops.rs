@@ -553,6 +553,7 @@ pub enum SculptBrushKind {
     Lower,
     Smooth,
     Flatten,
+    Smudge,
 }
 
 /// Apply an interactive sculpting brush stroke with cosine radial falloff centered at `center`.
@@ -563,6 +564,22 @@ pub fn sculpt_brush(
     radius_mm: f64,
     strength: f64,
 ) -> Result<()> {
+    let _ = sculpt_brush_ex(hf, kind, center, None, radius_mm, strength, false)?;
+    Ok(())
+}
+
+/// Extended sculpting brush supporting Aspire-style `Smudge` advection along drag direction
+/// and `preserve_zero_plane` (locking base zero-plane cells against modification).
+/// Returns the number of modified cells.
+pub fn sculpt_brush_ex(
+    hf: &mut Heightfield,
+    kind: SculptBrushKind,
+    center: [f64; 2],
+    prev_xy: Option<[f64; 2]>,
+    radius_mm: f64,
+    strength: f64,
+    preserve_zero_plane: bool,
+) -> Result<usize> {
     hf.validate()?;
     ensure!(
         center.iter().all(|v| v.is_finite()),
@@ -577,6 +594,7 @@ pub fn sculpt_brush(
         "Brush strength must be finite and positive"
     );
 
+    let (z_min, _) = hf.z_range();
     let center_z = hf.sample_bilinear(center[0], center[1]).unwrap_or(0.0);
     let cols = hf.cols;
     let rows = hf.rows;
@@ -589,9 +607,25 @@ pub fn sculpt_brush(
     let r1 = (((center[1] + radius_mm - hf.origin[1]) / hf.pixel_size_mm).ceil() as isize)
         .clamp(0, rows as isize - 1) as usize;
 
-    let snapshot = matches!(kind, SculptBrushKind::Smooth).then(|| hf.z.clone());
+    let snapshot = matches!(kind, SculptBrushKind::Smooth | SculptBrushKind::Smudge)
+        .then(|| hf.clone());
     let blend_s = strength.clamp(0.0, 1.0);
+    let drag_vec = match (kind, prev_xy) {
+        (SculptBrushKind::Smudge, Some(prev)) => {
+            let dx = center[0] - prev[0];
+            let dy = center[1] - prev[1];
+            let len = dx.hypot(dy);
+            if len > 1e-6 && len.is_finite() {
+                let capped = len.min(radius_mm * 0.75);
+                [dx * (capped / len), dy * (capped / len)]
+            } else {
+                [0.0, 0.0]
+            }
+        }
+        _ => [0.0, 0.0],
+    };
 
+    let mut modified = 0usize;
     for row in r0..=r1 {
         let y = hf.origin[1] + row as f64 * hf.pixel_size_mm;
         for col in c0..=c1 {
@@ -602,12 +636,16 @@ pub fn sculpt_brush(
             }
             let w = 0.5 * (1.0 + (PI * r / radius_mm).cos());
             let idx = row * cols + col;
+            let old_z = hf.z[idx];
+            if preserve_zero_plane && old_z <= z_min + 1e-4 {
+                continue;
+            }
             match kind {
                 SculptBrushKind::Raise => hf.z[idx] += strength * w,
                 SculptBrushKind::Lower => hf.z[idx] -= strength * w,
                 SculptBrushKind::Flatten => hf.z[idx] += (center_z - hf.z[idx]) * blend_s * w,
                 SculptBrushKind::Smooth => {
-                    let src = snapshot.as_ref().unwrap();
+                    let src = &snapshot.as_ref().unwrap().z;
                     let avg = 0.25
                         * (src[row * cols + col.saturating_sub(1)]
                             + src[row * cols + (col + 1).min(cols - 1)]
@@ -615,10 +653,23 @@ pub fn sculpt_brush(
                             + src[(row + 1).min(rows - 1) * cols + col]);
                     hf.z[idx] += (avg - hf.z[idx]) * blend_s * w;
                 }
+                SculptBrushKind::Smudge => {
+                    if drag_vec[0].abs() > 1e-9 || drag_vec[1].abs() > 1e-9 {
+                        let src_hf = snapshot.as_ref().unwrap();
+                        let sx = x - drag_vec[0] * blend_s * w;
+                        let sy = y - drag_vec[1] * blend_s * w;
+                        if let Some(sampled) = src_hf.sample_bilinear(sx, sy) {
+                            hf.z[idx] += (sampled - old_z) * blend_s * w;
+                        }
+                    }
+                }
+            }
+            if (hf.z[idx] - old_z).abs() > 1e-12 {
+                modified += 1;
             }
         }
     }
-    Ok(())
+    Ok(modified)
 }
 
 /// Sparse per-cell delta representing one sculpting or filtering change (E11.3).
@@ -956,6 +1007,124 @@ pub fn curved_substrate_uv_patch(
         let z = substrate.eval_z(x, y, cx, cy, hw, hh).unwrap_or(0.0);
         nalgebra::Point3::new(x, y, z)
     })
+}
+
+/// Invert relief heights vertically across `[z_min, z_max]` (Aspire negative/mold relief).
+pub fn invert_heightfield(hf: &mut Heightfield) -> Result<()> {
+    hf.validate()?;
+    let (z_min, z_max) = hf.z_range();
+    let sum = z_min + z_max;
+    for v in &mut hf.z {
+        *v = sum - *v;
+    }
+    Ok(())
+}
+
+/// Position and optionally Z-scale a relief inside a stock block of thickness `stock_height_mm`
+/// leaving `gap_above_mm` clear material above the highest peak (Aspire Model Position in Material).
+pub fn position_relief_in_stock(
+    hf: &mut Heightfield,
+    stock_height_mm: f64,
+    gap_above_mm: f64,
+    target_thickness_mm: Option<f64>,
+) -> Result<()> {
+    hf.validate()?;
+    ensure!(
+        stock_height_mm.is_finite() && stock_height_mm > 0.0,
+        "stock_height_mm must be finite and positive"
+    );
+    ensure!(
+        gap_above_mm.is_finite() && gap_above_mm >= 0.0,
+        "gap_above_mm must be finite and non-negative"
+    );
+    let (z_min, z_max) = hf.z_range();
+    let span = z_max - z_min;
+    let scale_z = match target_thickness_mm {
+        Some(t) => {
+            ensure!(
+                t.is_finite() && t > 0.0,
+                "target_thickness_mm must be finite and positive"
+            );
+            ensure!(
+                t + gap_above_mm <= stock_height_mm + 1e-6,
+                "Relief thickness ({t:.2}) + gap above ({gap_above_mm:.2}) exceeds stock height ({stock_height_mm:.2})"
+            );
+            if span > 1e-9 { t / span } else { 1.0 }
+        }
+        None => {
+            ensure!(
+                gap_above_mm <= stock_height_mm + 1e-6,
+                "gap_above_mm ({gap_above_mm:.2}) exceeds stock height ({stock_height_mm:.2})"
+            );
+            1.0
+        }
+    };
+    let new_max_z = stock_height_mm - gap_above_mm;
+    for v in &mut hf.z {
+        *v = new_max_z - (z_max - *v) * scale_z;
+    }
+    Ok(())
+}
+
+/// Extract closed silhouette boundary vectors around relief pixels exceeding `threshold_z_mm`
+/// via Marching Squares + Douglas–Peucker simplification (Aspire *Create Vector Boundary from Selected Component*).
+pub fn extract_relief_boundary_vectors(
+    hf: &Heightfield,
+    threshold_z_mm: f64,
+    simplify_tol_mm: f64,
+) -> Result<Vec<crate::geometry2d::Path2>> {
+    hf.validate()?;
+    ensure!(threshold_z_mm.is_finite(), "threshold_z_mm must be finite");
+    ensure!(
+        simplify_tol_mm.is_finite() && simplify_tol_mm >= 0.0,
+        "simplify_tol_mm must be finite and non-negative"
+    );
+    let (hmin, hmax) = hf.bounds_xy();
+    // Pad grid by 1 cell below threshold so silhouettes touching the edge close cleanly.
+    let pw = hf.cols + 2;
+    let ph = hf.rows + 2;
+    let pad_val = threshold_z_mm - 1.0;
+    let mut padded = vec![pad_val; pw * ph];
+    for r in 0..hf.rows {
+        let src = &hf.z[r * hf.cols..(r + 1) * hf.cols];
+        let dst = &mut padded[(r + 1) * pw + 1..(r + 1) * pw + 1 + hf.cols];
+        dst.copy_from_slice(src);
+    }
+    let chains = crate::strategies::relief_cam::extract_iso_contours(
+        &padded,
+        pw,
+        ph,
+        hf.origin[0] - hf.pixel_size_mm,
+        hf.origin[1] - hf.pixel_size_mm,
+        hf.pixel_size_mm,
+        threshold_z_mm,
+    );
+    let mut out = Vec::new();
+    for mut poly in chains {
+        for p in &mut poly {
+            p[0] = p[0].clamp(hmin[0], hmax[0]);
+            p[1] = p[1].clamp(hmin[1], hmax[1]);
+        }
+        let simp = if simplify_tol_mm > 0.0 {
+            crate::strategies::relief_cam::simplify_polyline(&poly, simplify_tol_mm)
+        } else {
+            poly
+        };
+        if simp.len() >= 3 {
+            let mut clean = simp;
+            if clean
+                .first()
+                .zip(clean.last())
+                .is_some_and(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-6)
+            {
+                clean.pop();
+            }
+            if clean.len() >= 3 {
+                out.push(crate::geometry2d::Path2::polyline(clean, true)?);
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

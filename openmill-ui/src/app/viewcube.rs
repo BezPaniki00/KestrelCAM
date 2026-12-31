@@ -100,7 +100,7 @@ pub fn show_viewcube(
     lang: Lang,
     fit_clicked: &mut bool,
 ) {
-    let cube_size = 82.0_f32;
+    let cube_size = 96.0_f32;
     let (rect, response) =
         ui.allocate_exact_size(vec2(cube_size, cube_size), egui::Sense::click_and_drag());
 
@@ -177,21 +177,21 @@ pub fn show_viewcube(
     let p = ui.painter();
     p.rect_filled(
         rect,
-        Rounding::same(8.0),
-        Color32::from_rgba_unmultiplied(24, 27, 32, 195),
+        Rounding::same(9.0),
+        Color32::from_rgba_unmultiplied(20, 23, 29, 225),
     );
-    p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, BORDER_SUBTLE));
+    p.rect_stroke(rect, Rounding::same(9.0), Stroke::new(1.0_f32, BORDER_SUBTLE));
 
     for (facing, face, pts) in visible {
         let is_hover = hovered_face.map(|h| matches_face(h, face)).unwrap_or(false);
-        let shade = (0.35 + facing * 0.65).clamp(0.35, 1.0);
+        let shade = (0.38 + facing * 0.62).clamp(0.38, 1.0);
         let fill = if is_hover {
             ACCENT_ORANGE
         } else {
             Color32::from_rgb(
                 (44.0 * shade + 14.0) as u8,
-                (49.0 * shade + 16.0) as u8,
-                (58.0 * shade + 18.0) as u8,
+                (50.0 * shade + 16.0) as u8,
+                (60.0 * shade + 19.0) as u8,
             )
         };
         let border = if is_hover {
@@ -202,20 +202,34 @@ pub fn show_viewcube(
         p.add(Shape::convex_polygon(
             pts.to_vec(),
             fill,
-            Stroke::new(1.1_f32, border),
+            Stroke::new(1.2_f32, border),
         ));
 
-        if facing > 0.25 {
+        let min_x = pts.iter().map(|q| q.x).fold(f32::INFINITY, f32::min);
+        let max_x = pts.iter().map(|q| q.x).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = pts.iter().map(|q| q.y).fold(f32::INFINITY, f32::min);
+        let max_y = pts.iter().map(|q| q.y).fold(f32::NEG_INFINITY, f32::max);
+        let span_x = max_x - min_x;
+        let span_y = max_y - min_y;
+
+        let label_col = if is_hover { INK_DARK } else { TEXT_PRIMARY };
+        let galley = p.layout_no_wrap(
+            face.label(lang).to_owned(),
+            FontId::proportional(9.5),
+            label_col,
+        );
+        if facing > 0.36
+            && galley.size().x + 6.0 <= span_x
+            && galley.size().y + 4.0 <= span_y
+        {
             let fc = pos2(
                 (pts[0].x + pts[1].x + pts[2].x + pts[3].x) * 0.25,
                 (pts[0].y + pts[1].y + pts[2].y + pts[3].y) * 0.25,
             );
-            p.text(
-                fc,
-                Align2::CENTER_CENTER,
-                face.label(lang),
-                FontId::proportional(9.5),
-                if is_hover { INK_DARK } else { TEXT_PRIMARY },
+            p.galley(
+                pos2(fc.x - galley.size().x * 0.5, fc.y - galley.size().y * 0.5),
+                galley,
+                label_col,
             );
         }
     }
@@ -239,23 +253,25 @@ pub fn show_viewcube(
         ui.spacing_mut().item_spacing.x = 4.0;
         let iso_btn = egui::Button::new(egui::RichText::new("ISO").size(11.0).strong().color(TEXT_PRIMARY))
             .fill(BG_CARD)
-            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE));
-        if ui.add_sized([39.0, 22.0], iso_btn).clicked() {
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .rounding(Rounding::same(5.0));
+        if ui.add_sized([46.0, 24.0], iso_btn).clicked() {
             camera.view_iso();
         }
         let fit_btn = egui::Button::new(
-            egui::RichText::new(tr(lang, "⌖ Fit", "⌖ Fit"))
+            egui::RichText::new("Fit")
                 .size(11.0)
                 .strong()
                 .color(ACCENT_YELLOW),
         )
         .fill(BG_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE));
-        if ui.add_sized([39.0, 22.0], fit_btn).clicked() {
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .rounding(Rounding::same(5.0));
+        if ui.add_sized([46.0, 24.0], fit_btn).clicked() {
             *fit_clicked = true;
         }
     });
-    let _ = TEXT_MUTED;
+    let _ = (TEXT_MUTED, Align2::CENTER_CENTER);
 }
 
 fn matches_face(a: CubeFace, b: CubeFace) -> bool {

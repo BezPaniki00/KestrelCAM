@@ -6,9 +6,10 @@ pub use strategies::{
     LaserStrategy, Moulding, MouldingParams, OutlineSurfaceProjection, OutlineVCarve,
     OutlineVCarveParams, PhotoVCarve, PhotoVCarveParams, Pocket2D, Pocket2DParams,
     Pocket2DPattern, PrismCarving, PrismCarvingParams, Profile2D, Profile2DParams,
-    Profile2DSource, ProfileSide, ReliefFinishing, ReliefFinishingParams, ReliefResidualReport,
-    ReliefRoughing, ReliefRoughingParams, ReliefRoughingPattern, TabConfig, VCarveInlay,
-    VCarveInlayParams,
+    Profile2DSource, ProfileSide, ReliefBoundaryMode, ReliefFinishStrategy, ReliefFinishing,
+    ReliefFinishingParams, ReliefResidualReport, ReliefRoughing, ReliefRoughingParams,
+    ReliefRoughingPattern, TabConfig, TextureParams, TextureToolpath, VCarveInlay,
+    VCarveInlayParams, build_relief_machining_mask,
 };
 pub mod assets;
 pub mod cabinet;
@@ -79,7 +80,8 @@ pub use relief::{
 pub use relief_ops::{
     apply_draft_angle, apply_sculpt_brush_with_delta, clip_heightfield_to_region,
     curved_substrate_uv_patch, diff_heightfields, drape_heightfield_onto_curved_surface,
-    extrude_and_weave, offset_heightfield, sculpt_brush, slice_heightfield_to_z_layers,
+    extract_relief_boundary_vectors, extrude_and_weave, invert_heightfield, offset_heightfield,
+    position_relief_in_stock, sculpt_brush, sculpt_brush_ex, slice_heightfield_to_z_layers,
     smooth_heightfield, turn_spin_profile, two_rail_sweep, two_rail_sweep_multi,
     CurvedSubstrateKind, ReliefDelta, ReliefDeltaHistory, ReliefSlice, SculptBrushKind,
 };

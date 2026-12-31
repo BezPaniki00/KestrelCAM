@@ -50,11 +50,55 @@ fn default_roughing_ramp_mm() -> f64 {
     8.0
 }
 
+/// Public wrapper for Marching Squares iso-contour extraction reused by relief boundary vectorization.
+pub(crate) fn extract_iso_contours(
+    dist: &[f64],
+    w: usize,
+    h: usize,
+    x0: f64,
+    y0: f64,
+    cell_step: f64,
+    level: f64,
+) -> Vec<Vec<[f64; 2]>> {
+    extract_marching_squares_contours(dist, w, h, x0, y0, cell_step, level)
+}
+
+/// Public wrapper for Douglas–Peucker simplification reused by relief boundary vectorization.
+pub(crate) fn simplify_polyline(pts: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
+    simplify_dp(pts, tol)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReliefBoundaryMode {
+    #[default]
+    MaterialBoundary,
+    ModelBoundary,
+    SelectedVectors,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReliefFinishStrategy {
+    #[default]
+    Raster,
+    OffsetClimb,
+    OffsetConventional,
+}
+
+fn default_rest_threshold_mm() -> f64 {
+    0.05
+}
+fn default_rest_margin_mm() -> f64 {
+    1.0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReliefRoughingPattern {
     #[default]
     ZLevelOffset,
+    ThreeDRaster,
     SmartRaster,
     LegacyRaster,
 }
@@ -320,6 +364,10 @@ pub struct ReliefRoughingParams {
     pub pattern: ReliefRoughingPattern,
     #[serde(default = "default_roughing_ramp_mm")]
     pub ramp_length_mm: f64,
+    #[serde(default)]
+    pub boundary_mode: ReliefBoundaryMode,
+    #[serde(default)]
+    pub boundary_offset_mm: f64,
 }
 
 impl Default for ReliefRoughingParams {
@@ -336,6 +384,8 @@ impl Default for ReliefRoughingParams {
             sample_step_mm: 0.5,
             pattern: ReliefRoughingPattern::ZLevelOffset,
             ramp_length_mm: default_roughing_ramp_mm(),
+            boundary_mode: ReliefBoundaryMode::MaterialBoundary,
+            boundary_offset_mm: 0.0,
         }
     }
 }
@@ -391,10 +441,22 @@ impl ToolpathStrategy for ReliefRoughing {
             params.ramp_length_mm.is_finite() && params.ramp_length_mm >= 0.0,
             "Relief roughing ramp_length_mm must be finite and non-negative"
         );
+        ensure!(
+            params.boundary_offset_mm.is_finite() && params.boundary_offset_mm.abs() <= 50.0,
+            "Relief roughing boundary_offset_mm must be within [-50, 50] mm"
+        );
 
         let profile = BottomProfile::from_tool(tool)?;
         let safe_grid = SafeTipGrid::build(&self.heightfield, profile, params.stock_to_leave);
-        let bounds = effective_bounds(&self.heightfield, self.boundary.as_ref());
+        let mask = build_relief_machining_mask(
+            &self.heightfield,
+            self.boundary.as_ref(),
+            params.boundary_mode,
+            params.boundary_offset_mm,
+        )?;
+        let mask_grid = MaskGrid::new(&self.heightfield, &mask);
+        let bounds = mask_bounds_xy(&self.heightfield, &mask)
+            .unwrap_or_else(|| effective_bounds(&self.heightfield, self.boundary.as_ref()));
         let (z_min, z_max) = self.heightfield.z_range();
         let top_start = z_max + params.stock_to_leave;
         let bot_end = z_min + params.stock_to_leave;
@@ -414,7 +476,7 @@ impl ToolpathStrategy for ReliefRoughing {
             ReliefRoughingPattern::ZLevelOffset => {
                 generate_z_level_offset(
                     &self.heightfield,
-                    self.boundary.as_ref(),
+                    &mask_grid,
                     profile,
                     &safe_grid,
                     bounds,
@@ -425,10 +487,23 @@ impl ToolpathStrategy for ReliefRoughing {
                     &mut tp,
                 )?;
             }
+            ReliefRoughingPattern::ThreeDRaster => {
+                generate_three_d_raster(
+                    &self.heightfield,
+                    &mask_grid,
+                    profile,
+                    &safe_grid,
+                    bounds,
+                    top_start,
+                    safe_z,
+                    params,
+                    &mut tp,
+                )?;
+            }
             ReliefRoughingPattern::SmartRaster => {
                 generate_smart_raster(
                     &self.heightfield,
-                    self.boundary.as_ref(),
+                    &mask_grid,
                     profile,
                     &safe_grid,
                     bounds,
@@ -442,7 +517,7 @@ impl ToolpathStrategy for ReliefRoughing {
             ReliefRoughingPattern::LegacyRaster => {
                 generate_legacy_raster(
                     &self.heightfield,
-                    self.boundary.as_ref(),
+                    &mask_grid,
                     profile,
                     &safe_grid,
                     bounds,
@@ -740,11 +815,170 @@ fn simplify_dp(pts: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// Check if a straight lateral move from `a` to `b` stays safely inside `boundary`
-/// and above `safe_tip_z <= slice_z + 1e-4` along its entire length.
-fn can_stay_down(
+/// Fast nearest-cell lookup wrapper for an active boolean machining mask aligned to `Heightfield`.
+struct MaskGrid<'a> {
+    origin: [f64; 2],
+    pixel_size_mm: f64,
+    cols: usize,
+    rows: usize,
+    cells: &'a [bool],
+}
+
+impl<'a> MaskGrid<'a> {
+    fn new(hf: &Heightfield, cells: &'a [bool]) -> Self {
+        Self {
+            origin: hf.origin,
+            pixel_size_mm: hf.pixel_size_mm,
+            cols: hf.cols,
+            rows: hf.rows,
+            cells,
+        }
+    }
+
+    #[inline]
+    fn contains(&self, x: f64, y: f64) -> bool {
+        let c = ((x - self.origin[0]) / self.pixel_size_mm).round() as isize;
+        let r = ((y - self.origin[1]) / self.pixel_size_mm).round() as isize;
+        if c < 0 || r < 0 || c >= self.cols as isize || r >= self.rows as isize {
+            return false;
+        }
+        self.cells[r as usize * self.cols + c as usize]
+    }
+}
+
+/// Apply morphological EDT dilation (`offset_mm > 0`) or erosion (`offset_mm < 0`) to a boolean mask.
+fn offset_mask_edt(mask: &[bool], w: usize, h: usize, cell_step: f64, offset_mm: f64) -> Vec<bool> {
+    if offset_mm.abs() <= 1e-9 {
+        return mask.to_vec();
+    }
+    if offset_mm > 0.0 {
+        let inv: Vec<bool> = mask.iter().map(|&b| !b).collect();
+        let dist = compute_distance_field_mm_unbounded(&inv, w, h, cell_step);
+        mask.iter()
+            .zip(dist)
+            .map(|(&orig, d)| orig || d <= offset_mm + 1e-6)
+            .collect()
+    } else {
+        let dist = compute_distance_field_mm(mask, w, h, cell_step);
+        let r = offset_mm.abs();
+        mask.iter()
+            .zip(dist)
+            .map(|(&orig, d)| orig && d >= r - 1e-6)
+            .collect()
+    }
+}
+
+/// Euclidean distance field without forcing the outer grid border to zero (used for dilation).
+fn compute_distance_field_mm_unbounded(
+    inside_bg: &[bool],
+    w: usize,
+    h: usize,
+    cell_step: f64,
+) -> Vec<f64> {
+    let big = 1e20_f64;
+    let mut grid = vec![0.0_f64; w * h];
+    for (dst, &ok) in grid.iter_mut().zip(inside_bg) {
+        *dst = if ok { big } else { 0.0 };
+    }
+    let max_dim = w.max(h);
+    let mut col_in = vec![0.0_f64; max_dim];
+    let mut col_out = vec![0.0_f64; max_dim];
+    let mut v = vec![0usize; max_dim];
+    let mut z = vec![0.0_f64; max_dim + 1];
+    for x in 0..w {
+        for y in 0..h {
+            col_in[y] = grid[y * w + x];
+        }
+        edt_1d(&col_in[..h], &mut col_out[..h], &mut v[..h], &mut z[..=h]);
+        for y in 0..h {
+            grid[y * w + x] = col_out[y];
+        }
+    }
+    for y in 0..h {
+        let row = &mut grid[y * w..(y + 1) * w];
+        col_in[..w].copy_from_slice(row);
+        edt_1d(&col_in[..w], &mut col_out[..w], &mut v[..w], &mut z[..=w]);
+        for x in 0..w {
+            row[x] = col_out[x].max(0.0).sqrt() * cell_step;
+        }
+    }
+    grid
+}
+
+/// Build the Aspire machining limit boundary mask over `hf` with signed `offset_mm`.
+pub fn build_relief_machining_mask(
     hf: &Heightfield,
     boundary: Option<&Region2>,
+    mode: ReliefBoundaryMode,
+    offset_mm: f64,
+) -> Result<Vec<bool>> {
+    hf.validate()?;
+    ensure!(
+        offset_mm.is_finite() && offset_mm.abs() <= 50.0,
+        "boundary_offset_mm must be within [-50, 50] mm"
+    );
+    let n = hf.cols * hf.rows;
+    let base = match mode {
+        ReliefBoundaryMode::MaterialBoundary => vec![true; n],
+        ReliefBoundaryMode::ModelBoundary => {
+            let (z_min, z_max) = hf.z_range();
+            if z_max - z_min <= 1e-3 {
+                vec![true; n]
+            } else {
+                let mut m = vec![false; n];
+                let mut any = false;
+                for (dst, &h) in m.iter_mut().zip(&hf.z) {
+                    let fg = h > z_min + 1e-3;
+                    *dst = fg;
+                    any |= fg;
+                }
+                if any { m } else { vec![true; n] }
+            }
+        }
+        ReliefBoundaryMode::SelectedVectors => match boundary {
+            Some(reg) => {
+                let mut m = vec![false; n];
+                for r in 0..hf.rows {
+                    let y = hf.origin[1] + r as f64 * hf.pixel_size_mm;
+                    for c in 0..hf.cols {
+                        let x = hf.origin[0] + c as f64 * hf.pixel_size_mm;
+                        m[r * hf.cols + c] = reg.contains([x, y]);
+                    }
+                }
+                m
+            }
+            None => vec![true; n],
+        },
+    };
+    Ok(offset_mask_edt(&base, hf.cols, hf.rows, hf.pixel_size_mm, offset_mm))
+}
+
+fn mask_bounds_xy(hf: &Heightfield, mask: &[bool]) -> Option<((f64, f64), (f64, f64))> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for r in 0..hf.rows {
+        let y = hf.origin[1] + r as f64 * hf.pixel_size_mm;
+        for c in 0..hf.cols {
+            if mask[r * hf.cols + c] {
+                let x = hf.origin[0] + c as f64 * hf.pixel_size_mm;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    min_x.is_finite().then_some(((min_x, min_y), (max_x, max_y)))
+}
+
+/// Check if a straight lateral move from `a` to `b` stays safely inside `mask`
+/// and above `safe_tip_z <= slice_z + 1e-4` along its entire length.
+#[allow(clippy::too_many_arguments)]
+fn can_stay_down(
+    hf: &Heightfield,
+    mask: &MaskGrid<'_>,
     profile: BottomProfile,
     safe_grid: &SafeTipGrid,
     stock_to_leave: f64,
@@ -762,7 +996,7 @@ fn can_stay_down(
         let t = s as f64 / steps as f64;
         let x = a[0] + t * (b[0] - a[0]);
         let y = a[1] + t * (b[1] - a[1]);
-        if boundary.is_some_and(|reg| !reg.contains([x, y])) {
+        if !mask.contains(x, y) {
             return false;
         }
         let Some(tz) = safe_tip_z(hf, profile, safe_grid, x, y, stock_to_leave) else {
@@ -853,7 +1087,7 @@ fn emit_chain_with_entry(
 #[allow(clippy::too_many_arguments)]
 fn generate_z_level_offset(
     hf: &Heightfield,
-    boundary: Option<&Region2>,
+    mask: &MaskGrid<'_>,
     profile: BottomProfile,
     safe_grid: &SafeTipGrid,
     ((bmin_x, bmin_y), (bmax_x, bmax_y)): ((f64, f64), (f64, f64)),
@@ -877,8 +1111,7 @@ fn generate_z_level_offset(
         let y = y0 + r as f64 * cell_step;
         for c in 0..w {
             let x = x0 + c as f64 * cell_step;
-            let inside = boundary.is_none_or(|reg| reg.contains([x, y]));
-            if inside {
+            if mask.contains(x, y) {
                 if let Some(tz) = safe_tip_z(hf, profile, safe_grid, x, y, params.stock_to_leave) {
                     cell_tip_z[r * w + c] = tz;
                 }
@@ -969,7 +1202,7 @@ fn generate_z_level_offset(
             let stay_down = last_emitted.filter(|&prev| {
                 can_stay_down(
                     hf,
-                    boundary,
+                    mask,
                     profile,
                     safe_grid,
                     params.stock_to_leave,
@@ -1019,12 +1252,137 @@ fn generate_z_level_offset(
     Ok(())
 }
 
+/// Aspire-style 3D Raster roughing: draped parallel layers descending by `step_down`
+/// toward the model+allowance envelope (never gouging below `safe_tip_z`).
+#[allow(clippy::too_many_arguments)]
+fn generate_three_d_raster(
+    hf: &Heightfield,
+    mask: &MaskGrid<'_>,
+    profile: BottomProfile,
+    safe_grid: &SafeTipGrid,
+    ((bmin_x, bmin_y), (bmax_x, bmax_y)): ((f64, f64), (f64, f64)),
+    top_start: f64,
+    safe_z: f64,
+    params: &ReliefRoughingParams,
+    tp: &mut Toolpath,
+) -> Result<()> {
+    let mut max_cut = 0.0_f64;
+    for r in 0..hf.rows {
+        let y = hf.origin[1] + r as f64 * hf.pixel_size_mm;
+        for c in 0..hf.cols {
+            if !mask.cells[r * hf.cols + c] {
+                continue;
+            }
+            let x = hf.origin[0] + c as f64 * hf.pixel_size_mm;
+            if let Some(tz) = safe_tip_z(hf, profile, safe_grid, x, y, params.stock_to_leave) {
+                let depth = (top_start - tz).max(0.0);
+                if depth > max_cut {
+                    max_cut = depth;
+                }
+            }
+        }
+    }
+    let n_layers = ((max_cut / params.step_down).ceil() as usize).max(1);
+    let (sin_a, cos_a) = params.raster_angle_deg.to_radians().sin_cos();
+    let corners = [
+        [bmin_x, bmin_y],
+        [bmax_x, bmin_y],
+        [bmax_x, bmax_y],
+        [bmin_x, bmax_y],
+    ];
+    let (u_min, u_max, v_min, v_max) = rotated_extents(&corners, cos_a, sin_a);
+    let n_lines = (((v_max - v_min) / params.step_over).ceil() as usize).max(1);
+    let n_steps = (((u_max - u_min) / params.sample_step_mm).ceil() as usize).max(1);
+    let max_link_dist = params.step_over * 2.5;
+
+    for layer_k in 0..n_layers {
+        crate::toolpath::cancellation::checkpoint()?;
+        let rem = (n_layers - 1 - layer_k) as f64 * params.step_down;
+        let mut active = false;
+        let mut pass_start = 0usize;
+        let mut last_cut_xy: Option<[f64; 2]> = None;
+
+        for line_i in 0..=n_lines {
+            crate::toolpath::cancellation::checkpoint()?;
+            let v = (v_min + line_i as f64 * params.step_over).min(v_max);
+            let forward = line_i % 2 == 0;
+            for s in 0..=n_steps {
+                let frac = s as f64 / n_steps as f64;
+                let u = if forward {
+                    u_min + frac * (u_max - u_min)
+                } else {
+                    u_max - frac * (u_max - u_min)
+                };
+                let x = u * cos_a - v * sin_a;
+                let y = u * sin_a + v * cos_a;
+                let z_opt = mask
+                    .contains(x, y)
+                    .then(|| safe_tip_z(hf, profile, safe_grid, x, y, params.stock_to_leave))
+                    .flatten()
+                    .map(|tz| (tz + rem).min(top_start));
+                match z_opt {
+                    Some(z) if z < top_start - 1e-4 => {
+                        let link_ok = active
+                            && last_cut_xy.is_some_and(|prev| {
+                                can_stay_down(
+                                    hf,
+                                    mask,
+                                    profile,
+                                    safe_grid,
+                                    params.stock_to_leave,
+                                    prev,
+                                    [x, y],
+                                    max_link_dist,
+                                    None,
+                                )
+                            });
+                        if !active {
+                            push_point(&mut tp.points, x, y, safe_z, params.feed_rate, MoveType::Rapid);
+                            pass_start = tp.points.len();
+                            push_point(&mut tp.points, x, y, z, params.plunge_rate, MoveType::Linear);
+                            active = true;
+                        } else if link_ok {
+                            push_point(&mut tp.points, x, y, z, params.feed_rate, MoveType::Linear);
+                        } else {
+                            tp.finish_pass(pass_start);
+                            if let Some(last) = tp.points.last().cloned() {
+                                push_point(&mut tp.points, last.position.x, last.position.y, safe_z, params.feed_rate, MoveType::Rapid);
+                            }
+                            push_point(&mut tp.points, x, y, safe_z, params.feed_rate, MoveType::Rapid);
+                            pass_start = tp.points.len();
+                            push_point(&mut tp.points, x, y, z, params.plunge_rate, MoveType::Linear);
+                        }
+                        last_cut_xy = Some([x, y]);
+                    }
+                    _ => {
+                        if active {
+                            tp.finish_pass(pass_start);
+                            if let Some(last) = tp.points.last().cloned() {
+                                push_point(&mut tp.points, last.position.x, last.position.y, safe_z, params.feed_rate, MoveType::Rapid);
+                            }
+                            active = false;
+                            last_cut_xy = None;
+                        }
+                    }
+                }
+            }
+        }
+        if active {
+            tp.finish_pass(pass_start);
+            if let Some(last) = tp.points.last().cloned() {
+                push_point(&mut tp.points, last.position.x, last.position.y, safe_z, params.feed_rate, MoveType::Rapid);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Trimmed raster roughing per Z-slice: skips air/above-slice regions, NN-orders runs,
 /// links adjacent clear runs without retracting, and ramps on new entries.
 #[allow(clippy::too_many_arguments)]
 fn generate_smart_raster(
     hf: &Heightfield,
-    boundary: Option<&Region2>,
+    mask: &MaskGrid<'_>,
     profile: BottomProfile,
     safe_grid: &SafeTipGrid,
     ((bmin_x, bmin_y), (bmax_x, bmax_y)): ((f64, f64), (f64, f64)),
@@ -1059,7 +1417,7 @@ fn generate_smart_raster(
                 let u = u_min + frac * (u_max - u_min);
                 let x = u * cos_a - v * sin_a;
                 let y = u * sin_a + v * cos_a;
-                let inside = boundary.is_none_or(|reg| reg.contains([x, y]));
+                let inside = mask.contains(x, y);
                 let ok = inside
                     && safe_tip_z(hf, profile, safe_grid, x, y, params.stock_to_leave)
                         .is_some_and(|tz| tz <= slice_z - 1e-4);
@@ -1117,7 +1475,7 @@ fn generate_smart_raster(
             let stay_down = last_emitted.filter(|&prev| {
                 can_stay_down(
                     hf,
-                    boundary,
+                    mask,
                     profile,
                     safe_grid,
                     params.stock_to_leave,
@@ -1171,7 +1529,7 @@ fn generate_smart_raster(
 #[allow(clippy::too_many_arguments)]
 fn generate_legacy_raster(
     hf: &Heightfield,
-    boundary: Option<&Region2>,
+    mask: &MaskGrid<'_>,
     profile: BottomProfile,
     safe_grid: &SafeTipGrid,
     ((bmin_x, bmin_y), (bmax_x, bmax_y)): ((f64, f64), (f64, f64)),
@@ -1211,7 +1569,7 @@ fn generate_legacy_raster(
                 let x = u * cos_a - v * sin_a;
                 let y = u * sin_a + v * cos_a;
 
-                let inside_boundary = boundary.is_none_or(|reg| reg.contains([x, y]));
+                let inside_boundary = mask.contains(x, y);
                 let cut_z = inside_boundary
                     .then(|| safe_tip_z(hf, profile, safe_grid, x, y, params.stock_to_leave))
                     .flatten();
@@ -1278,6 +1636,22 @@ pub struct ReliefFinishingParams {
     pub safe_z: f64,
     pub feed_rate: f64,
     pub plunge_rate: f64,
+    #[serde(default)]
+    pub strategy: ReliefFinishStrategy,
+    #[serde(default)]
+    pub one_way_raster: bool,
+    #[serde(default)]
+    pub stepover_retract_mm: f64,
+    #[serde(default)]
+    pub boundary_mode: ReliefBoundaryMode,
+    #[serde(default)]
+    pub boundary_offset_mm: f64,
+    #[serde(default)]
+    pub rest_previous_tool_id: Option<u32>,
+    #[serde(default = "default_rest_threshold_mm")]
+    pub rest_threshold_mm: f64,
+    #[serde(default = "default_rest_margin_mm")]
+    pub rest_margin_mm: f64,
 }
 
 impl Default for ReliefFinishingParams {
@@ -1292,6 +1666,14 @@ impl Default for ReliefFinishingParams {
             safe_z: 25.0,
             feed_rate: 1200.0,
             plunge_rate: 400.0,
+            strategy: ReliefFinishStrategy::Raster,
+            one_way_raster: false,
+            stepover_retract_mm: 0.0,
+            boundary_mode: ReliefBoundaryMode::MaterialBoundary,
+            boundary_offset_mm: 0.0,
+            rest_previous_tool_id: None,
+            rest_threshold_mm: default_rest_threshold_mm(),
+            rest_margin_mm: default_rest_margin_mm(),
         }
     }
 }
@@ -1299,6 +1681,36 @@ impl Default for ReliefFinishingParams {
 pub struct ReliefFinishing {
     pub heightfield: Heightfield,
     pub boundary: Option<Region2>,
+    pub previous_tool: Option<Tool>,
+}
+
+fn signed_area_2d(pts: &[[f64; 2]]) -> f64 {
+    let mut sum = 0.0;
+    for w in pts.windows(2) {
+        sum += w[0][0] * w[1][1] - w[1][0] * w[0][1];
+    }
+    if let (Some(a), Some(b)) = (pts.last(), pts.first()) {
+        if (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-9 {
+            sum += a[0] * b[1] - b[0] * a[1];
+        }
+    }
+    0.5 * sum
+}
+
+fn resample_polyline_max_step(pts: &[[f64; 2]], max_step: f64) -> Vec<[f64; 2]> {
+    if pts.len() < 2 || max_step <= 1e-6 {
+        return pts.to_vec();
+    }
+    let mut out = vec![pts[0]];
+    for w in pts.windows(2) {
+        let len = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        let n = (len / max_step).ceil().max(1.0) as usize;
+        for i in 1..=n {
+            let t = i as f64 / n as f64;
+            out.push([w[0][0] + t * (w[1][0] - w[0][0]), w[0][1] + t * (w[1][1] - w[0][1])]);
+        }
+    }
+    out
 }
 
 impl ToolpathStrategy for ReliefFinishing {
@@ -1339,15 +1751,93 @@ impl ToolpathStrategy for ReliefFinishing {
             params.safe_z.is_finite(),
             "Relief finishing safe_z must be finite"
         );
+        ensure!(
+            params.stepover_retract_mm.is_finite() && params.stepover_retract_mm >= 0.0,
+            "Relief finishing stepover_retract_mm must be finite and non-negative"
+        );
+        ensure!(
+            params.boundary_offset_mm.is_finite() && params.boundary_offset_mm.abs() <= 50.0,
+            "Relief finishing boundary_offset_mm must be within [-50, 50] mm"
+        );
+        ensure!(
+            params.rest_threshold_mm.is_finite() && params.rest_threshold_mm >= 0.0,
+            "Relief finishing rest_threshold_mm must be non-negative"
+        );
+        ensure!(
+            params.rest_margin_mm.is_finite() && params.rest_margin_mm >= 0.0,
+            "Relief finishing rest_margin_mm must be non-negative"
+        );
 
         let profile = BottomProfile::from_tool(tool)?;
         let safe_grid = SafeTipGrid::build(&self.heightfield, profile, params.stock_to_leave);
-        let ((bmin_x, bmin_y), (bmax_x, bmax_y)) =
-            effective_bounds(&self.heightfield, self.boundary.as_ref());
+        let mut mask = build_relief_machining_mask(
+            &self.heightfield,
+            self.boundary.as_ref(),
+            params.boundary_mode,
+            params.boundary_offset_mm,
+        )?;
+
+        // Optional Aspire-style Rest Machining mask against a larger previous tool.
+        if let Some(prev_tool) = self.previous_tool.as_ref() {
+            ensure!(
+                prev_tool.id != tool.id || prev_tool.shape != tool.shape,
+                "Rest machining previous tool is identical to the finishing tool — select a larger previous tool"
+            );
+            let prev_profile = BottomProfile::from_tool(prev_tool)?;
+            let prev_grid = SafeTipGrid::build(&self.heightfield, prev_profile, params.stock_to_leave);
+            let mut rest_raw = vec![false; mask.len()];
+            let mut any_rest = false;
+            for i in 0..mask.len() {
+                let need = mask[i] && (prev_grid.z[i] - safe_grid.z[i] > params.rest_threshold_mm);
+                rest_raw[i] = need;
+                any_rest |= need;
+            }
+            if !any_rest {
+                bail!(
+                    "Rest machining found no residual areas exceeding {:.3} mm threshold",
+                    params.rest_threshold_mm
+                );
+            }
+            let dilated = offset_mask_edt(
+                &rest_raw,
+                self.heightfield.cols,
+                self.heightfield.rows,
+                self.heightfield.pixel_size_mm,
+                params.rest_margin_mm,
+            );
+            for i in 0..mask.len() {
+                mask[i] = mask[i] && dilated[i];
+            }
+        }
+
+        let mask_grid = MaskGrid::new(&self.heightfield, &mask);
+        let ((bmin_x, bmin_y), (bmax_x, bmax_y)) = mask_bounds_xy(&self.heightfield, &mask)
+            .unwrap_or_else(|| effective_bounds(&self.heightfield, self.boundary.as_ref()));
         let (_, z_max) = self.heightfield.z_range();
         let safe_z = params.safe_z.max(z_max + params.stock_to_leave + 3.0);
-        let max_link_dist = params.step_over * 2.5;
+        let mut tp = Toolpath::new(tool.id, OperationType::Finishing, self.name());
 
+        if matches!(
+            params.strategy,
+            ReliefFinishStrategy::OffsetClimb | ReliefFinishStrategy::OffsetConventional
+        ) {
+            generate_offset_finishing(
+                &self.heightfield,
+                &mask,
+                &mask_grid,
+                profile,
+                &safe_grid,
+                safe_z,
+                params,
+                &mut tp,
+            )?;
+            if tp.points.is_empty() {
+                bail!("Relief offset finishing produced no cutting moves inside target domain");
+            }
+            return Ok(vec![tp]);
+        }
+
+        let max_link_dist = params.step_over * 2.5;
         let angles: Vec<f64> = if params.cross_hatch {
             vec![params.raster_angle_deg, params.raster_angle_deg + 90.0]
         } else {
@@ -1360,7 +1850,6 @@ impl ToolpathStrategy for ReliefFinishing {
             [bmax_x, bmax_y],
             [bmin_x, bmax_y],
         ];
-        let mut tp = Toolpath::new(tool.id, OperationType::Finishing, self.name());
 
         for angle_deg in angles {
             let (sin_a, cos_a) = angle_deg.to_radians().sin_cos();
@@ -1368,14 +1857,217 @@ impl ToolpathStrategy for ReliefFinishing {
             let n_lines = (((v_max - v_min) / params.step_over).ceil() as usize).max(1);
             let n_steps = (((u_max - u_min) / params.sample_step_mm).ceil() as usize).max(1);
 
+            if self.previous_tool.is_some() && !params.one_way_raster {
+                // Collect contiguous valid raster runs across disconnected rest pockets,
+                // then chain them by nearest endpoint with safe stay-down linking to cut
+                // redundant retracts and air plunges dramatically.
+                let mut runs: Vec<Vec<[f64; 3]>> = Vec::new();
+                for line_i in 0..=n_lines {
+                    crate::toolpath::cancellation::checkpoint()?;
+                    let v = (v_min + line_i as f64 * params.step_over).min(v_max);
+                    let forward = line_i % 2 == 0;
+                    let mut current: Vec<[f64; 3]> = Vec::new();
+                    for s in 0..=n_steps {
+                        let frac = s as f64 / n_steps as f64;
+                        let u = if forward {
+                            u_min + frac * (u_max - u_min)
+                        } else {
+                            u_max - frac * (u_max - u_min)
+                        };
+                        let x = u * cos_a - v * sin_a;
+                        let y = u * sin_a + v * cos_a;
+                        let z_opt = mask_grid
+                            .contains(x, y)
+                            .then(|| {
+                                safe_tip_z(
+                                    &self.heightfield,
+                                    profile,
+                                    &safe_grid,
+                                    x,
+                                    y,
+                                    params.stock_to_leave,
+                                )
+                            })
+                            .flatten();
+                        match z_opt {
+                            Some(z) => current.push([x, y, z]),
+                            None => {
+                                if !current.is_empty() {
+                                    runs.push(std::mem::take(&mut current));
+                                }
+                            }
+                        }
+                    }
+                    if !current.is_empty() {
+                        runs.push(current);
+                    }
+                }
+
+                let mut used = vec![false; runs.len()];
+                let mut cur_xy = [bmin_x, bmin_y];
+                let mut pass_active = false;
+                let mut pass_start = 0usize;
+                let mut last_cut_xy: Option<[f64; 2]> = None;
+                let mut last_cut_z: Option<f64> = None;
+
+                for _ in 0..runs.len() {
+                    let mut best: Option<usize> = None;
+                    let mut best_rev = false;
+                    let mut best_d = f64::INFINITY;
+                    for (i, r) in runs.iter().enumerate() {
+                        if used[i] {
+                            continue;
+                        }
+                        let d0 = (r[0][0] - cur_xy[0]).hypot(r[0][1] - cur_xy[1]);
+                        let last = r.last().unwrap();
+                        let d1 = (last[0] - cur_xy[0]).hypot(last[1] - cur_xy[1]);
+                        if d0 < best_d {
+                            best_d = d0;
+                            best = Some(i);
+                            best_rev = false;
+                        }
+                        if d1 < best_d {
+                            best_d = d1;
+                            best = Some(i);
+                            best_rev = true;
+                        }
+                    }
+                    let Some(idx) = best else { break };
+                    used[idx] = true;
+                    let mut run = std::mem::take(&mut runs[idx]);
+                    if best_rev {
+                        run.reverse();
+                    }
+                    let first = run[0];
+                    let can_link = pass_active
+                        && last_cut_xy.is_some_and(|prev| {
+                            can_stay_down(
+                                &self.heightfield,
+                                &mask_grid,
+                                profile,
+                                &safe_grid,
+                                params.stock_to_leave,
+                                prev,
+                                [first[0], first[1]],
+                                max_link_dist,
+                                None,
+                            )
+                        });
+                    if can_link {
+                        if params.stepover_retract_mm > 0.0 {
+                            let prev_xy = last_cut_xy.unwrap();
+                            let lift_z = (last_cut_z.unwrap_or(first[2]).max(first[2])
+                                + params.stepover_retract_mm)
+                                .min(safe_z);
+                            push_point(
+                                &mut tp.points,
+                                prev_xy[0],
+                                prev_xy[1],
+                                lift_z,
+                                params.feed_rate,
+                                MoveType::Linear,
+                            );
+                            push_point(
+                                &mut tp.points,
+                                first[0],
+                                first[1],
+                                lift_z,
+                                params.feed_rate,
+                                MoveType::Linear,
+                            );
+                        }
+                        push_point(
+                            &mut tp.points,
+                            first[0],
+                            first[1],
+                            first[2],
+                            params.feed_rate,
+                            MoveType::Linear,
+                        );
+                    } else {
+                        if pass_active {
+                            tp.finish_pass(pass_start);
+                            if let Some(last) = tp.points.last().cloned() {
+                                if last.position.z < safe_z - 1e-6 {
+                                    push_point(
+                                        &mut tp.points,
+                                        last.position.x,
+                                        last.position.y,
+                                        safe_z,
+                                        params.feed_rate,
+                                        MoveType::Rapid,
+                                    );
+                                }
+                            }
+                        }
+                        push_point(
+                            &mut tp.points,
+                            first[0],
+                            first[1],
+                            safe_z,
+                            params.feed_rate,
+                            MoveType::Rapid,
+                        );
+                        pass_start = tp.points.len();
+                        push_point(
+                            &mut tp.points,
+                            first[0],
+                            first[1],
+                            first[2],
+                            params.plunge_rate,
+                            MoveType::Linear,
+                        );
+                        pass_active = true;
+                    }
+                    for &[x, y, z] in &run[1..] {
+                        push_point(&mut tp.points, x, y, z, params.feed_rate, MoveType::Linear);
+                    }
+                    let tail = *run.last().unwrap();
+                    cur_xy = [tail[0], tail[1]];
+                    last_cut_xy = Some(cur_xy);
+                    last_cut_z = Some(tail[2]);
+                }
+                if pass_active {
+                    tp.finish_pass(pass_start);
+                    if let Some(last) = tp.points.last().cloned() {
+                        push_point(
+                            &mut tp.points,
+                            last.position.x,
+                            last.position.y,
+                            safe_z,
+                            params.feed_rate,
+                            MoveType::Rapid,
+                        );
+                    }
+                }
+                continue;
+            }
+
             let mut pass_active = false;
             let mut pass_start = 0usize;
             let mut last_cut_xy: Option<[f64; 2]> = None;
+            let mut last_cut_z: Option<f64> = None;
 
             for line_i in 0..=n_lines {
                 crate::toolpath::cancellation::checkpoint()?;
                 let v = (v_min + line_i as f64 * params.step_over).min(v_max);
-                let forward = line_i % 2 == 0;
+                let forward = params.one_way_raster || line_i % 2 == 0;
+                if params.one_way_raster && pass_active {
+                    tp.finish_pass(pass_start);
+                    if let Some(last) = tp.points.last().cloned() {
+                        push_point(
+                            &mut tp.points,
+                            last.position.x,
+                            last.position.y,
+                            safe_z,
+                            params.feed_rate,
+                            MoveType::Rapid,
+                        );
+                    }
+                    pass_active = false;
+                    last_cut_xy = None;
+                    last_cut_z = None;
+                }
 
                 for s in 0..=n_steps {
                     let frac = s as f64 / n_steps as f64;
@@ -1387,11 +2079,8 @@ impl ToolpathStrategy for ReliefFinishing {
                     let x = u * cos_a - v * sin_a;
                     let y = u * sin_a + v * cos_a;
 
-                    let inside_boundary = self
-                        .boundary
-                        .as_ref()
-                        .is_none_or(|reg| reg.contains([x, y]));
-                    let z_opt = inside_boundary
+                    let z_opt = mask_grid
+                        .contains(x, y)
                         .then(|| {
                             safe_tip_z(
                                 &self.heightfield,
@@ -1406,11 +2095,12 @@ impl ToolpathStrategy for ReliefFinishing {
 
                     match z_opt {
                         Some(z) => {
+                            let is_stepover_turn = s == 0 && pass_active;
                             let can_link = pass_active
                                 && last_cut_xy.is_some_and(|prev| {
                                     can_stay_down(
                                         &self.heightfield,
-                                        self.boundary.as_ref(),
+                                        &mask_grid,
                                         profile,
                                         &safe_grid,
                                         params.stock_to_leave,
@@ -1440,6 +2130,14 @@ impl ToolpathStrategy for ReliefFinishing {
                                 );
                                 pass_active = true;
                             } else if can_link {
+                                if is_stepover_turn && params.stepover_retract_mm > 0.0 {
+                                    let prev_xy = last_cut_xy.unwrap();
+                                    let lift_z = (last_cut_z.unwrap_or(z).max(z)
+                                        + params.stepover_retract_mm)
+                                        .min(safe_z);
+                                    push_point(&mut tp.points, prev_xy[0], prev_xy[1], lift_z, params.feed_rate, MoveType::Linear);
+                                    push_point(&mut tp.points, x, y, lift_z, params.feed_rate, MoveType::Linear);
+                                }
                                 push_point(&mut tp.points, x, y, z, params.feed_rate, MoveType::Linear);
                             } else {
                                 tp.finish_pass(pass_start);
@@ -1472,6 +2170,7 @@ impl ToolpathStrategy for ReliefFinishing {
                                 );
                             }
                             last_cut_xy = Some([x, y]);
+                            last_cut_z = Some(z);
                         }
                         None => {
                             if pass_active {
@@ -1488,6 +2187,7 @@ impl ToolpathStrategy for ReliefFinishing {
                                 }
                                 pass_active = false;
                                 last_cut_xy = None;
+                                last_cut_z = None;
                             }
                         }
                     }
@@ -1513,6 +2213,137 @@ impl ToolpathStrategy for ReliefFinishing {
         }
         Ok(vec![tp])
     }
+}
+
+/// Concentric offset finishing (Aspire Offset Climb / Conventional) driven by exact 2D EDT.
+#[allow(clippy::too_many_arguments)]
+fn generate_offset_finishing(
+    hf: &Heightfield,
+    mask: &[bool],
+    mask_grid: &MaskGrid<'_>,
+    profile: BottomProfile,
+    safe_grid: &SafeTipGrid,
+    safe_z: f64,
+    params: &ReliefFinishingParams,
+    tp: &mut Toolpath,
+) -> Result<()> {
+    let w = hf.cols;
+    let h = hf.rows;
+    let cell_step = hf.pixel_size_mm;
+    let dist = compute_distance_field_mm(mask, w, h, cell_step);
+    let max_d = dist.iter().copied().fold(0.0_f64, f64::max);
+    if max_d < 0.2 * cell_step {
+        return Ok(());
+    }
+    let (hmin, hmax) = hf.bounds_xy();
+    let climb = params.strategy == ReliefFinishStrategy::OffsetClimb;
+    let max_link_dist = params.step_over * 3.0;
+
+    let mut level = 0.5 * params.step_over.min(max_d);
+    let mut rings: Vec<(f64, Vec<[f64; 2]>)> = Vec::new();
+    while level < max_d + 1e-6 {
+        crate::toolpath::cancellation::checkpoint()?;
+        for mut poly in extract_marching_squares_contours(
+            &dist,
+            w,
+            h,
+            hf.origin[0],
+            hf.origin[1],
+            cell_step,
+            level,
+        ) {
+            for p in &mut poly {
+                p[0] = p[0].clamp(hmin[0], hmax[0]);
+                p[1] = p[1].clamp(hmin[1], hmax[1]);
+            }
+            if poly.len() < 2 {
+                continue;
+            }
+            let area = signed_area_2d(&poly);
+            if climb && area < 0.0 || !climb && area > 0.0 {
+                poly.reverse();
+            }
+            let dense = resample_polyline_max_step(&poly, params.sample_step_mm.max(0.1));
+            if dense.len() >= 2 {
+                rings.push((level, dense));
+            }
+        }
+        level += params.step_over;
+    }
+    // Climb prefers inside-out; Conventional prefers outside-in.
+    if climb {
+        rings.sort_by(|a, b| b.0.total_cmp(&a.0));
+    } else {
+        rings.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    let mut last_xy: Option<[f64; 2]> = None;
+    let mut last_z: Option<f64> = None;
+    let mut pass_active = false;
+    let mut pass_start = 0usize;
+
+    for (_, ring) in rings {
+        crate::toolpath::cancellation::checkpoint()?;
+        let first = ring[0];
+        let Some(first_z) = safe_tip_z(hf, profile, safe_grid, first[0], first[1], params.stock_to_leave)
+        else {
+            continue;
+        };
+        let link_ok = pass_active
+            && last_xy.is_some_and(|prev| {
+                can_stay_down(
+                    hf,
+                    mask_grid,
+                    profile,
+                    safe_grid,
+                    params.stock_to_leave,
+                    prev,
+                    first,
+                    max_link_dist,
+                    None,
+                )
+            });
+        if !pass_active {
+            push_point(&mut tp.points, first[0], first[1], safe_z, params.feed_rate, MoveType::Rapid);
+            pass_start = tp.points.len();
+            push_point(&mut tp.points, first[0], first[1], first_z, params.plunge_rate, MoveType::Linear);
+            pass_active = true;
+        } else if link_ok {
+            if params.stepover_retract_mm > 0.0 {
+                let prev = last_xy.unwrap();
+                let lift_z = (last_z.unwrap_or(first_z).max(first_z) + params.stepover_retract_mm)
+                    .min(safe_z);
+                push_point(&mut tp.points, prev[0], prev[1], lift_z, params.feed_rate, MoveType::Linear);
+                push_point(&mut tp.points, first[0], first[1], lift_z, params.feed_rate, MoveType::Linear);
+            }
+            push_point(&mut tp.points, first[0], first[1], first_z, params.feed_rate, MoveType::Linear);
+        } else {
+            tp.finish_pass(pass_start);
+            if let Some(prev) = last_xy {
+                push_point(&mut tp.points, prev[0], prev[1], safe_z, params.feed_rate, MoveType::Rapid);
+            }
+            push_point(&mut tp.points, first[0], first[1], safe_z, params.feed_rate, MoveType::Rapid);
+            pass_start = tp.points.len();
+            push_point(&mut tp.points, first[0], first[1], first_z, params.plunge_rate, MoveType::Linear);
+        }
+        last_xy = Some(first);
+        last_z = Some(first_z);
+
+        for p in ring.iter().skip(1) {
+            if let Some(z) = safe_tip_z(hf, profile, safe_grid, p[0], p[1], params.stock_to_leave) {
+                push_point(&mut tp.points, p[0], p[1], z, params.feed_rate, MoveType::Linear);
+                last_xy = Some(*p);
+                last_z = Some(z);
+            }
+        }
+    }
+    if pass_active {
+        tp.finish_pass(pass_start);
+        if let Some(prev) = last_xy {
+            push_point(&mut tp.points, prev[0], prev[1], safe_z, params.feed_rate, MoveType::Rapid);
+        }
+    }
+    Ok(())
 }
 
 fn effective_bounds(hf: &Heightfield, boundary: Option<&Region2>) -> ((f64, f64), (f64, f64)) {
@@ -1751,6 +2582,7 @@ mod tests {
             let paths = ReliefFinishing {
                 heightfield: hf.clone(),
                 boundary: None,
+                previous_tool: None,
             }
             .generate(&model, &tool, &machine, &params)
             .unwrap();

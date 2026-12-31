@@ -8,8 +8,8 @@ use crate::viewport::{material_kind_from_id, StockRenderMode, ViewportRenderPara
 
 use super::theme::{
     card_frame, hud_frame, primary_button, strategy_tier, tier_badge, tr, Lang, ACCENT_ORANGE,
-    ACCENT_ORANGE_HOVER, ACCENT_YELLOW, BG_PANEL, BORDER_SUBTLE, INK_DARK, TEXT_MUTED,
-    TEXT_PRIMARY,
+    ACCENT_ORANGE_HOVER, ACCENT_YELLOW, BG_ELEVATED, BG_PANEL, BORDER_SUBTLE, INK_DARK,
+    TEXT_MUTED, TEXT_PRIMARY,
 };
 use super::viewcube::show_viewcube;
 use super::{AppTab, OpenMillApp, ViewMode};
@@ -266,7 +266,9 @@ impl OpenMillApp {
                         hud_frame().show(ui, |ui| {
                             ui.vertical_centered(|ui| {
                                 show_viewcube(ui, &mut self.camera, lang, &mut fit_clicked);
-                                ui.menu_button(tr(lang, "Widok", "View"), |ui| {
+                                ui.add_space(2.0);
+                                ui.allocate_ui(egui::vec2(96.0, 22.0), |ui| {
+                                    ui.menu_button(tr(lang, "Widok", "View"), |ui| {
                                     if show_voxel {
                                         let choices = [
                                             (
@@ -391,6 +393,7 @@ impl OpenMillApp {
                                         ui.close_menu();
                                     }
                                 });
+                                });
                             });
                         });
                     });
@@ -489,15 +492,88 @@ impl OpenMillApp {
                         .constrain_to(rect)
                         .show(ctx, |ui| {
                             hud_frame().show(ui, |ui| {
-                                ui.set_max_width((rect.width() - 48.0).clamp(150.0, 590.0));
+                                let dock_max = (rect.width() - 48.0).clamp(240.0, 620.0);
+                                let dock_w = dock_max.min(560.0);
+                                ui.set_min_width(dock_w.min(dock_max));
+                                ui.set_max_width(dock_max);
                                 let can_play = self
                                     .selected_op
                                     .and_then(|index| self.toolpaths.get(index))
                                     .is_some_and(|paths| paths.iter().any(|path| !path.is_empty()))
                                     && self.stock_mask_task.is_none();
                                 ui.add_enabled_ui(can_play, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        let sim_active = self.view_mode == ViewMode::Simulation;
+                                    let sim_active = self.view_mode == ViewMode::Simulation;
+                                    let mut has_clock = false;
+
+                                    // Row 1: Timeline Scrubber
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .small_button("◀")
+                                            .on_hover_text(tr(
+                                                lang,
+                                                "Poprzedni ruch",
+                                                "Previous move",
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.step_sim_move(-1);
+                                        }
+                                        let slider_w = (dock_w - 148.0).max(110.0);
+                                        ui.spacing_mut().slider_width = slider_w;
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(
+                                                    &mut self.sim_progress,
+                                                    0.0..=1.0,
+                                                )
+                                                .show_value(false),
+                                            )
+                                            .changed()
+                                        {
+                                            self.sim_playing = false;
+                                            self.sim_nc_seconds = None;
+                                        }
+                                        if ui
+                                            .small_button("▶")
+                                            .on_hover_text(tr(
+                                                lang,
+                                                "Następny ruch",
+                                                "Next move",
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.step_sim_move(1);
+                                        }
+                                        let shown = self.displayed_sim_progress();
+                                        egui::Frame::none()
+                                            .fill(BG_ELEVATED)
+                                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                            .rounding(Rounding::same(4.0))
+                                            .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                                            .show(ui, |ui| {
+                                                ui.monospace(
+                                                    egui::RichText::new(format!("{:.0}%", shown * 100.0))
+                                                        .strong()
+                                                        .size(12.0)
+                                                        .color(ACCENT_YELLOW),
+                                                );
+                                            });
+                                        let clock = self.selected_op.and_then(|i| self.job_timing.playback(i));
+                                        has_clock = clock.is_some();
+                                        if let Some(clock) = clock.filter(|_| self.sim_use_nc_time) {
+                                            let elapsed = self.sim_nc_seconds.unwrap_or_else(|| {
+                                                clock.seconds_at(f64::from(self.sim_progress))
+                                            });
+                                            ui.monospace(format!("{elapsed:.1} / {:.1} s", clock.duration()));
+                                        } else if self.sim_use_nc_time {
+                                            ui.label(tr(lang, "Brak czasu NC", "No NC time"));
+                                        }
+                                    });
+
+                                    ui.add_space(3.0);
+
+                                    // Row 2: Transport controls (left) + Speed & Options (right)
+                                    ui.horizontal(|ui| {
                                         if ui
                                             .add(primary_button(if self.sim_playing {
                                                 tr(lang, "Pauza", "Pause")
@@ -514,137 +590,97 @@ impl OpenMillApp {
                                             }
                                             self.sim_playing = !self.sim_playing;
                                         }
-                                        if ui.button(tr(lang, "Odtwórz wszystkie", "Preview All")).on_hover_text(tr(
-                                            lang,
-                                            "Odtwarza kolejne operacje kumulatywnie na jednym materiale (jak w Aspire).",
-                                            "Plays all enabled operations cumulatively on the same stock (Aspire-style).",
-                                        )).clicked() {
+                                        if ui
+                                            .button(tr(lang, "Odtwórz wszystkie", "Preview All"))
+                                            .on_hover_text(tr(
+                                                lang,
+                                                "Odtwarza kolejne operacje kumulatywnie na jednym materiale (jak w Aspire).",
+                                                "Plays all enabled operations cumulatively on the same stock (Aspire-style).",
+                                            ))
+                                            .clicked()
+                                        {
                                             self.start_preview_all_operations();
                                         }
-                                        if ui.button(tr(lang, "Pokaż wynik op.", "Preview Op")).clicked() {
+                                        if ui.button(tr(lang, "Wynik op.", "Preview Op")).clicked() {
                                             if !sim_active {
                                                 self.enter_simulation_view();
                                             }
                                             self.sim_playing = false;
                                             self.sim_progress = 1.0;
                                         }
-                                        if ui.button(tr(lang, "Resetuj materiał", "Reset Blank")).clicked() {
+                                        if ui.button(tr(lang, "Reset", "Reset")).clicked() {
                                             self.reset_playback();
                                         }
                                         if self.pending_voxel_replay.is_some() {
                                             ui.colored_label(
                                                 ACCENT_YELLOW,
-                                                tr(lang, "Nakładanie poprzednich operacji…", "Applying prior ops…"),
+                                                tr(lang, "Nakładanie…", "Applying…"),
                                             );
                                         }
-                                        if ui
-                                            .small_button("◀")
-                                            .on_hover_text(tr(
-                                                lang,
-                                                "Poprzedni ruch",
-                                                "Previous move",
-                                            ))
-                                            .clicked()
-                                        {
-                                            self.step_sim_move(-1);
-                                        }
-                                        if ui
-                                            .small_button("▶")
-                                            .on_hover_text(tr(
-                                                lang,
-                                                "Następny ruch",
-                                                "Next move",
-                                            ))
-                                            .clicked()
-                                        {
-                                            self.step_sim_move(1);
-                                        }
-                                        if ui
-                                            .add(
-                                                egui::Slider::new(
-                                                    &mut self.sim_progress,
-                                                    0.0..=1.0,
-                                                )
-                                                .show_value(false),
-                                            )
-                                            .changed()
-                                        {
-                                            self.sim_playing = false;
-                                            self.sim_nc_seconds = None;
-                                        }
-                                        let shown = self.displayed_sim_progress();
-                                        ui.monospace(format!("{:.0}%", shown * 100.0));
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.sim_speed)
-                                                .speed(0.1)
-                                                .range(0.1..=20.0)
-                                                .prefix("×"),
-                                        );
-                                        let clock = self.selected_op.and_then(|i| self.job_timing.playback(i));
-                                        let has_clock = clock.is_some();
-                                        if let Some(clock) = clock.filter(|_| self.sim_use_nc_time) {
-                                            let elapsed = self.sim_nc_seconds.unwrap_or_else(||
-                                                clock.seconds_at(f64::from(self.sim_progress)));
-                                            ui.monospace(format!("{elapsed:.1} / {:.1} s", clock.duration()));
-                                        } else if self.sim_use_nc_time {
-                                            ui.label(tr(lang, "Szybki podgląd · brak czasu NC", "Quick preview · NC time unavailable"));
-                                        }
-                                        ui.menu_button(tr(lang, "Opcje", "Options"), |ui| {
-                                            if ui.add_enabled(
-                                                has_clock || self.sim_use_nc_time,
-                                                egui::Checkbox::new(&mut self.sim_use_nc_time,
-                                                    tr(lang, "Czas NC", "NC time")),
-                                            ).on_hover_text(tr(lang,
-                                                "Czas nominalny operacji z karty ustawczej. Bez przyspieszeń.",
-                                                "Nominal operation time from the setup sheet. Excludes acceleration.",
-                                            )).changed() {
-                                                self.sim_nc_seconds = None;
-                                            }
-                                            let was_ver = self.verify_mode;
-                                            if ui
-                                                .add_enabled(
-                                                    self.model.is_some(),
-                                                    egui::Checkbox::new(
-                                                        &mut self.verify_mode,
-                                                        tr(lang, "Mapa odchyłek", "Deviation map"),
-                                                    ),
-                                                )
-                                                .changed()
-                                                && self.verify_mode
-                                                && !was_ver
-                                                && self.deviation.field.is_none()
-                                                && !self.deviation.busy()
-                                            {
-                                                if let Err(error) = self.begin_stock_comparison(false) {
-                                                    self.deviation.error = Some(format!("{error:#}"));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.menu_button(tr(lang, "Opcje", "Options"), |ui| {
+                                                if ui.add_enabled(
+                                                    has_clock || self.sim_use_nc_time,
+                                                    egui::Checkbox::new(&mut self.sim_use_nc_time,
+                                                        tr(lang, "Czas NC", "NC time")),
+                                                ).on_hover_text(tr(lang,
+                                                    "Czas nominalny operacji z karty ustawczej. Bez przyspieszeń.",
+                                                    "Nominal operation time from the setup sheet. Excludes acceleration.",
+                                                )).changed() {
+                                                    self.sim_nc_seconds = None;
                                                 }
-                                            }
-                                            let was_smooth = self.show_iso_surface;
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.show_iso_surface,
-                                                    tr(
-                                                        lang,
-                                                        "Siatka powierzchni (STL)",
-                                                        "Surface mesh (STL)",
-                                                    ),
-                                                )
-                                                .changed()
-                                                && self.show_iso_surface
-                                                && !was_smooth
-                                            {
-                                                self.extract_iso_surface_once();
-                                            }
-                                            ui.checkbox(
-                                                &mut self.sim_show_full_path,
-                                                tr(lang, "Cała ścieżka", "Full Path"),
-                                            );
-                                            ui.checkbox(
-                                                &mut self.sim_show_path,
-                                                tr(lang, "Pokaż ścieżki", "Show toolpaths"),
+                                                let was_ver = self.verify_mode;
+                                                if ui
+                                                    .add_enabled(
+                                                        self.model.is_some(),
+                                                        egui::Checkbox::new(
+                                                            &mut self.verify_mode,
+                                                            tr(lang, "Mapa odchyłek", "Deviation map"),
+                                                        ),
+                                                    )
+                                                    .changed()
+                                                    && self.verify_mode
+                                                    && !was_ver
+                                                    && self.deviation.field.is_none()
+                                                    && !self.deviation.busy()
+                                                {
+                                                    if let Err(error) = self.begin_stock_comparison(false) {
+                                                        self.deviation.error = Some(format!("{error:#}"));
+                                                    }
+                                                }
+                                                let was_smooth = self.show_iso_surface;
+                                                if ui
+                                                    .checkbox(
+                                                        &mut self.show_iso_surface,
+                                                        tr(
+                                                            lang,
+                                                            "Siatka powierzchni (STL)",
+                                                            "Surface mesh (STL)",
+                                                        ),
+                                                    )
+                                                    .changed()
+                                                    && self.show_iso_surface
+                                                    && !was_smooth
+                                                {
+                                                    self.extract_iso_surface_once();
+                                                }
+                                                ui.checkbox(
+                                                    &mut self.sim_show_full_path,
+                                                    tr(lang, "Cała ścieżka", "Full Path"),
+                                                );
+                                                ui.checkbox(
+                                                    &mut self.sim_show_path,
+                                                    tr(lang, "Pokaż ścieżki", "Show toolpaths"),
+                                                );
+                                            });
+                                            ui.add(
+                                                egui::DragValue::new(&mut self.sim_speed)
+                                                    .speed(0.1)
+                                                    .range(0.1..=20.0)
+                                                    .prefix("×"),
                                             );
                                         });
-                                    })
+                                    });
                                 });
                             });
                         });
@@ -692,22 +728,36 @@ impl OpenMillApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     // Active controller pill
-                    ui.label(
-                        egui::RichText::new(&self.job.machine.post_processor)
-                            .size(12.0)
-                            .strong()
-                            .color(ACCENT_ORANGE_HOVER),
-                    );
-                    ui.separator();
+                    egui::Frame::none()
+                        .fill(BG_ELEVATED)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::same(4.0))
+                        .inner_margin(egui::Margin::symmetric(7.0, 2.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(&self.job.machine.post_processor)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(ACCENT_ORANGE_HOVER),
+                            );
+                        });
 
-                    // Stock summary badge
+                    // Stock summary pill
                     let bounds = self.viewport.as_ref().and_then(|vp| vp.stock_bounds);
                     let stock_summary = stock_label(&self.job.stock, lang, bounds);
-                    let badge = ui.label(
-                        egui::RichText::new(stock_summary)
-                            .size(12.0)
-                            .color(ACCENT_YELLOW),
-                    );
+                    let badge = egui::Frame::none()
+                        .fill(BG_ELEVATED)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::same(4.0))
+                        .inner_margin(egui::Margin::symmetric(7.0, 2.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(stock_summary)
+                                    .size(11.5)
+                                    .color(ACCENT_YELLOW),
+                            );
+                        })
+                        .response;
                     if let StockDef::BoundingBox { margin: [x, y, z] } = self.job.stock {
                         badge.on_hover_text(format!(
                             "{}  X {} · Y {} · Z {} mm",
@@ -715,7 +765,6 @@ impl OpenMillApp {
                             dimension(x, lang), dimension(y, lang), dimension(z, lang),
                         ));
                     }
-                    ui.separator();
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if self.show_log_drawer {
@@ -743,6 +792,16 @@ impl OpenMillApp {
                             .truncate(),
                         )
                         .on_hover_text(last_msg);
+                        let busy = self.generation.is_some()
+                            || self.model_import.is_some()
+                            || self.stock_mask_task.is_some();
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                        ui.painter().circle_filled(
+                            dot_rect.center(),
+                            3.5,
+                            if busy { ACCENT_ORANGE } else { ACCENT_YELLOW },
+                        );
                     });
                 });
 

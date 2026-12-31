@@ -287,7 +287,7 @@ mod tests {
 /// Per-OS config directory: `%APPDATA%/OpenMill` on Windows,
 /// `~/Library/Application Support/OpenMill` on macOS, `$XDG_CONFIG_HOME` or
 /// `~/.config/OpenMill` on Linux. Falls back to the system temp dir.
-fn autosave_dir() -> PathBuf {
+pub fn config_dir() -> PathBuf {
     let base = if cfg!(target_os = "windows") {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
@@ -299,6 +299,10 @@ fn autosave_dir() -> PathBuf {
     };
     let base = base.unwrap_or_else(std::env::temp_dir);
     base.join("OpenMill")
+}
+
+fn autosave_dir() -> PathBuf {
+    config_dir()
 }
 
 /// Human-friendly relative timestamp ("just now", "5 minutes ago", "2h ago").

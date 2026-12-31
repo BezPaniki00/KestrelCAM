@@ -5,29 +5,50 @@ use openmill_post::POST_PROCESSOR_NAMES;
 
 use super::logo::draw_bird_logo;
 use super::theme::{
-    tier_color, tier_short_tag, tr, Lang, UiMode, ACCENT_ORANGE, BG_ELEVATED, BG_PANEL,
-    BORDER_SUBTLE, INK_DARK, TEXT_MUTED, TEXT_PRIMARY,
+    tier_color, tier_short_tag, tr, Lang, UiMode, ACCENT_AMBER, ACCENT_ORANGE, ACCENT_YELLOW,
+    BG_ELEVATED, BG_HEADER_TOP, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, INK_DARK, TEXT_MUTED,
+    TEXT_PRIMARY,
 };
 use super::{AppTab, OpenMillApp, ViewMode};
 
 impl OpenMillApp {
     pub(super) fn show_top_header(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
-        egui::TopBottomPanel::top("studio_header")
+        egui::TopBottomPanel::top("studio_header_utility")
             .frame(
                 egui::Frame::none()
-                    .fill(BG_PANEL)
+                    .fill(BG_HEADER_TOP)
                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(egui::Margin::symmetric(14.0, 7.0)),
+                    .inner_margin(egui::Margin::symmetric(14.0, 6.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if draw_bird_logo(ui, 30.0).on_hover_text("KestrelCAM (based on OpenMill)").clicked() {
+                    if draw_bird_logo(ui, 30.0)
+                        .on_hover_text("KestrelCAM (based on OpenMill)")
+                        .clicked()
+                    {
                         self.switch_workflow_tab(AppTab::Setup);
                     }
-                    ui.label(egui::RichText::new("KestrelCAM").strong().size(18.0));
+                    ui.label(egui::RichText::new("KestrelCAM").strong().size(17.5));
                     ui.separator();
                     ui.menu_button(tr(lang, "Plik", "File"), |ui| {
+                        if ui
+                            .button(tr(
+                                lang,
+                                "Kreator projektu (Workflow)...",
+                                "Project Workflow Wizard...",
+                            ))
+                            .on_hover_text(tr(
+                                lang,
+                                "Prowadzi krok po kroku przez dobór materiału, osi, trybu pracy, narzędzi i strategii CAM.",
+                                "Guides you step by step through material, axes, mode, tools, and starter CAM ops.",
+                            ))
+                            .clicked()
+                        {
+                            self.open_workflow_wizard();
+                            ui.close_menu();
+                        }
+                        ui.separator();
                         if ui
                             .button(tr(lang, "Nowy projekt", "New Job"))
                             .on_hover_text(tr(
@@ -274,7 +295,7 @@ impl OpenMillApp {
                     {
                         self.step_history(true);
                     }
-                    ui.menu_button(tr(lang, "⌨ Skróty", "⌨ Shortcuts"), |ui| {
+                    ui.menu_button(tr(lang, "Skróty", "Shortcuts"), |ui| {
                         ui.set_min_width(300.0);
                         ui.strong(tr(lang, "Globalne", "Global"));
                         ui.monospace(tr(lang, "Ctrl+Z / Ctrl+Y   Cofnij / Ponów", "Ctrl+Z / Ctrl+Y   Undo / Redo"));
@@ -298,6 +319,26 @@ impl OpenMillApp {
                         ui.monospace(tr(lang, "1 / 7 / 3 / 5     Iso / Góra / Przód / Prawa", "1 / 7 / 3 / 5     Iso / Top / Front / Right"));
                         ui.monospace(tr(lang, "Space             Start / Pauza symulacji", "Space             Play / Pause simulation"));
                     });
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(tr(lang, "Kreator", "Wizard"))
+                                    .strong()
+                                    .color(ACCENT_YELLOW),
+                            )
+                            .fill(BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, ACCENT_AMBER))
+                            .rounding(Rounding::same(6.0)),
+                        )
+                        .on_hover_text(tr(
+                            lang,
+                            "Otwórz kreator startowy projektu (drzewo decyzyjne).",
+                            "Open the project workflow wizard (decision tree).",
+                        ))
+                        .clicked()
+                    {
+                        self.open_workflow_wizard();
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let next = match lang {
@@ -378,12 +419,21 @@ impl OpenMillApp {
                         }
                     });
                 });
-                ui.separator();
+            });
+
+        egui::TopBottomPanel::top("studio_workflow_strip")
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(egui::Margin::symmetric(14.0, 6.0)),
+            )
+            .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    for (tab, label, tip) in [
+                    let tabs = [
                         (
                             AppTab::Setup,
-                            tr(lang, "Ustawienia", "Setup"),
+                            tr(lang, "1. Ustawienia", "1. Setup"),
                             tr(
                                 lang,
                                 "Półfabrykat, punkt zerowy WCS, model 3D i mocowania.",
@@ -392,7 +442,7 @@ impl OpenMillApp {
                         ),
                         (
                             AppTab::Design,
-                            tr(lang, "Projekt 2D", "2D Design"),
+                            tr(lang, "2. Projekt 2D", "2. 2D Design"),
                             tr(
                                 lang,
                                 "Rysunek 2D, napisy, trasowanie bitmap, nesting i obróbka dwustronna.",
@@ -401,7 +451,7 @@ impl OpenMillApp {
                         ),
                         (
                             AppTab::Sculpt,
-                            tr(lang, "Relief 3D", "3D Relief"),
+                            tr(lang, "3. Relief 3D", "3. 3D Relief"),
                             tr(
                                 lang,
                                 "Rzeźbienie i modelowanie płaskorzeźb wysokościowych 3D.",
@@ -410,7 +460,7 @@ impl OpenMillApp {
                         ),
                         (
                             AppTab::Manufacturing,
-                            tr(lang, "Obróbka CAM", "Manufacturing"),
+                            tr(lang, "4. Obróbka CAM", "4. Manufacturing"),
                             tr(
                                 lang,
                                 "Tworzenie operacji CAM, parametrów strategii i generowanie ścieżek.",
@@ -419,28 +469,43 @@ impl OpenMillApp {
                         ),
                         (
                             AppTab::Simulate,
-                            tr(lang, "Symulacja i NC", "Simulation & NC"),
+                            tr(lang, "5. Symulacja i NC", "5. Simulation & NC"),
                             tr(
                                 lang,
                                 "Symulacja usuwania materiału 3D, analiza odchyłek i podgląd G-code.",
                                 "3D material removal simulation, deviation map, and G-code inspection.",
                             ),
                         ),
-                    ] {
+                    ];
+                    for (idx, (tab, label, tip)) in tabs.iter().enumerate() {
+                        if idx > 0 {
+                            ui.label(egui::RichText::new("›").color(TEXT_MUTED).size(15.0));
+                        }
                         if ui
-                            .add(tab_button(label, self.active_tab == tab))
-                            .on_hover_text(tip)
+                            .add(tab_button(label, self.active_tab == *tab))
+                            .on_hover_text(*tip)
                             .clicked()
                         {
-                            self.switch_workflow_tab(tab);
+                            self.switch_workflow_tab(*tab);
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&self.job.name).color(TEXT_MUTED))
-                                .truncate(),
-                        )
-                        .on_hover_text(&self.job.name);
+                        egui::Frame::none()
+                            .fill(BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                            .rounding(Rounding::same(5.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&self.job.name)
+                                            .size(12.0)
+                                            .color(TEXT_MUTED),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&self.job.name);
+                            });
                     });
                 });
             });

@@ -22,6 +22,7 @@ pub use decorative::{
 };
 pub use decorative_extra::{
     Moulding, MouldingParams, PhotoVCarve, PhotoVCarveParams, PrismCarving, PrismCarvingParams,
+    TextureParams, TextureToolpath,
 };
 pub use outline_vcarve::{
     FlatBottomParams, FlatClearingParams, OutlineSurfaceProjection, OutlineVCarve,
@@ -34,9 +35,9 @@ pub use sketch_drag::{
 };
 pub use projected_vcarve::{ProjectedVCarve, ProjectedVCarveParams, RasterImage};
 pub use relief_cam::{
-    analyze_relief_tool_residual, tool_tip_z_on_heightfield, ReliefFinishing,
-    ReliefFinishingParams, ReliefResidualReport, ReliefRoughing, ReliefRoughingParams,
-    ReliefRoughingPattern,
+    analyze_relief_tool_residual, build_relief_machining_mask, tool_tip_z_on_heightfield,
+    ReliefBoundaryMode, ReliefFinishStrategy, ReliefFinishing, ReliefFinishingParams,
+    ReliefResidualReport, ReliefRoughing, ReliefRoughingParams, ReliefRoughingPattern,
 };
 pub mod params;
 pub mod simultaneous_4axis;

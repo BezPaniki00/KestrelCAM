@@ -542,6 +542,248 @@ impl ToolpathStrategy for PhotoVCarve {
     }
 }
 
+// ── Procedural Texture Strategy (Aspire Hand-Carved Gouge Texture) ──────────
+
+fn default_texture_min_depth_ratio() -> f64 {
+    0.4
+}
+fn default_texture_min_length_ratio() -> f64 {
+    0.5
+}
+fn default_texture_seed() -> u64 {
+    42
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TextureParams {
+    #[serde(default)]
+    pub vector_ids: Vec<String>,
+    #[serde(default)]
+    pub surface_z: f64,
+    pub max_cut_depth_mm: f64,
+    #[serde(default = "default_texture_min_depth_ratio")]
+    pub min_depth_ratio: f64,
+    pub max_cut_length_mm: f64,
+    #[serde(default = "default_texture_min_length_ratio")]
+    pub min_length_ratio: f64,
+    #[serde(default)]
+    pub max_overlap_pct: f64,
+    pub step_over_mm: f64,
+    #[serde(default)]
+    pub step_over_variation_pct: f64,
+    #[serde(default)]
+    pub angle_deg: f64,
+    #[serde(default)]
+    pub boundary_offset_mm: f64,
+    #[serde(default = "default_texture_seed")]
+    pub seed: u64,
+    pub safe_z: f64,
+    pub feed_rate: f64,
+    pub plunge_rate: f64,
+}
+
+impl Default for TextureParams {
+    fn default() -> Self {
+        Self {
+            vector_ids: Vec::new(),
+            surface_z: 0.0,
+            max_cut_depth_mm: 2.0,
+            min_depth_ratio: 0.4,
+            max_cut_length_mm: 25.0,
+            min_length_ratio: 0.5,
+            max_overlap_pct: 25.0,
+            step_over_mm: 3.0,
+            step_over_variation_pct: 20.0,
+            angle_deg: 0.0,
+            boundary_offset_mm: 0.0,
+            seed: 42,
+            safe_z: 25.0,
+            feed_rate: 1200.0,
+            plunge_rate: 400.0,
+        }
+    }
+}
+
+pub struct TextureToolpath {
+    pub boundary: Option<Region2>,
+}
+
+/// Deterministic SplitMix64 PRNG for repeatable decorative textures.
+struct SplitMix64(u64);
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn next_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+}
+
+impl ToolpathStrategy for TextureToolpath {
+    type Params = TextureParams;
+
+    fn name(&self) -> &'static str {
+        "Texture"
+    }
+
+    fn generate(
+        &self,
+        model: &WorkpieceModel,
+        tool: &Tool,
+        _machine: &MachineConfig,
+        params: &Self::Params,
+    ) -> Result<Vec<Toolpath>> {
+        ensure!(
+            params.surface_z.is_finite()
+                && params.max_cut_depth_mm.is_finite()
+                && params.max_cut_depth_mm > 0.0,
+            "Texture max_cut_depth_mm must be finite and positive"
+        );
+        ensure!(
+            params.min_depth_ratio.is_finite() && (0.1..=1.0).contains(&params.min_depth_ratio),
+            "Texture min_depth_ratio must be in [0.1, 1.0]"
+        );
+        ensure!(
+            params.max_cut_length_mm.is_finite() && params.max_cut_length_mm >= 1.0,
+            "Texture max_cut_length_mm must be at least 1.0 mm"
+        );
+        ensure!(
+            params.min_length_ratio.is_finite() && (0.2..=1.0).contains(&params.min_length_ratio),
+            "Texture min_length_ratio must be in [0.2, 1.0]"
+        );
+        ensure!(
+            params.step_over_mm.is_finite() && params.step_over_mm > 0.0,
+            "Texture step_over_mm must be positive"
+        );
+        ensure!(
+            params.step_over_variation_pct.is_finite()
+                && (0.0..=80.0).contains(&params.step_over_variation_pct),
+            "Texture step_over_variation_pct must be in [0, 80]"
+        );
+        ensure!(
+            params.max_overlap_pct.is_finite() && (0.0..=80.0).contains(&params.max_overlap_pct),
+            "Texture max_overlap_pct must be in [0, 80]"
+        );
+        ensure!(
+            params.feed_rate.is_finite()
+                && params.feed_rate > 0.0
+                && params.plunge_rate.is_finite()
+                && params.plunge_rate > 0.0,
+            "Texture feed_rate and plunge_rate must be positive"
+        );
+
+        let effective_region: Option<Region2> = match (&self.boundary, params.boundary_offset_mm.abs() > 1e-6) {
+            (Some(reg), true) => reg
+                .offset(params.boundary_offset_mm)
+                .ok()
+                .or_else(|| (params.boundary_offset_mm > 0.0).then(|| reg.clone())),
+            (Some(reg), false) => Some(reg.clone()),
+            (None, _) => None,
+        };
+
+        let (bmin, bmax) = if let Some(reg) = effective_region.as_ref() {
+            reg.bounds()
+                .ok_or_else(|| anyhow::anyhow!("Texture boundary region is empty"))?
+        } else {
+            let aabb = model.stock_aabb();
+            (
+                [aabb.mins.x as f64, aabb.mins.y as f64],
+                [aabb.maxs.x as f64, aabb.maxs.y as f64],
+            )
+        };
+        let corners = [
+            [bmin[0], bmin[1]],
+            [bmax[0], bmin[1]],
+            [bmax[0], bmax[1]],
+            [bmin[0], bmax[1]],
+        ];
+        let (sin_a, cos_a) = params.angle_deg.to_radians().sin_cos();
+        let (mut u_min, mut u_max, mut v_min, mut v_max) =
+            (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for c in corners {
+            let u = c[0] * cos_a + c[1] * sin_a;
+            let v = -c[0] * sin_a + c[1] * cos_a;
+            u_min = u_min.min(u);
+            u_max = u_max.max(u);
+            v_min = v_min.min(v);
+            v_max = v_max.max(v);
+        }
+
+        let safe_z = params.safe_z.max(params.surface_z + 3.0);
+        let mut rng = SplitMix64(params.seed);
+        let mut tp = Toolpath::new(tool.id, OperationType::Finishing, self.name());
+        let samples = 9usize;
+        let min_len = params.max_cut_length_mm * params.min_length_ratio;
+        let min_depth = params.max_cut_depth_mm * params.min_depth_ratio;
+        let var_frac = params.step_over_variation_pct / 100.0;
+        let max_overlap_frac = params.max_overlap_pct / 100.0;
+
+        let mut v = v_min + params.step_over_mm * 0.5;
+        let mut row_idx = 0usize;
+        while v <= v_max + 1e-6 {
+            crate::toolpath::cancellation::checkpoint()?;
+            let mut u = u_min + rng.next_f64() * (params.max_cut_length_mm * 0.35);
+            let mut forward = row_idx % 2 == 0;
+            while u < u_max - 1e-6 {
+                let len = min_len + rng.next_f64() * (params.max_cut_length_mm - min_len);
+                let depth = min_depth + rng.next_f64() * (params.max_cut_depth_mm - min_depth);
+                let u0 = u;
+                let u1 = (u + len).min(u_max);
+                if u1 - u0 >= 0.5 {
+                    let (sa, sb) = if forward { (u0, u1) } else { (u1, u0) };
+                    let mut pts = Vec::with_capacity(samples);
+                    let mut valid = true;
+                    for i in 0..samples {
+                        let t = i as f64 / (samples - 1) as f64;
+                        let uu = sa + t * (sb - sa);
+                        let x = uu * cos_a - v * sin_a;
+                        let y = uu * sin_a + v * cos_a;
+                        let inside = match effective_region.as_ref() {
+                            Some(reg) => reg.contains([x, y]),
+                            None => x >= bmin[0] && x <= bmax[0] && y >= bmin[1] && y <= bmax[1],
+                        };
+                        if !inside {
+                            valid = false;
+                            break;
+                        }
+                        let z = params.surface_z - depth * (std::f64::consts::PI * t).sin();
+                        pts.push([x, y, z]);
+                    }
+                    if valid {
+                        let first = pts[0];
+                        let last = *pts.last().unwrap();
+                        push_pt(&mut tp.points, first[0], first[1], safe_z, params.feed_rate, MoveType::Rapid);
+                        let pass_start = tp.points.len();
+                        for (k, p) in pts.into_iter().enumerate() {
+                            let mt = if k == 0 { MoveType::LeadIn } else { MoveType::Linear };
+                            let rate = if k == 0 { params.plunge_rate } else { params.feed_rate };
+                            push_pt(&mut tp.points, p[0], p[1], p[2], rate, mt);
+                        }
+                        tp.finish_pass(pass_start);
+                        push_pt(&mut tp.points, last[0], last[1], safe_z, params.feed_rate, MoveType::Retract);
+                    }
+                }
+                let overlap = rng.next_f64() * max_overlap_frac * len;
+                let gap = (1.0 - max_overlap_frac) * 0.2 * len;
+                u += (len - overlap + gap).max(0.5);
+                forward = !forward;
+            }
+            let jitter = 1.0 + (rng.next_f64() * 2.0 - 1.0) * var_frac;
+            v += (params.step_over_mm * jitter).max(0.25);
+            row_idx += 1;
+        }
+
+        if tp.points.is_empty() {
+            bail!("Texture strategy produced no strokes inside target boundary");
+        }
+        Ok(vec![tp])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

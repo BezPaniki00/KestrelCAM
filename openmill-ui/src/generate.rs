@@ -467,7 +467,27 @@ fn run_worker(
             })?;
             if !imported_model {
                 match op.strategy.as_str() {
-                    "2D Profile" | "2D Pocket" | "5-Axis Drilling" | "Tapping" | "Thread Milling" => {}
+                    "2D Profile"
+                    | "2D Pocket"
+                    | "5-Axis Drilling"
+                    | "Tapping"
+                    | "Thread Milling"
+                    | "Texture"
+                    | "Fluting"
+                    | "Chamfer 2D"
+                    | "Quick Engrave"
+                    | "V-Carve Inlay"
+                    | "Profile Inlay"
+                    | "Prism Carving"
+                    | "Moulding"
+                    | "Diamond Drag"
+                    | "Laser Cut / Engrave" => {}
+                    "Relief Roughing" | "Relief Finishing" => {
+                        anyhow::ensure!(
+                            !relief.components.is_empty(),
+                            "Relief machining requires either Relief 3D components or an imported 3D model."
+                        );
+                    }
                     "Outline V-Carve" => validate_blank_outline(op, model, tool, &vectors)?,
                     "Projected V-Carve" | "Photo V-Carve" | "Sketch Carve" => validate_blank_bitmap(op)?,
                     _ => anyhow::bail!("This strategy requires a 3D model."),
@@ -806,11 +826,26 @@ fn dispatch_strategy(
                     p.sample_step_mm.clamp(0.1, 2.0),
                 )?
             };
+            let previous_tool = p
+                .rest_previous_tool_id
+                .and_then(|id| tools.iter().find(|t| t.id == id).cloned());
             openmill_core::ReliefFinishing {
                 heightfield,
                 boundary,
+                previous_tool,
             }
             .generate(model, tool, machine, &p)
+        }
+        "Texture" => {
+            anyhow::ensure!(
+                !op.leads.is_active(),
+                "Texture manages smooth sinusoidal entries; disable common leads"
+            );
+            let p: openmill_core::TextureParams = openmill_core::decode_params(&params)?;
+            let boundary = (!p.vector_ids.is_empty())
+                .then(|| vectors.region(&p.vector_ids))
+                .transpose()?;
+            openmill_core::TextureToolpath { boundary }.generate(model, tool, machine, &p)
         }
         "Fluting" => {
             anyhow::ensure!(
@@ -2233,5 +2268,220 @@ mod tests {
         )
         .unwrap();
         assert!(!inlay.is_empty());
+    }
+
+    #[test]
+    fn blank_stock_dispatches_texture_relief_rest_and_3d_tabs_and_rejects_3d_only() {
+        let (mut job, _) = setup();
+        job.stock = openmill_core::StockDef::FixedBox {
+            width: 100.0,
+            depth: 100.0,
+            height: 20.0,
+        };
+        let flat6 = openmill_core::Tool::flat_end(10, "Flat 6mm", 6.0, 22.0);
+        let ball4 = openmill_core::Tool::ball_end(11, "Ball 4mm", 4.0, 18.0);
+        let tbn = openmill_core::Tool::tapered_ball_nose(12, "TBN R0.25", 0.25, 5.0, 22.0);
+        let rect = openmill_core::geometry2d::Path2::rectangle(-25.0, -25.0, 50.0, 50.0).unwrap();
+        let rect_id = job.vectors.add("rect", vec![rect]);
+        job.tools = vec![flat6, ball4, tbn];
+        let base_op = job.operations[0].clone();
+
+        // 1. Procedural Texture toolpath works without an imported 3D mesh
+        let mut tex_op = base_op.clone();
+        tex_op.id = openmill_core::job::new_entity_id();
+        tex_op.name = "Texture Op".into();
+        tex_op.strategy = "Texture".into();
+        tex_op.tool_id = 11;
+        tex_op.params = serde_json::to_value(openmill_core::TextureParams {
+            vector_ids: vec![rect_id.clone()],
+            surface_z: 0.0,
+            max_cut_depth_mm: 1.5,
+            step_over_mm: 4.0,
+            max_cut_length_mm: 14.0,
+            seed: 42,
+            ..Default::default()
+        })
+        .unwrap();
+
+        // 2. 2D Profile with 3D ramped tabs works on blank stock
+        let mut tab_op = base_op.clone();
+        tab_op.id = openmill_core::job::new_entity_id();
+        tab_op.name = "3D Tabs Profile".into();
+        tab_op.strategy = "2D Profile".into();
+        tab_op.tool_id = 10;
+        tab_op.params = serde_json::to_value(openmill_core::Profile2DParams {
+            vector_ids: vec![rect_id],
+            side: openmill_core::ProfileSide::Outside,
+            start_z: 0.0,
+            cut_depth_mm: 5.0,
+            step_down_mm: 5.0,
+            tabs: Some(openmill_core::TabConfig {
+                count: 2,
+                width_mm: 5.0,
+                height_mm: 2.0,
+                three_d_tabs: true,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+
+        // 3. Relief Roughing with empty ReliefDocument must fail cleanly on blank stock
+        let mut rough_op = base_op.clone();
+        rough_op.id = openmill_core::job::new_entity_id();
+        rough_op.name = "Relief Rough".into();
+        rough_op.strategy = "Relief Roughing".into();
+        rough_op.tool_id = 10;
+        rough_op.params = serde_json::to_value(openmill_core::ReliefRoughingParams {
+            pattern: openmill_core::ReliefRoughingPattern::ThreeDRaster,
+            boundary_mode: openmill_core::ReliefBoundaryMode::ModelBoundary,
+            step_over: 3.0,
+            step_down: 2.5,
+            sample_step_mm: 1.5,
+            safe_z: 15.0,
+            ..Default::default()
+        })
+        .unwrap();
+
+        // 4. 3D-only strategy must fail cleanly on blank stock
+        let mut adaptive_op = base_op.clone();
+        adaptive_op.id = openmill_core::job::new_entity_id();
+        adaptive_op.name = "Adaptive 3D".into();
+        adaptive_op.strategy = "Adaptive Clearing".into();
+        adaptive_op.tool_id = 10;
+        adaptive_op.params = serde_json::to_value(openmill_core::AdaptiveClearingParams::default()).unwrap();
+
+        job.operations = vec![tex_op, tab_op, rough_op.clone(), adaptive_op];
+        let mut task = GenerationTask::spawn_for(&job, None, None);
+        let mut results: std::collections::HashMap<usize, Result<usize, String>> = Default::default();
+        'poll1: loop {
+            for msg in task.poll() {
+                match msg {
+                    GenMsg::Finished { op_idx, paths } => {
+                        results.insert(op_idx, Ok(paths.iter().map(|p| p.points.len()).sum()));
+                    }
+                    GenMsg::Failed { op_idx, error, .. } => {
+                        results.insert(op_idx, Err(format!("{error:#}")));
+                    }
+                    GenMsg::Skipped { op_idx, reason, .. } => {
+                        results.insert(op_idx, Err(reason));
+                    }
+                    GenMsg::Done { .. } => {
+                        break 'poll1;
+                    }
+                    GenMsg::Started { .. } => {}
+                }
+            }
+            if results.len() == 4 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        task.join();
+        let tex_pts = results.get(&0).unwrap().as_ref().unwrap();
+        let tab_pts = results.get(&1).unwrap().as_ref().unwrap();
+        assert!(*tex_pts > 20, "Texture should emit cutting points, got {tex_pts}");
+        assert!(*tab_pts > 8, "3D tabs profile should emit points, got {tab_pts}");
+        let empty_relief_err = results.get(&2).unwrap().as_ref().unwrap_err();
+        assert!(
+            empty_relief_err.to_lowercase().contains("requires"),
+            "Expected 'requires' error for empty relief, got: {empty_relief_err}"
+        );
+        let adaptive_err = results.get(&3).unwrap().as_ref().unwrap_err();
+        assert!(
+            adaptive_err.to_lowercase().contains("requires"),
+            "Expected 'requires' error for 3D-only strategy, got: {adaptive_err}"
+        );
+
+        // Now populate a procedural ReliefDocument (dome + ZeroPlane + sharp cross groove for rest machining)
+        let cols = 41usize;
+        let rows = 41usize;
+        let mut z = vec![0.0_f64; cols * rows];
+        for r in 0..rows {
+            let y = r as f64 * 2.0 - 40.0;
+            for c in 0..cols {
+                let x = c as f64 * 2.0 - 40.0;
+                let rad = x.hypot(y);
+                if rad <= 26.0 {
+                    let dome = 6.0 * (1.0 - (rad / 26.0).powi(2)).sqrt();
+                    let groove = if x.abs() < 2.2 && y.abs() < 16.0 { 3.0 } else { 0.0 };
+                    z[r * cols + c] = (dome - groove).max(0.0);
+                }
+            }
+        }
+        let hf = openmill_core::Heightfield {
+            cols,
+            rows,
+            origin: [-40.0, -40.0],
+            pixel_size_mm: 2.0,
+            z,
+        };
+        let mut relief = openmill_core::ReliefDocument {
+            width_mm: 80.0,
+            height_mm: 80.0,
+            origin: [-40.0, -40.0],
+            pixel_size_mm: 2.0,
+            components: vec![openmill_core::ReliefComponent {
+                id: "dome_comp".into(),
+                name: "Dome".into(),
+                enabled: true,
+                combine: openmill_core::CombineMode::Add,
+                source: openmill_core::ReliefSource::BakedGrid {
+                    heightfield: hf,
+                    base_height_mm: 0.0,
+                },
+                tilt_fade: openmill_core::TiltFade::default(),
+                z_scale: 1.0,
+            }],
+        };
+        relief.add_zero_plane(-1.0).unwrap();
+        job.relief = relief;
+
+        let mut rest_op = base_op;
+        rest_op.id = openmill_core::job::new_entity_id();
+        rest_op.name = "Relief Rest Finish".into();
+        rest_op.strategy = "Relief Finishing".into();
+        rest_op.tool_id = 12;
+        rest_op.params = serde_json::to_value(openmill_core::ReliefFinishingParams {
+            strategy: openmill_core::ReliefFinishStrategy::OffsetClimb,
+            boundary_mode: openmill_core::ReliefBoundaryMode::ModelBoundary,
+            rest_previous_tool_id: Some(11),
+            rest_threshold_mm: 0.15,
+            rest_margin_mm: 1.0,
+            step_over: 1.2,
+            sample_step_mm: 1.0,
+            safe_z: 15.0,
+            ..Default::default()
+        })
+        .unwrap();
+        job.operations = vec![rough_op, rest_op];
+
+        let mut task = GenerationTask::spawn_for(&job, None, None);
+        let mut rel_res: std::collections::HashMap<usize, Result<usize, String>> = Default::default();
+        'poll2: loop {
+            for msg in task.poll() {
+                match msg {
+                    GenMsg::Finished { op_idx, paths } => {
+                        rel_res.insert(op_idx, Ok(paths.iter().map(|p| p.points.len()).sum()));
+                    }
+                    GenMsg::Failed { op_idx, error, .. } => {
+                        rel_res.insert(op_idx, Err(format!("{error:#}")));
+                    }
+                    GenMsg::Skipped { op_idx, reason, .. } => {
+                        rel_res.insert(op_idx, Err(reason));
+                    }
+                    GenMsg::Done { .. } => {
+                        break 'poll2;
+                    }
+                    GenMsg::Started { .. } => {}
+                }
+            }
+            if rel_res.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        task.join();
+        assert!(rel_res.get(&0).unwrap().as_ref().unwrap() > &20, "ThreeDRaster relief roughing failed: {:?}", rel_res.get(&0));
+        assert!(rel_res.get(&1).unwrap().as_ref().unwrap() > &20, "Rest OffsetClimb finishing failed: {:?}", rel_res.get(&1));
     }
 }
